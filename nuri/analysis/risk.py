@@ -21,7 +21,9 @@ from nuri.core.db import query, query_df
 logger = logging.getLogger(__name__)
 
 TRADING_DAYS = 252
-from nuri.core.rules import PORTFOLIO_STOP, STOCK_STOP_LOSS
+from nuri.core.fx import latest_usd_krw_value
+from nuri.core.rules import PORTFOLIO_STOP, STOCK_STOP_LOSS, get_stop_loss_for_account
+from nuri.core.ticker_names import is_kr_ticker
 
 
 def _get_portfolio_returns(db_path=None) -> tuple[pd.DataFrame, dict]:
@@ -36,16 +38,24 @@ def _get_portfolio_returns(db_path=None) -> tuple[pd.DataFrame, dict]:
     if holdings.empty:
         return pd.DataFrame(), {}
 
+    # KRW 종목(.KS/.KQ)은 USD 로 환산해 비중 계산 — 환산 없으면 원화 종가가 달러 종가와
+    # 1:1 로 섞여 한국 종목 비중이 ~1,400배 과대 계산된다.
+    usd_krw = latest_usd_krw_value(db_path=db_path) if any(is_kr_ticker(t) for t in holdings["ticker"]) else None
+
     # 현재 가치 → 비중
     values = {}
     for _, row in holdings.iterrows():
+        ticker = row["ticker"]
         latest = query(
             "SELECT close FROM prices WHERE ticker = ? ORDER BY date DESC LIMIT 1",
-            (row["ticker"],),
+            (ticker,),
             db_path=db_path,
         )
         if latest and latest[0]["close"]:
-            values[row["ticker"]] = latest[0]["close"] * row["total_qty"]
+            val = latest[0]["close"] * row["total_qty"]
+            if is_kr_ticker(ticker) and usd_krw:
+                val /= usd_krw
+            values[ticker] = val
 
     total = sum(values.values())
     if total == 0:
@@ -115,11 +125,14 @@ def analyze_risk(db_path=None) -> dict:
         var_market = returns["VOO"].var()
         beta = cov / var_market if var_market > 0 else 0
 
-    # 종목별 손절선 체크
+    # 종목별 손절선 체크 (계좌별 전략 한도 반영 — rebalance_advisor 와 일치)
     stop_loss_alerts = []
-    holdings = query_df("SELECT ticker, avg_price FROM portfolio", db_path=db_path)
+    holdings = query_df("SELECT ticker, avg_price, account FROM portfolio", db_path=db_path)
+    has_account = "account" in holdings.columns
     for _, row in holdings.iterrows():
         ticker = row["ticker"]
+        account = row["account"] if has_account else None
+        stop_limit = get_stop_loss_for_account(account) if account else STOCK_STOP_LOSS
         latest = query(
             "SELECT close FROM prices WHERE ticker = ? ORDER BY date DESC LIMIT 1",
             (ticker,),
@@ -127,7 +140,7 @@ def analyze_risk(db_path=None) -> dict:
         )
         if latest and latest[0]["close"] and row["avg_price"]:
             pnl_pct = (latest[0]["close"] - row["avg_price"]) / row["avg_price"] * 100
-            if pnl_pct <= STOCK_STOP_LOSS:
+            if pnl_pct <= stop_limit:
                 stop_loss_alerts.append({"ticker": ticker, "pnl_pct": round(pnl_pct, 1)})
 
     stop_loss_alerts.sort(key=lambda a: (a["pnl_pct"], a["ticker"]))

@@ -148,3 +148,60 @@ class TestAnalyzeRiskMocked:
         result = mod.analyze_risk()
         assert [a["ticker"] for a in result["stop_loss_alerts"]] == ["TST_B", "TST_C", "TST_A"]
         assert [a["pnl_pct"] for a in result["stop_loss_alerts"]] == [-45.0, -30.0, -20.0]
+
+    def test_krw_ticker_converted_to_usd_in_weights(self, monkeypatch):
+        """KRW(.KS/.KQ) 종목은 USD 환산 후 비중을 계산해 원화 종가 과대 반영을 막는다."""
+        import nuri.analysis.risk as mod
+
+        holdings_df = pd.DataFrame({"ticker": ["TST_US", "000001.KS"], "total_qty": [1.0, 1.0]})
+        prices_df = pd.DataFrame(
+            {
+                "ticker": ["TST_US", "TST_US", "000001.KS", "000001.KS"],
+                "date": ["2026-01-01", "2026-01-02", "2026-01-01", "2026-01-02"],
+                "close": [100.0, 101.0, 140000.0, 141400.0],
+            }
+        )
+
+        def fake_query_df(sql, db_path=None):
+            return holdings_df if "FROM portfolio" in sql else prices_df
+
+        closes = {"TST_US": 100.0, "000001.KS": 140000.0}
+        monkeypatch.setattr(mod, "query_df", fake_query_df)
+        monkeypatch.setattr(mod, "query", lambda sql, params=(), db_path=None: [{"close": closes[params[0]]}])
+        monkeypatch.setattr(mod, "latest_usd_krw_value", lambda db_path=None: 1400.0)
+
+        _, weights = mod._get_portfolio_returns()
+        # 140,000 KRW / 1,400 = $100 → TST_US($100)와 정확히 50:50 비중
+        assert abs(weights["TST_US"] - 0.5) < 1e-6
+        assert abs(weights["000001.KS"] - 0.5) < 1e-6
+
+    def test_stop_loss_alerts_respect_account_strategy_limit(self, monkeypatch):
+        """계좌별 손절 한도(get_stop_loss_for_account)를 적용한다."""
+        import nuri.analysis.risk as mod
+
+        returns = pd.DataFrame({"TST_A": [0.01, -0.02, 0.01], "TST_B": [-0.01, 0.02, -0.01]})
+        monkeypatch.setattr(mod, "_get_portfolio_returns", lambda db_path=None: (returns, {"TST_A": 0.5, "TST_B": 0.5}))
+        holdings_df = pd.DataFrame(
+            {
+                "ticker": ["TST_A", "TST_B"],
+                "avg_price": [100.0, 100.0],
+                "account": ["acct_strict", "acct_wide"],
+            }
+        )
+        closes = {"TST_A": 88.0, "TST_B": 88.0}  # 둘 다 -12%
+        monkeypatch.setattr(mod, "query_df", lambda sql, *a, **kw: holdings_df)
+        monkeypatch.setattr(
+            mod,
+            "query",
+            lambda sql, params=(), db_path=None: (
+                [{"value": 4.5}] if "fed_funds_rate" in sql else [{"close": closes[params[0]]}]
+            ),
+        )
+        monkeypatch.setattr(
+            mod,
+            "get_stop_loss_for_account",
+            lambda acct: -10 if acct == "acct_strict" else -20,
+        )
+
+        result = mod.analyze_risk()
+        assert result["stop_loss_alerts"] == [{"ticker": "TST_A", "pnl_pct": -12.0}]
