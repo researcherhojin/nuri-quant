@@ -15,6 +15,13 @@ COLOR_YELLOW = 0xF39C12
 COLOR_BLUE = 0x3498DB
 
 
+def _with_overflow(lines: list[str], total: int) -> str:
+    """최대 표시 건수를 넘으면 `... 외 N건` 꼬리표를 붙인다."""
+    if total > len(lines):
+        lines = [*lines, f"... 외 {total - len(lines)}건"]
+    return "\n".join(lines)
+
+
 def format_daily_report(
     portfolio_summary: dict,
     risk_metrics: dict,
@@ -69,30 +76,31 @@ def format_daily_report(
         fields.append(
             {
                 "name": "⚠️ 투자규칙 경고",
-                "value": "\n".join(warnings[:5]),
+                "value": _with_overflow([f"• {w}" for w in warnings[:5]], len(warnings)),
                 "inline": False,
             }
         )
 
-    # 손절선 경고
+    # 손절선 경고 (손실 큰 순으로 정렬해 상위 5건 표시 + 누락 건수 표기)
     stop_alerts = risk_metrics.get("stop_loss_alerts", [])
     if stop_alerts:
-        alert_text = "\n".join(f"{a['ticker']}: {a['pnl_pct']:+.1f}%" for a in stop_alerts[:5])
+        sorted_alerts = sorted(stop_alerts, key=lambda a: (a["pnl_pct"], a["ticker"]))
+        alert_lines = [f"• **{a['ticker']}**: {a['pnl_pct']:+.1f}%" for a in sorted_alerts[:5]]
         fields.append(
             {
-                "name": "🚨 손절선 도달",
-                "value": alert_text,
+                "name": f"🚨 손절선 도달 ({len(sorted_alerts)}건)",
+                "value": _with_overflow(alert_lines, len(sorted_alerts)),
                 "inline": False,
             }
         )
 
     # 이벤트
     if events:
-        event_text = "\n".join(f"{e['date']} {e['description']}" for e in events[:5])
+        event_lines = [f"• `{e['date']}` {e['description']}" for e in events[:5]]
         fields.append(
             {
                 "name": "📅 예정 이벤트",
-                "value": event_text,
+                "value": _with_overflow(event_lines, len(events)),
                 "inline": False,
             }
         )

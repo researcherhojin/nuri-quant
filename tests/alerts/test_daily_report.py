@@ -239,3 +239,44 @@ def test_send_discord_failure_falls_back_instead_of_losing_the_report(monkeypatc
     monkeypatch.setattr(req_mod, "post", MagicMock(side_effect=req_mod.ConnectionError("down")))
 
     assert send_discord({"title": "t", "fields": []}) is False
+
+
+def test_generate_report_rebalance_overflow_indicator(monkeypatch, db_with_portfolio):
+    """#2131: 규칙 위반 5건 초과 시 `... 외 N건` 꼬리표와 깔끔한 포맷을 출력한다."""
+    from nuri.alerts.daily_report import generate_report
+
+    mock_df = pd.DataFrame({"ticker": ["TST_A"]})
+    mock_df.attrs["total_value_usd"] = 10000
+    mock_df.attrs["warnings"] = []
+    monkeypatch.setattr("nuri.alerts.daily_report.analyze_portfolio", lambda: mock_df)
+    monkeypatch.setattr(
+        "nuri.alerts.daily_report.analyze_risk",
+        lambda: {"sharpe_ratio": 1.0, "max_drawdown_pct": -5.0, "var_95_daily_pct": -1.5, "stop_loss_alerts": []},
+    )
+    actions = [
+        {
+            "severity": "critical",
+            "action": "SELL_ALL",
+            "ticker": f"TST_{i}",
+            "sell_shares": i + 1,
+            "reason": "stop-loss",
+            "sell_value_usd": 500 + i * 100,
+        }
+        for i in range(6)
+    ]
+    mock_rebalance = {
+        "has_critical": True,
+        "total_violations": 12,
+        "total_recovery_usd": 5000,
+        "actions": actions,
+    }
+    mock_module = MagicMock()
+    mock_module.generate_advisor_report = MagicMock(return_value=mock_rebalance)
+    monkeypatch.setitem(sys.modules, "nuri.analysis.rebalance_advisor", mock_module)
+
+    embed = generate_report()
+    viol_field = next(f for f in embed["fields"] if "규칙 위반" in f["name"])
+    lines = viol_field["value"].splitlines()
+    assert len(lines) == 6
+    assert "**TST_0**" in lines[0]
+    assert lines[-1] == "... 외 7건"

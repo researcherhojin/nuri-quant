@@ -130,6 +130,8 @@ def analyze_risk(db_path=None) -> dict:
             if pnl_pct <= STOCK_STOP_LOSS:
                 stop_loss_alerts.append({"ticker": ticker, "pnl_pct": round(pnl_pct, 1)})
 
+    stop_loss_alerts.sort(key=lambda a: (a["pnl_pct"], a["ticker"]))
+
     return {
         "annual_return_pct": round(annual_return * 100, 2),
         "annual_volatility_pct": round(annual_std * 100, 2),
