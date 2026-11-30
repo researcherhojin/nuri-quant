@@ -526,3 +526,28 @@ class TestFitViewToContext:
         run, _ = _run(monkeypatch, packets, cfg, [verdict()])
         assert run["outcome"] == "verdict"
         assert run["view_hash"] == raw_view.hash
+
+    def test_non_prose_strings_and_tail_items_are_trimmed_as_fallback(self, monkeypatch, packets):
+        # 1) template_overhead_tokens 없으면 가드 우회
+        assert tc._prompt_fits("x" * 99999, {"options": {"num_ctx": 100, "num_predict": 10}}) is True
+
+        # 2) 뉴스 외 소스의 긴 문자열만 있을 때 2단계 문자열 절단으로 맞춘다
+        long_non_prose = copy.deepcopy(packets)
+        long_non_prose["ticker"]["items"] = [
+            _item("factors:7", "factors", momentum_score=0.7, note="z" * 4000),
+        ]
+        cfg = self._sized_cfg(num_ctx=4200, num_predict=200)
+        run, fake = _run(monkeypatch, long_non_prose, cfg, [verdict()])
+        assert run["outcome"] == "verdict"
+        assert lc.byte_bound(fake.prompts[0], cfg) + cfg["options"]["num_predict"] <= cfg["options"]["num_ctx"]
+
+        # 3) 뉴스 항목 없이 비뉴스 항목만 대량일 때 3단계 꼬리 항목 제거로 맞춘다
+        many_non_prose = copy.deepcopy(packets)
+        many_non_prose["ticker"]["items"] = [_item("factors:7", "factors", momentum_score=0.7)]
+        many_non_prose["market"]["items"] = [
+            _item("macro:3", "macro.vix", latest=18.2),
+            *(_item(f"macro:m{i:02d}", "macro.sp500", latest=float(i)) for i in range(40)),
+        ]
+        run2, fake2 = _run(monkeypatch, many_non_prose, cfg, [verdict()])
+        assert run2["outcome"] == "verdict"
+        assert lc.byte_bound(fake2.prompts[0], cfg) + cfg["options"]["num_predict"] <= cfg["options"]["num_ctx"]
