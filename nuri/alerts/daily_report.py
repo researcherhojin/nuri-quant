@@ -60,14 +60,21 @@ def generate_report() -> dict:
     # 리밸런스 결과 필드 추가
     if rebalance_info and rebalance_info.get("has_critical"):
         actions = rebalance_info["actions"]
-        critical = [a for a in actions if a["severity"] == "critical"][:5]
+        all_critical = [a for a in actions if a["severity"] == "critical"]
+        critical = all_critical[:5]
         # has_critical 이 같은 actions 에서 나오므로 critical 은 비지 않는다 (#1765)
         if critical:  # pragma: no branch
             lines = [
-                f"{'🔴' if a['action'] == 'SELL_ALL' else '🟡'} {a['ticker']} {a['sell_shares']}주 "
-                f"→ {a['reason']} (회수 ~${a['sell_value_usd']:,.0f})"
+                f"{'🔴' if a['action'] == 'SELL_ALL' else '🟡'} **{a['ticker']}** ({a['sell_shares']}주) "
+                f"— {a['reason']} · 회수 ~${a['sell_value_usd']:,.0f}"
                 for a in critical
             ]
+            remaining = max(
+                int(rebalance_info["total_violations"]) - len(critical),
+                len(all_critical) - len(critical),
+            )
+            if remaining > 0:
+                lines.append(f"... 외 {remaining}건")
             embed["fields"].append(
                 {
                     "name": f"🚨 규칙 위반 {rebalance_info['total_violations']}건 (즉시 조치)",

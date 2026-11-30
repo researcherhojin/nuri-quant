@@ -349,15 +349,28 @@ def run_monitor(db_path=None, dry_run: bool = False) -> RunSummary:
 # ─── Discord/Telegram surface (optional, non-fatal on failure) ──────────
 
 
+def _format_price(price: float | None, ticker: str) -> str:
+    """종목 통화에 맞춰 가격을 포맷한다(KRW 정수 + 천 단위 쉼표, USD 소수 2자리)."""
+    if price is None:
+        return "n/a"
+    from nuri.core.ticker_names import is_kr_ticker
+
+    if is_kr_ticker(ticker):
+        return f"₩{price:,.0f}"
+    return f"${price:,.2f}"
+
+
 def _format_alert_message(p: AlertPayload) -> str:
     pnl = f"{p.pnl_pct:+.1f}%" if p.pnl_pct is not None else "n/a"
-    cur = f"{p.current_price:.2f}" if p.current_price is not None else "n/a"
-    avg = f"{p.avg_price:.2f}" if p.avg_price is not None else "n/a"
+    cur = _format_price(p.current_price, p.ticker)
+    avg = _format_price(p.avg_price, p.ticker)
+    as_of = p.price_date or "n/a"
+    reason = p.technical_reasoning or "n/a"
     return (
-        f"🔔 [{p.trigger_type}] {p.ticker} ({p.account}) — REVIEW\n"
-        f"tech={p.technical_action} conf={p.technical_confidence:.0f} | "
-        f"price={cur} (avg {avg}, {pnl}) | as_of {p.price_date}\n"
-        f"reason: {p.technical_reasoning}"
+        f"🔔 **[{p.trigger_type}] {p.ticker}** (`{p.account}`) — **{p.recommended_action}**\n"
+        f"• **시그널**: {p.technical_action} (신뢰도 {p.technical_confidence:.0f}%) · 기준일 `{as_of}`\n"
+        f"• **가격**: {cur} (평단 {avg}, **{pnl}**)\n"
+        f"• **근거**: {reason}"
     )
 
 

@@ -146,6 +146,38 @@ class TestHoldingsMonitorBranches:
         msg = _format_alert_message(payload)
         assert "AAA" in msg
         assert "REVIEW" in msg
+        assert "$100.00" in msg
+        assert "`2025-03-25`" in msg
+
+    def test_format_alert_message_krw_ticker(self):
+        """#2131: KRW(.KS/.KQ) 종목은 ₩ 정수 + 쉼표로 포맷하고 날짜를 별도 줄에 둔다."""
+        from nuri.trading.recommend.holdings_monitor import (
+            AlertPayload,
+            _format_alert_message,
+        )
+
+        payload = AlertPayload(
+            ticker="000001.KS",
+            account="BrokAlpha",
+            trigger_type="technical_sell",
+            technical_action="SELL",
+            technical_confidence=95.0,
+            divergence_flag=False,
+            divergence_reason="",
+            current_price=25000.0,
+            avg_price=30000.0,
+            pnl_pct=-16.7,
+            recommended_action="REVIEW",
+            dedupe_key="000001.KS:technical_sell",
+            price_date="2025-03-25",
+            technical_reasoning="SMA50<SMA200",
+            action_type="hard_sell",
+        )
+        msg = _format_alert_message(payload)
+        assert "₩25,000" in msg
+        assert "₩30,000" in msg
+        assert ".00" not in msg
+        assert "`2025-03-25`" in msg
 
     def test_format_alert_message_nones(self):
         """Lines 352-354: None fields handled."""
