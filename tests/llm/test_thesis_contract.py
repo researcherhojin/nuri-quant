@@ -463,3 +463,96 @@ def test_build_packets_fetches_news_before_the_cutoff(monkeypatch):
     assert calls == [("fetch", "T0"), ("now",)]
     assert got["ticker"] == ("tp", {"cutoff": "C", "db_path": None, "news": {"ticker": "T0"}})
     assert got["market"] == ("mp", {"cutoff": "C", "db_path": None})
+
+
+class TestFitViewToContext:
+    """#2083: 큰 근거 묶음에서 팔 A 가 `prompt_too_long` 으로 거부되지 않고 결정적으로 맞춘다."""
+
+    def _sized_cfg(self, num_ctx: int = 4200, num_predict: int = 200) -> dict:
+        return {
+            "stage_prompt_budget_tokens": 14000,
+            "template_overhead_tokens": 16,
+            "options": {"num_ctx": num_ctx, "num_predict": num_predict},
+        }
+
+    def test_oversized_prose_is_trimmed_so_arm_a_sends_prompt(self, monkeypatch, packets):
+        oversized = copy.deepcopy(packets)
+        oversized["ticker"]["items"][2]["fields"]["summary"] = "word " * 1200
+        cfg = self._sized_cfg(num_ctx=4500, num_predict=200)
+
+        # 원본 프롬프트는 실제로 num_ctx - num_predict 를 넘는다
+        raw_view = tc.compact_view(oversized["ticker"], oversized["market"])
+        raw_prompt = tc.build_prompt("T0", raw_view, tc.run_schema(raw_view))
+        assert lc.byte_bound(raw_prompt, cfg) + cfg["options"]["num_predict"] > cfg["options"]["num_ctx"]
+
+        snapshot = copy.deepcopy(oversized)
+        run, fake = _run(monkeypatch, oversized, cfg, [verdict()])
+        assert run["outcome"] == "verdict"
+        assert run["rating"] == "Overweight"
+        assert len(fake.prompts) == 1
+        assert lc.byte_bound(fake.prompts[0], cfg) + cfg["options"]["num_predict"] <= cfg["options"]["num_ctx"]
+        # 원본 packets 는 변경되지 않는다 (보관 파일 무결성)
+        assert oversized == snapshot
+        assert run["view_hash"] != raw_view.hash
+
+    def test_excess_news_items_are_dropped_when_string_trim_is_not_enough(self, monkeypatch, packets):
+        oversized = copy.deepcopy(packets)
+        for idx in range(40):
+            oversized["ticker"]["items"].append(
+                _item(f"ticker_news:n{idx:02d}", "ticker_news", title=f"Headline {idx}", summary="s" * 200)
+            )
+        cfg = self._sized_cfg(num_ctx=4200, num_predict=200)
+
+        seen_schemas: list[dict] = []
+
+        class CapturingGenerate(FakeGenerate):
+            def __call__(self, prompt, *, cfg, schema, session):
+                seen_schemas.append(schema)
+                return super().__call__(prompt, cfg=cfg, schema=schema, session=session)
+
+        fake = CapturingGenerate([verdict()])
+        monkeypatch.setattr(lc, "generate", fake)
+        run = tc.run_baseline("T0", oversized, cfg=cfg)
+        assert run["outcome"] == "verdict"
+        assert lc.byte_bound(fake.prompts[0], cfg) + cfg["options"]["num_predict"] <= cfg["options"]["num_ctx"]
+        # 스키마 enum 은 축소된 뷰의 ID 만 담는다
+        enum_ids = seen_schemas[0]["$defs"]["Claim"]["properties"]["evidence_id"]["enum"]
+        assert "factors:7" in enum_ids and "macro:3" in enum_ids
+        assert len(enum_ids) < len(oversized["ticker"]["items"]) + len(oversized["market"]["items"])
+
+    def test_fitting_packet_is_untouched(self, monkeypatch, packets):
+        cfg = self._sized_cfg(num_ctx=32768, num_predict=1200)
+        raw_view = tc.compact_view(packets["ticker"], packets["market"])
+        run, _ = _run(monkeypatch, packets, cfg, [verdict()])
+        assert run["outcome"] == "verdict"
+        assert run["view_hash"] == raw_view.hash
+
+    def test_non_prose_strings_and_tail_items_are_trimmed_as_fallback(self, monkeypatch, packets):
+        # 1) template_overhead_tokens 없으면 가드 우회
+        assert tc._prompt_fits("x" * 99999, {"options": {"num_ctx": 100, "num_predict": 10}}) is True
+
+        # 2) 뉴스 외 소스의 긴 문자열만 있을 때 2단계 문자열 절단으로 맞춘다
+        long_non_prose = copy.deepcopy(packets)
+        long_non_prose["ticker"]["items"] = [
+            _item("factors:7", "factors", momentum_score=0.7, note="z" * 4000),
+        ]
+        cfg = self._sized_cfg(num_ctx=4200, num_predict=200)
+        run, fake = _run(monkeypatch, long_non_prose, cfg, [verdict()])
+        assert run["outcome"] == "verdict"
+        assert lc.byte_bound(fake.prompts[0], cfg) + cfg["options"]["num_predict"] <= cfg["options"]["num_ctx"]
+
+        # 3) 뉴스 항목 없이 비뉴스 항목만 대량일 때 3단계 꼬리 항목 제거로 맞춘다
+        many_non_prose = copy.deepcopy(packets)
+        many_non_prose["ticker"]["items"] = [_item("factors:7", "factors", momentum_score=0.7)]
+        many_non_prose["market"]["items"] = [
+            _item("macro:3", "macro.vix", latest=18.2),
+            *(_item(f"macro:m{i:02d}", "macro.sp500", latest=float(i)) for i in range(40)),
+        ]
+        run2, fake2 = _run(monkeypatch, many_non_prose, cfg, [verdict()])
+        assert run2["outcome"] == "verdict"
+        assert lc.byte_bound(fake2.prompts[0], cfg) + cfg["options"]["num_predict"] <= cfg["options"]["num_ctx"]
+
+        # 4) 극단적으로 작은 num_ctx 에서는 최소 1항목까지 줄인 뒤 반환한다
+        tiny_cfg = self._sized_cfg(num_ctx=100, num_predict=10)
+        v_tiny, _, _ = tc._fit_view_to_context("T0", many_non_prose, tiny_cfg)
+        assert len(v_tiny.values) == 1

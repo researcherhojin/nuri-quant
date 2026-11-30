@@ -267,6 +267,114 @@ def build_packets(
     }
 
 
+_PROSE_SOURCES: frozenset[str] = frozenset({"ticker_news", "macro_events"})
+_PROSE_CAP_STEPS: tuple[int, ...] = (400, 200, 120, 60, 24)
+_ALL_STR_CAP_STEPS: tuple[int, ...] = (200, 80, 24)
+
+
+def _trim_packet_strings(
+    packets: dict[str, Any],
+    cap: int,
+    *,
+    sources: Optional[frozenset[str]] = None,
+) -> dict[str, Any]:
+    """긴 문자열 필드를 결정적으로 잘라 새 패킷 사본을 만든다(원본 불변)."""
+    out: dict[str, Any] = {}
+    for kind in ("ticker", "market"):
+        pkt = packets[kind]
+        new_items: list[dict[str, Any]] = []
+        for item in pkt["items"]:
+            if sources is not None and item["source"] not in sources:
+                new_items.append(item)
+                continue
+            new_fields = {
+                k: (f"{v[:cap]}…" if isinstance(v, str) and len(v) > cap else v) for k, v in item["fields"].items()
+            }
+            new_items.append({**item, "fields": new_fields})
+        out[kind] = {**pkt, "items": new_items}
+    return out
+
+
+def _prompt_fits(prompt: str, cfg: dict[str, Any]) -> bool:
+    opts = cfg.get("options")
+    if not isinstance(opts, dict) or "num_ctx" not in opts or "num_predict" not in opts:
+        return True
+    if "template_overhead_tokens" not in cfg:
+        return True
+    return lc.byte_bound(prompt, cfg) + int(opts["num_predict"]) <= int(opts["num_ctx"])
+
+
+def _fit_view_to_context(
+    ticker: str,
+    packets: dict[str, Any],
+    cfg: dict[str, Any],
+    errors: Optional[list[str]] = None,
+) -> tuple[View, dict[str, Any], str]:
+    """팔 A 프롬프트가 `byte_bound + num_predict <= num_ctx` 안에 들게 결정적으로 맞춘다 (#2083).
+
+    이미 들어가면 뷰·스키마·프롬프트를 그대로 돌려준다. 넘을 때만:
+    1. 뉴스(`ticker_news` · `macro_events`)의 긴 문자열을 단계적으로 자른다(ID · 숫자 보존).
+    2. 그래도 넘으면 나머지 소스의 긴 문자열을 자른다.
+    3. 그래도 넘으면 뉴스 항목을 뒤에서부터 줄이고, 마지막 안전망으로 나머지 꼬리 항목을 줄인다.
+    """
+    view = compact_view(packets["ticker"], packets["market"])
+    schema = run_schema(view)
+    prompt = build_prompt(ticker, view, schema, errors)
+    if _prompt_fits(prompt, cfg):
+        return view, schema, prompt
+
+    cur = packets
+    for cap in _PROSE_CAP_STEPS:
+        cand = _trim_packet_strings(packets, cap, sources=_PROSE_SOURCES)
+        view = compact_view(cand["ticker"], cand["market"])
+        schema = run_schema(view)
+        prompt = build_prompt(ticker, view, schema, errors)
+        cur = cand
+        if _prompt_fits(prompt, cfg):
+            return view, schema, prompt
+
+    for cap in _ALL_STR_CAP_STEPS:
+        cand = _trim_packet_strings(cur, cap, sources=None)
+        view = compact_view(cand["ticker"], cand["market"])
+        schema = run_schema(view)
+        prompt = build_prompt(ticker, view, schema, errors)
+        cur = cand
+        if _prompt_fits(prompt, cfg):
+            return view, schema, prompt
+
+    # 3단계: 뉴스 항목을 뒤에서부터 제거
+    trimmed = {k: {**cur[k], "items": list(cur[k]["items"])} for k in ("ticker", "market")}
+    for kind in ("ticker", "market"):
+        items = trimmed[kind]["items"]
+        while not _prompt_fits(prompt, cfg):
+            drop_idx = next(
+                (i for i in range(len(items) - 1, -1, -1) if items[i]["source"] in _PROSE_SOURCES),
+                None,
+            )
+            if drop_idx is None:
+                break
+            items.pop(drop_idx)
+            view = compact_view(trimmed["ticker"], trimmed["market"])
+            schema = run_schema(view)
+            prompt = build_prompt(ticker, view, schema, errors)
+        if _prompt_fits(prompt, cfg):
+            return view, schema, prompt
+
+    # 최종 안전망: 극단적인 합성 패킷에서 나머지 꼬리 항목 제거(최소 1항목 유지)
+    for kind in ("market", "ticker"):
+        items = trimmed[kind]["items"]
+        min_keep = 1 if kind == "ticker" else 0
+        while len(items) > min_keep and not _prompt_fits(prompt, cfg):
+            items.pop()
+            view = compact_view(trimmed["ticker"], trimmed["market"])
+            schema = run_schema(view)
+            prompt = build_prompt(ticker, view, schema, errors)
+        if _prompt_fits(prompt, cfg):
+            return view, schema, prompt
+
+    return view, schema, prompt
+
+
 def run_baseline(
     ticker: str,
     packets: dict[str, Any],
@@ -282,14 +390,13 @@ def run_baseline(
     if scored and not canary_checked:
         lc.check_canary(cfg, session=session)
     view = compact_view(packets["ticker"], packets["market"])
-    schema = run_schema(view)
     calls: list[dict[str, Any]] = []
     errors: list[str] = []
     verdict: Optional[Verdict] = None
     claims_total = claims_rejected = 0
     outcome = ""
     for _ in range(2):
-        prompt = build_prompt(ticker, view, schema, errors or None)
+        view, schema, prompt = _fit_view_to_context(ticker, packets, cfg, errors or None)
         try:
             rec = lc.generate(prompt, cfg=cfg, schema=schema, session=session)
         except requests.RequestException as e:
