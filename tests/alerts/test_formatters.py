@@ -181,3 +181,27 @@ class TestFormatters_R24:
         assert _fear_greed_label(50) == "중립"
         assert _fear_greed_label(70) == "탐욕"
         assert _fear_greed_label(90) == "극단적 탐욕"
+
+    def test_stop_loss_alerts_sorted_with_overflow_count(self):
+        """#2131: 5건 초과 시 손실 큰 순 상위 5건 + `... 외 N건` 표기."""
+        from nuri.alerts.formatters import format_daily_report
+
+        alerts = [
+            {"ticker": "TST_1", "pnl_pct": -18.0},
+            {"ticker": "TST_2", "pnl_pct": -22.0},
+            {"ticker": "TST_3", "pnl_pct": -19.0},
+            {"ticker": "TST_4", "pnl_pct": -25.0},
+            {"ticker": "TST_5", "pnl_pct": -21.0},
+            {"ticker": "TST_6", "pnl_pct": -45.0},
+            {"ticker": "TST_7", "pnl_pct": -30.0},
+        ]
+        embed = format_daily_report(
+            {"total_value_usd": 10000, "warnings": []},
+            {"sharpe_ratio": 1.0, "max_drawdown_pct": -5.0, "var_95_daily_pct": -1.5, "stop_loss_alerts": alerts},
+        )
+        stop_field = next(f for f in embed["fields"] if "손절" in f["name"])
+        assert "(7건)" in stop_field["name"]
+        lines = stop_field["value"].splitlines()
+        assert "TST_6" in lines[0]
+        assert "TST_7" in lines[1]
+        assert lines[-1] == "... 외 2건"

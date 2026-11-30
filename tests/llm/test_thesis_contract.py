@@ -478,7 +478,7 @@ class TestFitViewToContext:
     def test_oversized_prose_is_trimmed_so_arm_a_sends_prompt(self, monkeypatch, packets):
         oversized = copy.deepcopy(packets)
         oversized["ticker"]["items"][2]["fields"]["summary"] = "word " * 1200
-        cfg = self._sized_cfg(num_ctx=4200, num_predict=200)
+        cfg = self._sized_cfg(num_ctx=4500, num_predict=200)
 
         # 원본 프롬프트는 실제로 num_ctx - num_predict 를 넘는다
         raw_view = tc.compact_view(oversized["ticker"], oversized["market"])
@@ -551,3 +551,8 @@ class TestFitViewToContext:
         run2, fake2 = _run(monkeypatch, many_non_prose, cfg, [verdict()])
         assert run2["outcome"] == "verdict"
         assert lc.byte_bound(fake2.prompts[0], cfg) + cfg["options"]["num_predict"] <= cfg["options"]["num_ctx"]
+
+        # 4) 극단적으로 작은 num_ctx 에서는 최소 1항목까지 줄인 뒤 반환한다
+        tiny_cfg = self._sized_cfg(num_ctx=100, num_predict=10)
+        v_tiny, _, _ = tc._fit_view_to_context("T0", many_non_prose, tiny_cfg)
+        assert len(v_tiny.values) == 1
