@@ -297,3 +297,23 @@ class TestUpsertSignalsNonEmpty:
         from nuri.core.db.market_data import upsert_signals
 
         assert upsert_signals(pd.DataFrame(), db_path=db_path) == 0
+
+    def test_insert_events_writes_rows(self, db_path):
+        from nuri.core.db import query
+        from nuri.core.db.market_data import insert_events
+
+        n = insert_events(
+            [
+                {
+                    "date": "2026-12-15",
+                    "event_type": "fomc",
+                    "ticker": None,
+                    "description": "FOMC decision",
+                    "importance": "high",
+                }
+            ],
+            db_path=db_path,
+        )
+        assert n == 1
+        rows = query("SELECT description FROM events WHERE date = '2026-12-15'", db_path=db_path)
+        assert rows[0]["description"] == "FOMC decision"

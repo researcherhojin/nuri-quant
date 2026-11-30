@@ -280,3 +280,24 @@ def test_generate_report_rebalance_overflow_indicator(monkeypatch, db_with_portf
     assert len(lines) == 6
     assert "**TST_0**" in lines[0]
     assert lines[-1] == "... 외 7건"
+
+
+def test_send_discord_retries_on_5xx_via_send_webhook(monkeypatch):
+    """send_discord 가 discord_bot.send_webhook 을 경유해 5xx 일시 오류를 재시도한다."""
+    import time
+
+    import requests as req_mod
+
+    from nuri.alerts.daily_report import send_discord
+
+    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "")
+    monkeypatch.setenv("DISCORD_WEBHOOK_BRIEF", "https://discord.test/brief")
+    monkeypatch.setattr(time, "sleep", lambda _: None)
+
+    resp_503 = MagicMock(status_code=503)
+    resp_204 = MagicMock(status_code=204)
+    post = MagicMock(side_effect=[resp_503, resp_204])
+    monkeypatch.setattr(req_mod, "post", post)
+
+    assert send_discord({"title": "t", "fields": []}) is True
+    assert post.call_count == 2
