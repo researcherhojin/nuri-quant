@@ -529,3 +529,24 @@ def test_collect_raising_collection_failure_error_does_not_retry():
     with pytest.raises(CollectionFailureError, match="hard failure"):
         DirectFailCollector().run()
     assert calls == 1
+
+
+def test_save_raising_collection_failure_error_does_not_retry():
+    """save() 가 CollectionFailureError 를 직접 던지면 재시도 없이 즉시 전파."""
+    save_calls = 0
+
+    class SaveFailCollector(BaseCollector):
+        def __init__(self):
+            super().__init__("save_fail")
+
+        def collect(self, **kwargs):
+            return [1]
+
+        def save(self, data):
+            nonlocal save_calls
+            save_calls += 1
+            raise CollectionFailureError("save guard failure")
+
+    with pytest.raises(CollectionFailureError, match="save guard failure"):
+        SaveFailCollector().run()
+    assert save_calls == 1

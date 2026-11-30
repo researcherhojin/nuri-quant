@@ -359,3 +359,11 @@ class TestCloseOverSma200Pct:
         result = tc.evaluate_criterion(criterion, "ZZZZ", as_of=today, db_path=db_path)
         assert result["result"] == "unevaluable"
         assert result["detail"].startswith("stale:prices+signals:")
+
+    def test_resolver_without_date_skips_stale_check(self, monkeypatch):
+        """날짜가 None 인 해소기 결과는 stale 검사 없이 임계값 판정을 수행한다."""
+        monkeypatch.setitem(tc.METRIC_RESOLVERS, "close", lambda ticker, db_path: (80.0, None, "prices"))
+        criterion = {"kind": "machine", "metric": "close", "op": "<", "threshold": 90.0}
+        result = tc.evaluate_criterion(criterion, "ZZZZ")
+        assert result["result"] == "breached"
+        assert result["observed"] == 80.0
