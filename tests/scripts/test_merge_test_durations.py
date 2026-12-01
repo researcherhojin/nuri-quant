@@ -9,6 +9,9 @@ snapshot 중복, 부분 실행 — 낡거나 빠진 값이 **조용히** ledger 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -185,7 +188,7 @@ class TestWorkflowWiring:
     **Test:** tests/scripts/test_merge_test_durations.py::TestWorkflowWiring::test_shards_record_and_upload_durations_on_push
     """
 
-    def test_shards_record_and_upload_durations_on_push(self):
+    def test_shards_record_and_upload_durations_on_push(self, tmp_path):
         text = (REPO_ROOT / ".github" / "workflows" / "main-ci-cd.yml").read_text(encoding="utf-8")
 
         assert "STORE_DURATION_FLAGS=--store-durations --clean-durations" in text, (
@@ -204,7 +207,72 @@ class TestWorkflowWiring:
         assert "$STORE_DURATION_FLAGS" in pytest_cmds[0], (
             "pytest 명령이 arm 된 플래그를 실제로 쓰지 않는다 — 기록이 조용히 no-op (주석의 언급은 배선이 아니다)"
         )
-        assert "durations-fast-${{ matrix.shard }}" in text, "shard duration artifact 업로드가 사라졌다"
+        arm = next(s for s in steps if s.get("name") == "Arm duration recording (push to main only)")
+        upload = next(s for s in steps if s.get("name") == "Upload shard durations (push to main only)")
+        assert "github.event_name == 'push'" in arm["if"]
+        assert upload["with"]["name"] == "durations-fast-${{ matrix.shard }}"
+        assert '--durations-path "${SHARD_TIMINGS_PATH:-.test_durations}"' in pytest_cmds[0]
+
+        runner = tmp_path / "runner temp"
+        runner.mkdir()
+        env_file = tmp_path / "github_env"
+        env = {"PATH": os.environ["PATH"], "RUNNER_TEMP": str(runner), "GITHUB_ENV": str(env_file)}
+        baseline = tmp_path / ".test_durations"
+        nodes = [f"test_sample.py::test_sample[{i}]" for i in range(12)]
+        seed = json.dumps({node: 1000 if i == 0 else 1 for i, node in enumerate(nodes)})
+        baseline.write_text(seed)
+        subprocess.run(["bash", "-eu", "-c", arm["run"]], cwd=tmp_path, env=env, check=True)
+        armed = dict(line.split("=", 1) for line in env_file.read_text().splitlines())
+        timing = Path(armed["SHARD_TIMINGS_PATH"])
+        assert timing == Path(upload["with"]["path"].replace("${{ runner.temp }}", str(runner)))
+        assert timing != baseline and timing.name == ".test_durations" and timing.read_text() == seed
+
+        # 워커가 기록을 켜면 다른 워커의 수집·테스트가 끝나기 전에 timing 파일을 덮어쓴다.
+        (tmp_path / "conftest.py").write_text(
+            "from pathlib import Path\nfrom runpy import run_path\nimport pytest\n"
+            f"pytest_configure = run_path({str(REPO_ROOT / 'tests/conftest.py')!r})['pytest_configure']\n"
+            "@pytest.hookimpl(trylast=True)\ndef pytest_sessionfinish(session):\n"
+            "    if hasattr(session.config, 'workerinput'):\n"
+            f"        assert Path(session.config.getoption('durations_path')).read_text() == {seed!r}\n"
+        )
+        (tmp_path / "test_sample.py").write_text(
+            "import pytest\n@pytest.mark.parametrize('i', range(12))\n"
+            "def test_sample(i, request):\n"
+            "    assert hasattr(request.config, 'workerinput')\n"
+            "    assert not request.config.getoption('store_durations')\n"
+        )
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-q",
+                "-p",
+                "xdist.plugin",
+                "-p",
+                "pytest_split.plugin",
+                "-n",
+                "2",
+                "--splits",
+                "2",
+                "--group",
+                "2",
+                "--splitting-algorithm",
+                "least_duration",
+                "--durations-path",
+                str(timing),
+                *armed["STORE_DURATION_FLAGS"].split(),
+                "test_sample.py",
+            ],
+            cwd=tmp_path,
+            env={**env, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"},
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert baseline.read_text() == seed
+        assert set(json.loads(timing.read_text())) == set(nodes[1:])
 
     def test_upload_is_push_only_and_success_only(self):
         """PR 에서 업로드하면 브랜치 상태가, 빨간 run 이면 부분 실행이 ledger 에 섞인다.

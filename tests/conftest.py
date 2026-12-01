@@ -9,6 +9,13 @@ from pathlib import Path
 import pytest
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_configure(config: pytest.Config) -> None:
+    # xdist의 컨트롤러만 전체 shard 측정값을 갖는다. 워커는 분할 입력만 읽는다.
+    if hasattr(config, "workerinput") and config.getoption("store_durations", default=False):
+        config.option.store_durations = False
+
+
 def make_isolated_db_copy(schema_db: Path, tmp_path_factory) -> tuple[Path, Callable[[], None]]:
     """격리 DB 사본 경로와 cleanup 콜러블을 돌려준다.
 
