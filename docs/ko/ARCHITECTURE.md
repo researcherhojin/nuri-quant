@@ -82,6 +82,8 @@ flowchart LR
 
 **Deliver.** pre-market brief, daily report, holdings monitor 는 `DISCORD_WEBHOOK_BRIEF`로 바로 보내고 해당 값이 비어 있으면 `DISCORD_WEBHOOK_URL`을 사용한다. post-market brief, 월간 alpha report, collector 실패 알림은 `discord_outbox` 에 적재되고, 채널 dispatcher job 이 채널별 webhook 으로 게시한다. dashboard 는 API 를 읽고([Dashboard API](#dashboard-api-projection-기반-5s) 참조), AI client 는 MCP server 를 읽는다([MCP 연동](#mcp-연동) 참조).
 
+직송 알림은 `wait=true`로 전송 확인을 요청하고 메시지 ID를 받아야 발송 건수에 포함한다. 요청 한도 초과(HTTP 429)로 거절되면 재시도할 수 있다. 타임아웃이나 서버 오류가 발생하거나 확인 응답에 메시지 ID가 없으면 이미 저장됐을 수 있으므로 전송 여부를 미확인으로 기록한다. 수동 재전송 전에는 해당 채널을 확인한다. [Discord 웹훅 전송 확인](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+
 **발송 이력.** Discord 묶음 알림 하단의 출고 번호를 대시보드 **파이프라인 → Discord 발행·전송 이력**에서 검색하면 해당 건의 시도와 시각을 확인할 수 있다. `sent`는 Discord의 메시지 ID를 확인하고 로컬에 성공을 기록한 상태다. 전송 시작 뒤 응답이나 기록을 잃으면 `delivery_unknown`으로 보존하고 자동 재발송을 중단한다. 이 경우 출고 번호를 해당 Discord 채널에서 대조한다. 구버전에서 이미 선점했거나 실패한 건도 당시 수신 여부가 불분명해 이 상태로 이전한다. 구버전 시도별 시각은 복원할 수 없다.
 
 일간 투자·위험 카드와 장 마감 브리프는 발행 기준일의 다음 한국 자정부터 `expired`로 처리한다. 과거 결정 재실행에도 원래 기준일을 사용한다. 이 시각은 알림의 발송 기한이다. 월간 연구 보고서는 별도의 월 단위 발행 정책을 따른다. 직송 알림은 이 조회 범위 밖이다.
@@ -516,7 +518,7 @@ data/
 
 ## 테스트
 
-10,005 backend tests across 466 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-11-23 main CI 에서 Vitest 는 파일 117개의 테스트 1,460개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551429) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,021 backend tests across 466 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-11-23 main CI 에서 Vitest 는 파일 117개의 테스트 1,460개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551429) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 

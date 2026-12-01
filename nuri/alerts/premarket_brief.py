@@ -680,13 +680,18 @@ def persist_brief(markdown: str, date: Optional[str] = None) -> Path:
 
 
 def send_brief(embed: dict) -> bool:
-    """Discord webhook 전송. 실패 시 False."""
+    """Discord 수신을 확인했을 때만 True."""
+    from nuri.alerts.discord_receipt import WebhookDeliveryUnknown
+
     try:
         from nuri.alerts.discord_bot import resolve_brief_webhook_url, send_webhook
 
         return send_webhook(embed, webhook_url=resolve_brief_webhook_url())
-    except Exception:
-        logger.warning("Discord webhook 전송 실패", exc_info=True)
+    except WebhookDeliveryUnknown as exc:
+        logger.warning("Discord brief %s", exc)
+        return False
+    except Exception as exc:
+        logger.warning("Discord webhook 전송 실패 (%s)", type(exc).__name__)
         return False
 
 
@@ -722,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
         if ok:
             logger.info("Discord brief 전송 완료")
         else:
-            logger.info("Discord 전송 skip — stdout + local persist 만 사용")
+            logger.info("Discord 수신 미확인 — 로컬 브리프 %s", result["path"])
     return 0
 
 

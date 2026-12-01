@@ -95,8 +95,9 @@ def generate_report() -> dict:
 
 
 def send_discord(embed: dict) -> bool:
-    """Discord로 리포트 전송. `discord_bot.send_webhook` 경유(429/5xx 재시도 포함)."""
+    """Discord 메시지 ID가 확인된 리포트만 전송 완료로 센다."""
     from nuri.alerts.discord_bot import resolve_brief_webhook_url, send_webhook
+    from nuri.alerts.discord_receipt import WebhookDeliveryUnknown
 
     webhook_url = resolve_brief_webhook_url()
     if not webhook_url:
@@ -107,12 +108,13 @@ def send_discord(embed: dict) -> bool:
 
     # 전송 실패(무효 webhook·타임아웃)가 리포트 자체를 잃게 하지 않도록 False 로 stdout fallback.
     try:
-        send_webhook(embed, webhook_url=webhook_url)
-    except requests.RequestException:
-        logger.warning("Discord 리포트 전송 실패 — stdout 출력으로 대체", exc_info=True)
+        return send_webhook(embed, webhook_url=webhook_url)
+    except WebhookDeliveryUnknown as exc:
+        logger.warning("Discord 리포트 %s — stdout 출력으로 대체", exc)
         return False
-    logger.info("Discord 리포트 전송 완료")
-    return True
+    except requests.RequestException as exc:
+        logger.warning("Discord 리포트 전송 실패 (%s) — stdout 출력으로 대체", type(exc).__name__)
+        return False
 
 
 def print_report(embed: dict) -> None:

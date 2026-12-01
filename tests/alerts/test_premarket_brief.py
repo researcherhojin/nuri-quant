@@ -1314,4 +1314,18 @@ def test_send_brief_posts_to_brief_channel_when_generic_url_is_empty(monkeypatch
     monkeypatch.setenv("DISCORD_WEBHOOK_BRIEF", "https://discord.test/brief")
     with patch("nuri.alerts.discord_bot._post_webhook") as post:
         assert send_brief({"title": "t"}) is True
-    assert post.call_args.args[0] == "https://discord.test/brief"
+
+    post.assert_called_once_with("https://discord.test/brief", {"embeds": [{"title": "t"}]})
+
+
+def test_send_brief_lost_receipt_is_logged_and_not_retried(monkeypatch, caplog):
+    import requests
+
+    from nuri.alerts.premarket_brief import send_brief
+
+    monkeypatch.setenv("DISCORD_WEBHOOK_BRIEF", "https://discord.test/brief")
+    with patch.object(requests, "post", side_effect=requests.ReadTimeout) as post:
+        assert send_brief({"title": "t"}) is False
+    post.assert_called_once()
+    assert "delivery_unknown" in caplog.text
+    assert post.call_args.args[0] == "https://discord.test/brief?wait=true"

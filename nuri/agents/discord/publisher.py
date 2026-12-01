@@ -15,16 +15,17 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Optional
 
 import httpx
 from dotenv import load_dotenv
 
+from nuri.alerts.discord_receipt import WebhookDelivery as OutboxDelivery
+from nuri.alerts.discord_receipt import webhook_receipt
 from nuri.core.db import log_agent_message
 
 logger = logging.getLogger(__name__)
@@ -63,14 +64,6 @@ class PublishResult:
     http_status: Optional[int]
     retry_count: int
     error: Optional[str] = None
-
-
-@dataclass(frozen=True)
-class OutboxDelivery:
-    state: Literal["sent", "failed", "delivery_unknown"]
-    http_status: int | None = None
-    error: str | None = None
-    message_id: str | None = None
 
 
 class DiscordPublisher:
@@ -167,22 +160,7 @@ class DiscordPublisher:
         except httpx.HTTPError as exc:
             return OutboxDelivery("delivery_unknown", error=type(exc).__name__)
 
-        status = response.status_code
-        if status in (400, 401, 403, 404, 405, 413, 415, 429):
-            return OutboxDelivery("failed", status, f"HTTP {status}")
-        if status == 200:
-            try:
-                body = response.json()
-            except ValueError:
-                body = None
-            message_id = body.get("id") if isinstance(body, dict) else None
-            if (
-                isinstance(message_id, str)
-                and re.fullmatch(r"[1-9][0-9]{0,19}", message_id)
-                and int(message_id) < 2**64
-            ):
-                return OutboxDelivery("sent", status, message_id=message_id)
-        return OutboxDelivery("delivery_unknown", status, f"unconfirmed delivery (HTTP {status})")
+        return webhook_receipt(response)
 
     # ─── public async API ───
     async def apublish_text(

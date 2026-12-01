@@ -382,6 +382,15 @@ class TestRealertCooldown:
         assert rc1 == 2 and rc2 == 2  # 억제돼도 rc 는 이상 상태를 말한다
         assert send.call_count == 1
 
+    def test_lost_receipt_applies_cooldown_without_claiming_success(self, capsys):
+        from nuri.alerts.discord_receipt import WebhookDeliveryUnknown
+
+        with patch.object(hw, "send_webhook_text", side_effect=WebhookDeliveryUnknown("delivery_unknown")) as send:
+            assert hw.main() == hw.main() == 2
+        send.assert_called_once()
+        output = capsys.readouterr().out
+        assert "delivery_unknown" in output and "alert sent" not in output
+
     def test_realerts_after_cooldown_expires(self, tmp_path):
         with patch("nuri.alerts.heartbeat_watchdog.send_webhook_text", return_value=True):
             hw.main()

@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 from nuri.alerts.discord_bot import send_webhook_text
+from nuri.alerts.discord_receipt import WebhookDeliveryUnknown
 from nuri.core.timezone import kst_now
 
 
@@ -305,19 +306,23 @@ def main() -> int:
     msg = "\n".join(text for _, text in due) + f"\n[{kst_now().strftime('%Y-%m-%d %H:%M KST')}]"
     webhook_url = _resolve_webhook_url()
     try:
-        sent = send_webhook_text(msg, webhook_url=webhook_url)
+        start_cooldown = send_webhook_text(msg, webhook_url=webhook_url)
+        status = "sent" if start_cooldown else "NOT sent (no webhook url)"
+    except WebhookDeliveryUnknown as exc:
+        start_cooldown = True
+        status = str(exc)
     except Exception as e:  # 네트워크/webhook 실패도 outage 신호 — 삼키지 말고 surface
         # recovered 정리는 발송 실패와 무관하게 저장 — 안 하면 복구됐던 카테고리의
         # 옛 타임스탬프가 남아, 웹훅 복구 후 **새** incident 가 재알림으로 오인돼
         # 쿨다운에 억제된다 (#1190 Codex P2).
         _save_alert_state(state)
-        _log(f"이상 감지 but webhook FAILED: {e}", err=True)
+        _log(f"이상 감지 but webhook FAILED ({type(e).__name__})", err=True)
         return 2
-    if sent:
+    if start_cooldown:
         for cat, _ in due:
             state[cat] = now
     _save_alert_state(state)
-    _log(f"alert {'sent' if sent else 'NOT sent (no webhook url)'} — {len(due)}건 (억제 {suppressed}건)")
+    _log(f"alert {status} — {len(due)}건 (억제 {suppressed}건)")
     return 2
 
 
