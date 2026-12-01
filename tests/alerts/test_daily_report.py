@@ -177,8 +177,8 @@ class TestDailyReport:
         monkeypatch.setenv("DISCORD_WEBHOOK_URL", "https://discord.com/webhook/test")
         monkeypatch.setenv("DISCORD_WEBHOOK_BRIEF", "")
 
-        mock_resp = MagicMock()
-        mock_resp.raise_for_status = MagicMock()
+        mock_resp = MagicMock(status_code=200)
+        mock_resp.json.return_value = {"id": "123"}
 
         import requests as req_mod
 
@@ -222,11 +222,13 @@ def test_send_discord_posts_to_brief_channel_when_generic_url_is_empty(monkeypat
 
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", "")
     monkeypatch.setenv("DISCORD_WEBHOOK_BRIEF", "https://discord.test/brief")
-    post = MagicMock(return_value=MagicMock())
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"id": "123"}
+    post = MagicMock(return_value=response)
     monkeypatch.setattr(req_mod, "post", post)
 
     assert send_discord({"title": "t", "fields": []}) is True
-    assert post.call_args.args[0] == "https://discord.test/brief"
+    assert post.call_args.args[0] == "https://discord.test/brief?wait=true"
 
 
 def test_send_discord_failure_falls_back_instead_of_losing_the_report(monkeypatch):
@@ -236,7 +238,7 @@ def test_send_discord_failure_falls_back_instead_of_losing_the_report(monkeypatc
     from nuri.alerts.daily_report import send_discord
 
     monkeypatch.setenv("DISCORD_WEBHOOK_BRIEF", "https://discord.test/brief")
-    monkeypatch.setattr(req_mod, "post", MagicMock(side_effect=req_mod.ConnectionError("down")))
+    monkeypatch.setattr(req_mod, "post", MagicMock(side_effect=req_mod.ConnectTimeout("down")))
 
     assert send_discord({"title": "t", "fields": []}) is False
 
@@ -282,22 +284,15 @@ def test_generate_report_rebalance_overflow_indicator(monkeypatch, db_with_portf
     assert lines[-1] == "... 외 7건"
 
 
-def test_send_discord_retries_on_5xx_via_send_webhook(monkeypatch):
-    """send_discord 가 discord_bot.send_webhook 을 경유해 5xx 일시 오류를 재시도한다."""
-    import time
-
-    import requests as req_mod
+def test_send_discord_records_unconfirmed_delivery_and_falls_back(monkeypatch, caplog):
+    import requests
 
     from nuri.alerts.daily_report import send_discord
 
-    monkeypatch.setenv("DISCORD_WEBHOOK_URL", "")
     monkeypatch.setenv("DISCORD_WEBHOOK_BRIEF", "https://discord.test/brief")
-    monkeypatch.setattr(time, "sleep", lambda _: None)
+    post = MagicMock(return_value=MagicMock(status_code=503))
+    monkeypatch.setattr(requests, "post", post)
 
-    resp_503 = MagicMock(status_code=503)
-    resp_204 = MagicMock(status_code=204)
-    post = MagicMock(side_effect=[resp_503, resp_204])
-    monkeypatch.setattr(req_mod, "post", post)
-
-    assert send_discord({"title": "t", "fields": []}) is True
-    assert post.call_count == 2
+    assert send_discord({"title": "t", "fields": []}) is False
+    post.assert_called_once()
+    assert "delivery_unknown" in caplog.text

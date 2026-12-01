@@ -1,9 +1,24 @@
 """Tests for nuri.alerts.discord_bot."""
 
 import asyncio
+import json
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
+import requests
+
+
+def _response(status=200, body=None, **headers):
+    response = requests.Response()
+    response.status_code = status
+    response.headers.update(headers)
+    response._content = json.dumps(body).encode()
+    return response
+
+
+def _receipt():
+    return _response(body={"id": "123"})
 
 
 class TestDiscordBot:
@@ -27,8 +42,7 @@ class TestDiscordWebhook:
     def test_send_webhook_success(self, mock_post):
         from nuri.alerts.discord_bot import send_webhook
 
-        mock_post.return_value = MagicMock(status_code=200)
-        mock_post.return_value.raise_for_status = MagicMock()
+        mock_post.return_value = _receipt()
         embed = {"title": "Test", "description": "Hello"}
         result = send_webhook(embed, webhook_url="https://example.com/webhook")
         assert result is True
@@ -40,8 +54,7 @@ class TestDiscordWebhook:
     def test_send_webhook_text_success(self, mock_post):
         from nuri.alerts.discord_bot import send_webhook_text
 
-        mock_post.return_value = MagicMock(status_code=200)
-        mock_post.return_value.raise_for_status = MagicMock()
+        mock_post.return_value = _receipt()
         result = send_webhook_text("hello", webhook_url="https://example.com/webhook")
         assert result is True
         call_kwargs = mock_post.call_args
@@ -95,11 +108,7 @@ class TestDiscordWebhook_R22:
     def test_send_webhook_success(self, monkeypatch):
         from nuri.alerts.discord_bot import send_webhook
 
-        class FakeResp:
-            def raise_for_status(self):
-                pass
-
-        monkeypatch.setattr("nuri.alerts.discord_bot.requests.post", lambda url, **kw: FakeResp())
+        monkeypatch.setattr("nuri.alerts.discord_bot.requests.post", lambda url, **kw: _receipt())
         result = send_webhook({"title": "test"}, webhook_url="https://discord.com/api/webhooks/fake")
         assert result is True
 
@@ -112,11 +121,7 @@ class TestDiscordWebhook_R22:
     def test_send_webhook_text_success(self, monkeypatch):
         from nuri.alerts.discord_bot import send_webhook_text
 
-        class FakeResp:
-            def raise_for_status(self):
-                pass
-
-        monkeypatch.setattr("nuri.alerts.discord_bot.requests.post", lambda url, **kw: FakeResp())
+        monkeypatch.setattr("nuri.alerts.discord_bot.requests.post", lambda url, **kw: _receipt())
         result = send_webhook_text("hello", webhook_url="https://discord.com/api/webhooks/fake")
         assert result is True
 
@@ -137,19 +142,7 @@ class TestDiscordMain:
         """Test send_webhook_text with actual webhook URL."""
         import nuri.alerts.discord_bot as mod
 
-        monkeypatch.setattr(
-            mod,
-            "requests",
-            type(
-                "R",
-                (),
-                {
-                    "post": staticmethod(
-                        lambda url, json, timeout: type("Resp", (), {"raise_for_status": lambda self: None})()
-                    )
-                },
-            )(),
-        )
+        monkeypatch.setattr(mod.requests, "post", lambda *a, **kw: _receipt())
         result = mod.send_webhook_text("Test msg", webhook_url="https://example.com/webhook")
         assert result is True
 
@@ -357,13 +350,10 @@ class TestDiscordMainEntry:
 
         calls: list[dict] = []
 
-        class FakeResp:
-            def raise_for_status(self):
-                return None
-
-        def fake_post(url, json=None, timeout=None):
+        def fake_post(url, json, timeout, allow_redirects):
             calls.append({"url": url, "json": json, "timeout": timeout})
-            return FakeResp()
+            assert allow_redirects is False
+            return _receipt()
 
         # Patch via real `requests` module (re-exec preserves `import requests`).
         import requests
@@ -377,7 +367,7 @@ class TestDiscordMainEntry:
         runpy.run_module("nuri.alerts.discord_bot", run_name="__main__")
 
         assert len(calls) == 1
-        assert calls[0]["url"] == "https://example.test/wh"
+        assert calls[0]["url"] == "https://example.test/wh?wait=true"
         assert calls[0]["json"] == {"content": "ping"}
 
     def test_main_without_webhook_prints_usage(self, monkeypatch, capsys):
@@ -403,76 +393,130 @@ class TestWebhookExceptionPropagation:
 
         from nuri.alerts.discord_bot import send_webhook
 
-        class FakeResp:
-            def raise_for_status(self):
-                raise requests.HTTPError("403 Forbidden")
-
-        monkeypatch.setattr("nuri.alerts.discord_bot.requests.post", lambda *a, **kw: FakeResp())
+        monkeypatch.setattr("nuri.alerts.discord_bot.requests.post", lambda *a, **kw: _response(403))
         with pytest.raises(requests.HTTPError, match="403"):
             send_webhook({"title": "x"}, webhook_url="https://example.test/wh")
 
 
 class TestWebhookRetryAndTruncation:
-    def test_retries_on_429_honoring_capped_retry_after(self, monkeypatch):
+    @pytest.mark.parametrize(
+        "rate_limit",
+        [
+            _response(429, **{"Retry-After": "0.75"}),
+            _response(429, {"retry_after": 0.75}),
+        ],
+    )
+    def test_retries_only_after_rate_limit(self, monkeypatch, rate_limit):
         from nuri.alerts.discord_bot import send_webhook
 
-        sleeps: list[float] = []
-        monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+        sleep = MagicMock()
+        monkeypatch.setattr("time.sleep", sleep)
+        post = MagicMock(side_effect=[rate_limit, _receipt()])
+        monkeypatch.setattr(requests, "post", post)
+        assert send_webhook({"title": "alert"}, webhook_url="https://example.test/wh?wait=false&thread_id=9")
+        assert post.call_count == 2
+        sleep.assert_called_once_with(0.75)
+        for call in post.call_args_list:
+            assert parse_qs(urlsplit(call.args[0]).query) == {"wait": ["true"], "thread_id": ["9"]}
+            assert call.kwargs["allow_redirects"] is False
 
-        resp_429 = MagicMock(status_code=429, headers={"Retry-After": "30"})
-        resp_ok = MagicMock(status_code=204, headers={})
-        resp_ok.raise_for_status = MagicMock()
-
-        mock_post = MagicMock(side_effect=[resp_429, resp_ok])
-        monkeypatch.setattr("nuri.alerts.discord_bot.requests.post", mock_post)
-
-        assert send_webhook({"title": "alert"}, webhook_url="https://example.test/wh") is True
-        assert mock_post.call_count == 2
-        assert sleeps == [5.0]
-
-    def test_retries_on_5xx_then_succeeds(self, monkeypatch):
+    def test_stops_after_bounded_rate_limit_retries(self, monkeypatch):
         from nuri.alerts.discord_bot import send_webhook_text
 
-        sleeps: list[float] = []
-        monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+        sleep = MagicMock()
+        monkeypatch.setattr("time.sleep", sleep)
+        post = MagicMock(return_value=_response(429, {"retry_after": 0}))
+        monkeypatch.setattr(requests, "post", post)
+        with pytest.raises(requests.HTTPError, match="429"):
+            send_webhook_text("alert", webhook_url="https://example.test/wh")
+        assert post.call_count == 3
+        assert sleep.call_count == 2
 
-        resp_503 = MagicMock(status_code=503, headers={})
-        resp_ok = MagicMock(status_code=200, headers={})
-        resp_ok.raise_for_status = MagicMock()
-
-        mock_post = MagicMock(side_effect=[resp_503, resp_ok])
-        monkeypatch.setattr("nuri.alerts.discord_bot.requests.post", mock_post)
-
-        assert send_webhook_text("outage alert", webhook_url="https://example.test/wh") is True
-        assert mock_post.call_count == 2
-        assert sleeps == [1.0]
-
-    def test_does_not_retry_on_400(self, monkeypatch):
-        import requests
-
+    def test_invalid_rate_limit_body_is_a_rejection(self, monkeypatch):
         from nuri.alerts.discord_bot import send_webhook_text
 
-        sleeps: list[float] = []
-        monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
+        bad_body = _response(429)
+        bad_body._content = b"not-json"
+        post = MagicMock(return_value=bad_body)
+        monkeypatch.setattr(requests, "post", post)
+        with pytest.raises(requests.HTTPError, match="429"):
+            send_webhook_text("alert", webhook_url="https://example.test/wh")
+        post.assert_called_once()
 
-        resp_400 = MagicMock(status_code=400, headers={})
-        resp_400.raise_for_status.side_effect = requests.HTTPError("400 Bad Request")
-        mock_post = MagicMock(return_value=resp_400)
-        monkeypatch.setattr("nuri.alerts.discord_bot.requests.post", mock_post)
+    def test_invalid_webhook_url_is_redacted(self, monkeypatch):
+        from nuri.alerts.discord_bot import send_webhook_text
 
-        with pytest.raises(requests.HTTPError, match="400"):
-            send_webhook_text("bad", webhook_url="https://example.test/wh")
-        assert mock_post.call_count == 1
-        assert sleeps == []
+        post = MagicMock()
+        monkeypatch.setattr(requests, "post", post)
+        with pytest.raises(requests.RequestException, match="^Invalid webhook URL$"):
+            send_webhook_text("alert", webhook_url="https://example.test:invalid-port/wh")
+        post.assert_not_called()
+
+    def test_connect_timeout_is_a_redacted_connection_failure(self, monkeypatch):
+        from nuri.alerts.discord_bot import send_webhook_text
+
+        post = MagicMock(side_effect=requests.ConnectTimeout("private webhook URL"))
+        monkeypatch.setattr(requests, "post", post)
+        with pytest.raises(requests.RequestException, match="^ConnectTimeout$"):
+            send_webhook_text("alert", webhook_url="https://example.test/wh")
+        post.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "response",
+        [
+            _response(400),
+            _response(429),
+            _response(429, {"retry_after": "invalid"}),
+            _response(429, **{"Retry-After": "30"}),
+            _response(429, {"retry_after": False}),
+        ],
+    )
+    def test_confirmed_rejections_without_a_usable_retry_delay_stop(self, monkeypatch, response):
+        from nuri.alerts.discord_bot import send_webhook_text
+
+        post = MagicMock(return_value=response)
+        monkeypatch.setattr(requests, "post", post)
+        with pytest.raises(requests.HTTPError, match=str(response.status_code)):
+            send_webhook_text("alert", webhook_url="https://example.test/wh")
+        post.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            _response(503),
+            requests.ReadTimeout("private webhook URL"),
+            _response(204),
+            _response(307),
+            _response(200, {}),
+            _response(200, {"id": "18446744073709551616"}),
+        ],
+    )
+    def test_accepted_message_with_lost_or_invalid_receipt_is_not_repeated(self, monkeypatch, reply):
+        from nuri.alerts.discord_bot import send_webhook_text
+        from nuri.alerts.discord_receipt import WebhookDeliveryUnknown
+
+        received = []
+
+        def fake_post(url, *, json, timeout, allow_redirects):
+            assert allow_redirects is False
+            received.append(json)
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        monkeypatch.setattr(requests, "post", fake_post)
+        with pytest.raises(WebhookDeliveryUnknown, match="delivery_unknown") as exc:
+            send_webhook_text("alert", webhook_url="https://example.test/wh")
+        assert received == [{"content": "alert"}]
+        assert "private webhook URL" not in str(exc.value)
 
     def test_send_webhook_text_truncates_over_2000_chars(self, monkeypatch):
         from nuri.alerts.discord_bot import send_webhook_text
 
         captured: dict = {}
-        resp_ok = MagicMock(status_code=200, headers={})
-        resp_ok.raise_for_status = MagicMock()
+        resp_ok = _receipt()
 
-        def fake_post(url, json=None, timeout=None):
+        def fake_post(url, json=None, timeout=None, allow_redirects=None):
             captured["json"] = json
             return resp_ok
 
@@ -486,10 +530,9 @@ class TestWebhookRetryAndTruncation:
         from nuri.alerts.discord_bot import send_webhook_text
 
         captured: dict = {}
-        resp_ok = MagicMock(status_code=200, headers={})
-        resp_ok.raise_for_status = MagicMock()
+        resp_ok = _receipt()
 
-        def fake_post(url, json=None, timeout=None):
+        def fake_post(url, json=None, timeout=None, allow_redirects=None):
             captured["json"] = json
             return resp_ok
 
@@ -497,26 +540,6 @@ class TestWebhookRetryAndTruncation:
         exact = "B" * 2000
         assert send_webhook_text(exact, webhook_url="https://example.test/wh") is True
         assert captured["json"]["content"] == exact
-
-    def test_retries_on_429_without_or_invalid_retry_after_and_exhausts_5xx(self, monkeypatch):
-        import requests
-
-        from nuri.alerts.discord_bot import send_webhook_text
-
-        sleeps: list[float] = []
-        monkeypatch.setattr("time.sleep", lambda s: sleeps.append(s))
-
-        resp_429_no_hdr = MagicMock(status_code=429, headers={})
-        resp_429_bad_hdr = MagicMock(status_code=429, headers={"Retry-After": "not-a-number"})
-        resp_503_final = MagicMock(status_code=503, headers={})
-        resp_503_final.raise_for_status.side_effect = requests.HTTPError("503 Service Unavailable")
-        mock_post = MagicMock(side_effect=[resp_429_no_hdr, resp_429_bad_hdr, resp_503_final])
-        monkeypatch.setattr("nuri.alerts.discord_bot.requests.post", mock_post)
-
-        with pytest.raises(requests.HTTPError, match="503"):
-            send_webhook_text("still down", webhook_url="https://example.test/wh")
-        assert mock_post.call_count == 3
-        assert sleeps == [1.0, 2.0]
 
 
 class TestResolveBriefWebhookUrl:

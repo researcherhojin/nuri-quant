@@ -375,7 +375,9 @@ def _format_alert_message(p: AlertPayload) -> str:
 
 
 def send_alerts(summary: RunSummary) -> int:
-    """Best-effort Discord webhook surface. Returns count actually sent."""
+    """수신 확인된 Discord 메시지 수를 반환한다."""
+    from nuri.alerts.discord_receipt import WebhookDeliveryUnknown
+
     sent = 0
     if not summary.alerts:
         return 0
@@ -392,8 +394,10 @@ def send_alerts(summary: RunSummary) -> int:
         try:
             if send_webhook_text(msg, webhook_url=webhook_url):
                 sent += 1
-        except Exception as e:  # noqa: BLE001
-            logger.warning("Discord send failed for %s: %s", payload.ticker, e)
+        except WebhookDeliveryUnknown as exc:
+            logger.warning("Discord 보유 경보 %s", exc)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Discord 보유 경보 전송 실패 (%s)", type(exc).__name__)
     return sent
 
 

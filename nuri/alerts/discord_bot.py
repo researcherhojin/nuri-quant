@@ -16,9 +16,13 @@ Discord 알림 봇 — send-only 방식.
 import argparse
 import logging
 import os
+import time
 
+import httpx
 import requests
 from dotenv import load_dotenv
+
+from nuri.alerts.discord_receipt import WebhookDeliveryUnknown, webhook_receipt
 
 load_dotenv()
 logger = logging.getLogger(__name__)
@@ -28,43 +32,57 @@ _WEBHOOK_MAX_RETRIES = 2
 _WEBHOOK_MAX_RETRY_AFTER_SEC = 5.0
 
 
-def _retry_delay_seconds(resp, attempt: int) -> float:
-    """429 Retry-After 또는 5xx 지수 백오프 대기 시간(초) 계산."""
-    status = getattr(resp, "status_code", None)
-    if status == 429:
-        headers = getattr(resp, "headers", None) or {}
-        raw = headers.get("Retry-After") or headers.get("retry-after")
-        if raw is not None:
-            try:
-                return max(0.0, min(float(raw), _WEBHOOK_MAX_RETRY_AFTER_SEC))
-            except (TypeError, ValueError):
-                pass
-    return min(float(2**attempt), _WEBHOOK_MAX_RETRY_AFTER_SEC)
+def _retry_delay_seconds(resp: requests.Response) -> float | None:
+    raw = resp.headers.get("Retry-After")
+    if raw is None:
+        try:
+            body = resp.json()
+        except ValueError:
+            return None
+        raw = body.get("retry_after") if isinstance(body, dict) else None
+    if not isinstance(raw, (str, int, float)) or isinstance(raw, bool):
+        return None
+    try:
+        delay = float(raw)
+    except (ValueError, OverflowError):
+        return None
+    return delay if 0 <= delay <= _WEBHOOK_MAX_RETRY_AFTER_SEC else None
 
 
 def _post_webhook(url: str, payload: dict) -> None:
-    """Discord Webhook POST — 429 / 5xx 한정 유한 재시도 포함."""
-    import time
-
-    for attempt in range(_WEBHOOK_MAX_RETRIES):
-        resp = requests.post(url, json=payload, timeout=10)
-        status = getattr(resp, "status_code", None)
-        is_retryable = isinstance(status, int) and (status == 429 or 500 <= status < 600)
-        if not is_retryable:
-            resp.raise_for_status()
+    """메시지 ID로 수신을 확인한다. 재시도는 명시적인 429 거절에만 허용한다."""
+    try:
+        target = str(httpx.URL(url).copy_set_param("wait", "true"))
+    except httpx.InvalidURL:
+        raise requests.RequestException("Invalid webhook URL") from None
+    attempts = 0
+    while True:
+        try:
+            resp = requests.post(target, json=payload, timeout=10, allow_redirects=False)
+        except (
+            requests.ConnectTimeout,
+            requests.exceptions.InvalidURL,
+            requests.exceptions.InvalidSchema,
+            requests.exceptions.MissingSchema,
+        ) as exc:
+            raise requests.RequestException(type(exc).__name__) from None
+        except requests.RequestException as exc:
+            raise WebhookDeliveryUnknown(f"delivery_unknown ({type(exc).__name__})") from None
+        delivery = webhook_receipt(resp)
+        if delivery.state == "sent":
             return
-        delay = _retry_delay_seconds(resp, attempt)
-        logger.warning(
-            "Discord Webhook HTTP %d — %.1f초 후 재시도 (%d/%d)",
-            status,
-            delay,
-            attempt + 1,
-            _WEBHOOK_MAX_RETRIES,
-        )
-        time.sleep(delay)
-
-    resp = requests.post(url, json=payload, timeout=10)
-    resp.raise_for_status()
+        if delivery.state == "delivery_unknown":
+            raise WebhookDeliveryUnknown(f"delivery_unknown (HTTP {resp.status_code})")
+        if resp.status_code == 429 and attempts < _WEBHOOK_MAX_RETRIES:
+            delay = _retry_delay_seconds(resp)
+            if delay is not None:
+                attempts += 1
+                logger.warning(
+                    "Discord Webhook HTTP 429 — %.1f초 후 재시도 (%d/%d)", delay, attempts, _WEBHOOK_MAX_RETRIES
+                )
+                time.sleep(delay)
+                continue
+        raise requests.HTTPError(delivery.error)
 
 
 def _truncate_discord_content(message: str) -> str:

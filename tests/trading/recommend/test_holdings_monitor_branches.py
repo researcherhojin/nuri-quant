@@ -74,3 +74,20 @@ def test_send_alerts_posts_to_brief_channel_when_generic_url_is_empty(two_holdin
 
     assert sent == post.call_count == len(summary.alerts) > 0
     assert {c.args[0] for c in post.call_args_list} == {"https://discord.test/brief"}
+
+
+def test_send_alerts_counts_only_receipts_after_server_errors(two_holdings, monkeypatch, caplog):
+    import requests
+
+    with patch.object(hm, "_evaluate_triggers", return_value=(TRIGGER_TECHNICAL_SELL, dict(SELL_DIAG))):
+        summary = run_monitor(db_path=two_holdings, dry_run=True)
+    monkeypatch.setenv("DISCORD_WEBHOOK_BRIEF", "https://discord.test/brief")
+    ambiguous = requests.Response()
+    ambiguous.status_code = 503
+    confirmed = requests.Response()
+    confirmed.status_code = 200
+    confirmed._content = b'{"id":"123"}'
+    with patch.object(requests, "post", side_effect=[ambiguous, confirmed]) as post:
+        assert send_alerts(summary) == 1
+    assert post.call_count == 2
+    assert "delivery_unknown" in caplog.text
