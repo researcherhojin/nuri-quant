@@ -73,7 +73,8 @@ def record_decision(consensus_result, db_path=None) -> int:
     )
 
     # 가격 타겟 조회
-    targets = _get_price_targets(ticker, entry_price, db_path)
+    unavailable = consensus_result.final_action == "UNKNOWN"
+    targets = {} if unavailable else _get_price_targets(ticker, entry_price, db_path)
 
     decision_data = {
         "date": today,
@@ -89,7 +90,7 @@ def record_decision(consensus_result, db_path=None) -> int:
         "agreement_rate": consensus_result.agreement_rate,
         "dissent": json.dumps(consensus_result.dissent, ensure_ascii=False),
         "reasoning": consensus_result.reasoning,
-        "entry_price": entry_price,
+        "entry_price": None if unavailable else entry_price,
         "stop_loss": targets.get("stop_loss"),
         "target_1": targets.get("target_1"),
         "target_2": targets.get("target_2"),
@@ -239,6 +240,7 @@ def get_decision_summary(db_path=None) -> dict:
         "success": outcomes.get("success", 0),
         "failure": outcomes.get("failure", 0),
         "neutral": outcomes.get("neutral", 0),
+        "untracked": outcomes.get("untracked", 0),
     }
 
 

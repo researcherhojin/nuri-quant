@@ -206,11 +206,14 @@ def _gather_context(db_path=None) -> ReportContext:
 
         metrics = analyze_risk(db_path=db_path)
         if metrics:
-            sharpe = metrics.get("sharpe_ratio", "N/A")
-            mdd = metrics.get("max_drawdown_pct", "N/A")
-            var95 = metrics.get("var_95_daily_pct", "N/A")
-            cvar95 = metrics.get("cvar_95_daily_pct", "N/A")
-            risk_section = _track(f"Sharpe: {sharpe}, MDD: {mdd}%\nVaR(95%): {var95}%, CVaR(95%): {cvar95}%")
+            if metrics.get("status") == "NOT_MEASURABLE":
+                risk_section = metrics["reason"]
+            else:
+                sharpe = metrics.get("sharpe_ratio", "N/A")
+                mdd = metrics.get("max_drawdown_pct", "N/A")
+                var95 = metrics.get("var_95_daily_pct", "N/A")
+                cvar95 = metrics.get("cvar_95_daily_pct", "N/A")
+                risk_section = _track(f"Sharpe: {sharpe}, MDD: {mdd}%\nVaR(95%): {var95}%, CVaR(95%): {cvar95}%")
             alerts = metrics.get("stop_loss_alerts", [])
             if alerts:
                 for a in alerts:

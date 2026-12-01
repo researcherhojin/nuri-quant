@@ -46,11 +46,12 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import date, datetime, time, timedelta
 from typing import Any, Optional
 
 from nuri.core.db import stage_outbox
 from nuri.core.ticker_names import is_kr_ticker
-from nuri.core.timezone import kst_now, today_kst
+from nuri.core.timezone import KST, UTC, kst_now, today_kst
 
 logger = logging.getLogger(__name__)
 
@@ -117,8 +118,25 @@ def stage_brief(
     actor_name: Optional[str] = None,
     run_id: Optional[str] = None,
     db_path: Optional[Any] = None,
+    *,
+    retry_rejected: bool = False,
 ) -> Optional[int]:
     """Stage one event into #brief outbox. Dispatcher 가 종합해서 발송."""
+    expires_at = None
+    kind = str(payload.get("kind", "")).upper()
+    if kind in {"BUY", "SELL", "HOLD", "REVIEW", "REBALANCE", "INPUT_STALE", "BLOCK", "CONFLICT"} or (
+        kind == "INFO" and dedupe_key and dedupe_key.startswith("postmarket-")
+    ):
+        now = kst_now()
+        try:
+            raw_date = payload.get("date", now.date().isoformat())
+            issued = date.fromisoformat(raw_date)
+            if issued.isoformat() != raw_date or issued > now.date():
+                raise ValueError("invalid issue date")
+            deadline = datetime.combine(issued + timedelta(days=1), time.min, KST)
+        except (ValueError, TypeError, OverflowError):
+            deadline = now
+        expires_at = deadline.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
     return stage_outbox(
         "brief",
         payload,
@@ -127,6 +145,8 @@ def stage_brief(
         actor_name=actor_name,
         run_id=run_id,
         db_path=db_path,
+        expires_at=expires_at,
+        retry_rejected=retry_rejected,
     )
 
 
@@ -137,6 +157,8 @@ def stage_ops(
     actor_name: Optional[str] = None,
     run_id: Optional[str] = None,
     db_path: Optional[Any] = None,
+    *,
+    dedupe_window_days: Optional[int] = None,
 ) -> Optional[int]:
     """Stage one event into #ops outbox."""
     return stage_outbox(
@@ -147,6 +169,7 @@ def stage_ops(
         actor_name=actor_name,
         run_id=run_id,
         db_path=db_path,
+        dedupe_window_days=dedupe_window_days,
     )
 
 
@@ -580,6 +603,8 @@ def bucket_generic_digest(
     events: list[dict[str, Any]],
     channel_label: str,
     color: int = 0x3498DB,
+    *,
+    reserved_footer_chars: int = 0,
 ) -> dict[str, Any]:
     """Generic digest for #ops / #incidents / #rollout.
 
@@ -644,7 +669,7 @@ def bucket_generic_digest(
         # 통째로 사라진다. #incidents 에서 이건 "스케줄러가 죽었다"는 사실이 그걸 알리는
         # 메시지와 함께 증발한다는 뜻이다(#927·#894 와 같은 계열). 넘치면 조용히 버리지
         # 말고 몇 그룹이 빠졌는지 남긴다.
-        if used + len(field["name"]) + len(field["value"]) > _EMBED_TOTAL_BUDGET:
+        if used + len(field["name"]) + len(field["value"]) > _EMBED_TOTAL_BUDGET - reserved_footer_chars:
             dropped = len(by_group) - len(fields)
             fields.append({"name": f"… (+{dropped} groups)", "value": "총 길이 상한으로 생략", "inline": False})
             break

@@ -118,9 +118,24 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
     applied = {row[0] for row in conn.execute("SELECT version FROM schema_version").fetchall()}
     for version, desc, sql in _MIGRATIONS:
         if version not in applied:
-            conn.executescript(sql)
+            if version >= 80:
+                conn.execute("BEGIN IMMEDIATE")
+                if conn.execute("SELECT 1 FROM schema_version WHERE version = ?", (version,)).fetchone():
+                    conn.commit()
+                    continue
+                # executescript는 기존 트랜잭션을 커밋하므로 잠금 안에서 문장별로 실행한다.
+                statement = ""
+                for fragment in sql.split(";"):
+                    statement += fragment + ";"
+                    if sqlite3.complete_statement(statement):
+                        conn.execute(statement)
+                        statement = ""
+                if statement.strip():
+                    conn.execute(statement)
+            else:
+                conn.executescript(sql)
             conn.execute(
-                "INSERT INTO schema_version (version, description) VALUES (?, ?)",
+                "INSERT INTO schema_version (version, description) VALUES (?, ?) ON CONFLICT(version) DO NOTHING",
                 (version, desc),
             )
             conn.commit()

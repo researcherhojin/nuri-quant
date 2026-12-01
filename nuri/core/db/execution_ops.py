@@ -129,6 +129,51 @@ def log_decision(
         )
 
 
+# source_known은 v79 이전 미러에서 복원할 수 없는 원래 발행 출처를 구별한다.
+RECOMMENDATION_PUBLICATIONS = """
+    SELECT id, revision, decision_id, ticker, date, action, source, 1 AS source_known,
+           confidence, 1 AS is_current
+    FROM current_recommendation_publications
+    UNION ALL
+    SELECT recommendation_id, revision, decision_id, ticker, emit_date, action,
+           json_extract(snapshot_json, '$.source'), json_type(snapshot_json, '$.source') IS NOT NULL,
+           json_extract(snapshot_json, '$.confidence'), 0
+    FROM recommendation_history
+"""
+
+
+def backfill_agent_decisions_from_recommendations(db_path: Optional[Path] = None) -> int:
+    """현행 발행과 §3.11 원본 BUY를 원래 결정 ID로 미러링한다."""
+    from nuri.core.rules import RULES
+    from nuri.core.ticker_names import is_kr_ticker
+
+    mm = RULES["measurement_mode"]
+    with get_db(db_path) as conn:
+        conn.create_function("nuri_is_kr_ticker", 1, is_kr_ticker, deterministic=True)
+        conn.execute(
+            """UPDATE agent_decisions AS d SET status = 'superseded'
+               WHERE d.status IN ('pending', 'emitted') AND
+                     EXISTS (SELECT 1 FROM recommendation_history h WHERE h.decision_id = d.decision_id)"""
+        )
+        return conn.execute(
+            f"""INSERT INTO agent_decisions
+                   (decision_id, ticker, as_of_date, action, conviction, inputs_json, rationale_json, status)
+               SELECT r.decision_id, r.ticker, r.date, r.action,
+                      max(0.0, min(1.0, coalesce(r.confidence, 50.0) / 100.0)),
+                      json_object('regime_run_id', 'n/a-recommendation', 'hypothesis_id', 'n/a-recommendation',
+                                  'causal_audit_id', 'n/a-recommendation', 'source', 'recommendations-backfill',
+                                  'rec_id', r.id, 'revision', r.revision),
+                      '{{"source":"recommendations table mirror for alpha tracking"}}',
+                      CASE WHEN r.is_current THEN 'emitted' ELSE 'superseded' END
+               FROM ({RECOMMENDATION_PUBLICATIONS}) r
+               WHERE ((r.is_current AND r.action IN ('BUY','SELL'))
+                   OR (r.revision=1 AND r.action='BUY' AND r.source_known AND r.source IS NULL
+                       AND r.date BETWEEN ? AND ? AND NOT nuri_is_kr_ticker(r.ticker)))
+                 AND NOT EXISTS (SELECT 1 FROM agent_decisions a WHERE a.decision_id = r.decision_id)""",
+            (mm["declared_date"], mm["emit_cutoff_date"]),
+        ).rowcount
+
+
 def log_decision_outcome(
     decision_id: str,
     observation_window: int,
@@ -144,6 +189,8 @@ def log_decision_outcome(
     notes: Optional[str] = None,
     run_id: Optional[str] = None,
     db_path: Optional[Path] = None,
+    *,
+    preserve_measured: bool = False,
 ) -> None:
     """Decision outcome audit (#529 Phase 2 closed-loop — Forward-Outcome-Tracker).
 
@@ -181,7 +228,9 @@ def log_decision_outcome(
                  notes = excluded.notes,
                  run_id = excluded.run_id,
                  code_rev = excluded.code_rev,
-                 execution_config_sha_v1 = excluded.execution_config_sha_v1""",
+                 execution_config_sha_v1 = excluded.execution_config_sha_v1
+               WHERE NOT ? OR (decision_outcomes.realized_return IS NULL
+                               AND decision_outcomes.hypothesis_validation = 'insufficient_data')""",
             (
                 decision_id,
                 observation_window,
@@ -198,8 +247,96 @@ def log_decision_outcome(
                 run_id,
                 code_rev(),
                 execution_config_sha_v1(),
+                preserve_measured,
             ),
         )
+
+
+def settle_pending_benchmarks(
+    windows: list[int],
+    as_of: str,
+    limit: int,
+    run_id: Optional[str],
+    *,
+    decision_id: Optional[str] = None,
+    db_path: Optional[Path] = None,
+) -> list[dict]:
+    """관측 당시 고정한 종목 수익률과 벤치마크 티커로 뒤늦게 도착한 초과수익만 정산한다."""
+    from nuri.core.valuation import excess_return, price_return
+
+    placeholders = ",".join("?" for _ in windows)
+    only_decision = "AND o.decision_id = ?" if decision_id is not None else ""
+    measurable_status = f"""(d.status='emitted' OR (d.status='superseded' AND EXISTS (
+        SELECT 1 FROM ({RECOMMENDATION_PUBLICATIONS}) r WHERE r.decision_id=d.decision_id AND r.revision=1
+          AND r.action='BUY' AND r.action=d.action AND r.ticker=d.ticker AND r.date=d.as_of_date
+          AND r.source_known AND r.source IS NULL)))"""
+    params = [as_of, as_of, *windows]
+    if decision_id is not None:
+        params.append(decision_id)
+    with get_db(db_path) as conn:
+        conn.create_function("nuri_price_return", 3, price_return, deterministic=True)
+        conn.create_function("nuri_excess_return", 2, excess_return, deterministic=True)
+        ready = conn.execute(
+            f"""WITH pending AS (
+                  SELECT o.decision_id, o.observation_window, o.realized_return, o.benchmark_ticker,
+                         o.hypothesis_validation, d.action, d.ticker,
+                         (SELECT close FROM prices WHERE ticker = o.benchmark_ticker
+                            AND date <= d.as_of_date AND close IS NOT NULL ORDER BY date DESC LIMIT 1) AS entry,
+                         (SELECT close FROM prices WHERE ticker = o.benchmark_ticker AND close IS NOT NULL
+                            AND date BETWEEN date(d.as_of_date, '+' || o.observation_window || ' days') AND ?
+                            ORDER BY date LIMIT 1) AS exit_price
+                  FROM decision_outcomes o JOIN agent_decisions d USING(decision_id)
+                  WHERE o.realized_return IS NOT NULL AND o.alpha IS NULL AND o.benchmark_return IS NULL
+                    AND o.benchmark_ticker IS NOT NULL AND o.tracked_as_of_date <= ?
+                    AND o.observation_window IN ({placeholders}) AND {measurable_status}
+                    AND d.action IN ('BUY','SELL') {only_decision}
+                ), priced AS (
+                    SELECT *, nuri_price_return(entry, exit_price, action) AS bench_return FROM pending
+                )
+                SELECT *, nuri_excess_return(realized_return, bench_return) AS alpha FROM priced
+                WHERE nuri_excess_return(realized_return, bench_return) IS NOT NULL
+                ORDER BY decision_id, observation_window LIMIT ?""",
+            (*params, limit),
+        ).fetchall()
+        settled = []
+        for row in ready:
+            changed = conn.execute(
+                f"""UPDATE decision_outcomes SET benchmark_return = ?, alpha = ?, tracked_as_of_date = ?,
+                         notes = COALESCE(notes || char(10), '') ||
+                             json_object('realized_tracked_as_of_date', tracked_as_of_date,
+                                         'realized_code_rev', code_rev, 'realized_config_sha', execution_config_sha_v1,
+                                         'realized_run_id', run_id),
+                         run_id = ?, code_rev = ?, execution_config_sha_v1 = ?
+                   WHERE decision_id = ? AND observation_window = ? AND benchmark_ticker = ? AND realized_return = ?
+                     AND benchmark_return IS NULL AND alpha IS NULL
+                     AND EXISTS (SELECT 1 FROM agent_decisions d WHERE d.decision_id=decision_outcomes.decision_id
+                                 AND {measurable_status} AND d.action=?)""",
+                (
+                    row["bench_return"],
+                    row["alpha"],
+                    as_of,
+                    run_id,
+                    code_rev(),
+                    execution_config_sha_v1(),
+                    row["decision_id"],
+                    row["observation_window"],
+                    row["benchmark_ticker"],
+                    row["realized_return"],
+                    row["action"],
+                ),
+            ).rowcount
+            if changed:
+                settled.append(
+                    {
+                        "decision_id": row["decision_id"],
+                        "window": row["observation_window"],
+                        "ticker": row["ticker"],
+                        "validation": row["hypothesis_validation"],
+                        "realized_return": row["realized_return"],
+                        "alpha": row["alpha"],
+                    }
+                )
+        return settled
 
 
 def log_execution_block(

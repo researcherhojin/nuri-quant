@@ -272,9 +272,13 @@ def _build_actions() -> dict:
             check.append(item)
             continue
 
-        if ticker not in by_ticker:
+        if action == "UNKNOWN":
             item["priority"] = "check"
-            item["reasons"].append("손절선 이탈 없음 · 추천 기록 없음 — 판단 확인 필요")
+            item["reasons"].append(
+                "합의 판단 불가 — 유효한 에이전트 의견 없음"
+                if ticker in by_ticker
+                else "손절선 이탈 없음 · 추천 기록 없음 — 판단 확인 필요"
+            )
             check.append(item)
             continue
 

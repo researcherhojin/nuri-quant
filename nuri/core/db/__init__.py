@@ -49,19 +49,24 @@ from .decisions import (  # noqa: F401, E402
     upsert_decision_evidence,
 )
 from .discord_outbox_ops import CLAIM_LEASE_SECONDS as CLAIM_LEASE_SECONDS  # noqa: E402
+from .discord_outbox_ops import begin_outbox_delivery as begin_outbox_delivery  # noqa: E402
 from .discord_outbox_ops import claim_pending_outbox as claim_pending_outbox  # noqa: E402
+from .discord_outbox_ops import list_outbox_deliveries as list_outbox_deliveries  # noqa: E402
 from .discord_outbox_ops import mark_outbox_failed as mark_outbox_failed  # noqa: E402
 from .discord_outbox_ops import mark_outbox_sent as mark_outbox_sent  # noqa: E402
+from .discord_outbox_ops import mark_outbox_uncertain as mark_outbox_uncertain  # noqa: E402
 from .discord_outbox_ops import outbox_health as outbox_health  # noqa: E402
 from .discord_outbox_ops import stage_outbox as stage_outbox  # noqa: E402
 from .execution_ops import (  # noqa: F401, E402
     acknowledge_incident,
+    backfill_agent_decisions_from_recommendations,
     log_decision,
     log_decision_outcome,
     log_drift_alert,
     log_execution_block,
     log_incident,
     resolve_incident,
+    settle_pending_benchmarks,
 )
 
 # ═══════════════════════════════════════════════════════
@@ -240,13 +245,13 @@ def get_decision_with_evidence(decision_id: int, db_path: Optional[Path] = None)
 def get_decision_ledger(ticker: str, date: str, db_path: Optional[Path] = None) -> dict:
     """결정과 같은 (date, ticker) 의 추천과 측정 원장 행 (#1909).
 
-    `decisions` 와 `recommendations` 는 둘 다 UNIQUE(date, ticker) 라 1:1 이고, 원장 키는
-    `rec_{id}` 다 (forward_outcome_tracker 의 미러 규약). 추천이 없으면 원장도 없다.
+    같은 날·종목의 최초 발행은 `rec_{id}`, 재발행은 판본별 decision_id를 사용한다.
     `pending` 은 `/api/alpha` 와 같은 판별 — 실현 수익이 없고 notes 에 lookahead 가 있는 행
     (창 미도래). 실현 수익이 없는데 lookahead 가 아니면 가격 결측이다.
     """
     recs = query(
-        "SELECT id, date, ticker, action, source, signals FROM recommendations WHERE date = ? AND ticker = ?",
+        "SELECT id, date, ticker, action, source, signals, decision_id, revision "
+        "FROM current_recommendation_publications WHERE date = ? AND ticker = ?",
         (date, ticker),
         db_path,
     )
@@ -254,10 +259,12 @@ def get_decision_ledger(ticker: str, date: str, db_path: Optional[Path] = None) 
         return {"recommendation": None, "outcomes": []}
     rec = dict(recs[0])
     rows = query(
-        """SELECT observation_window, tracked_as_of_date, realized_return, benchmark_return, alpha,
+        """SELECT observation_window, tracked_as_of_date, realized_return, benchmark_ticker, benchmark_return, alpha,
                   hit_threshold, hypothesis_validation, notes
-           FROM decision_outcomes WHERE decision_id = ? ORDER BY observation_window""",
-        (f"rec_{rec['id']}",),
+           FROM decision_outcomes o JOIN agent_decisions d USING(decision_id)
+           WHERE o.decision_id = ? AND d.ticker = ? AND d.as_of_date = ? AND d.action = ?
+           ORDER BY observation_window""",
+        (rec["decision_id"], rec["ticker"], rec["date"], rec["action"]),
         db_path,
     )
     outcomes = []

@@ -195,7 +195,7 @@ class TestStrategicAllocationDriftEdges:
             )
         result = compute_current_allocation(db_path=db_path)
         # Bad row skipped, only AAPL counted → 100% us_equity
-        assert result.get("us_equity", 0) == 100.0
+        assert result == {"us_equity": 100.0}
 
     def test_zero_value_position_skipped(self, db_path):
         """Lines 53-54 (value <= 0 skip) and effectively non-zero AAPL classifies."""
@@ -213,7 +213,7 @@ class TestStrategicAllocationDriftEdges:
             )
         result = compute_current_allocation(db_path=db_path)
         # ZERO skipped. AAPL accounts for 100%
-        assert result.get("us_equity", 0) == 100.0
+        assert result == {"us_equity": 100.0}
 
     def test_total_value_zero_returns_empty(self, db_path):
         """Line 60: 모든 row skip 되어 total_value <= 0 → {}.

@@ -11,8 +11,8 @@ Layer: B (deterministic aggregation, ZERO LLM).
     1. claim_pending_outbox(channel) — lease + claim_token 으로 atomically pending 픽업
     2. quiet-period gate (#brief 만): 마지막 stage 이후 60s 미경과 면 skip ("아직 더 올 수 있음")
     3. payload list → bucket_brief_digest() / bucket_generic_digest() 로 1 embed
-    4. DiscordPublisher.publish_embed → success → mark_outbox_sent
-                                       failure → mark_outbox_failed (재시도 가능)
+    4. 발송 시작을 원장에 기록 → Discord 메시지 ID 수신 → sent
+       확정 거절은 failed, 전송 여부를 알 수 없으면 delivery_unknown 으로 보류.
 
 Quiet-period (Codex 권고):
     daily cron 이 아니라 run-scoped flush. 마지막 #brief stage 이후 QUIET_PERIOD_SECONDS
@@ -29,9 +29,11 @@ from typing import Any, Optional
 from nuri.agents.base import Actor, ActorResult, Layer, Outcome, RunContext
 from nuri.agents.discord.outbox import bucket_brief_digest, bucket_generic_digest
 from nuri.core.db import (
+    begin_outbox_delivery,
     claim_pending_outbox,
     mark_outbox_failed,
     mark_outbox_sent,
+    mark_outbox_uncertain,
     query,
 )
 
@@ -87,7 +89,7 @@ class ChannelDispatcher(Actor):
     """
 
     name = "channel-dispatcher"
-    version = "0.1.0"
+    version = "0.2.0"
     layer = Layer.B
 
     def execute(self, input_data: dict[str, Any], ctx: RunContext) -> ActorResult:
@@ -123,68 +125,66 @@ class ChannelDispatcher(Actor):
             )
 
         ids = [r["id"] for r in claimed]
-        payloads = [r["payload"] for r in claimed]
-
-        # Compose 1 embed
-        if channel == "brief":
-            embed = bucket_brief_digest(payloads)
-        else:
-            embed = bucket_generic_digest(payloads, channel_label=_CHANNEL_LABELS[channel])
-
-        # Send
+        output = {"channel": channel, "claimed_n": len(ids), "outbox_ids": ids}
         try:
-            from nuri.agents.discord.publisher import Channel, DiscordPublisher
+            from nuri.agents.discord.publisher import Channel, DiscordPublisher, OutboxDelivery
 
-            result = DiscordPublisher().publish_embed(
-                Channel(channel),
-                embed=embed,
-                actor_name=self.name,
-                run_id=ctx.run_id,
-            )
-        except Exception as exc:  # noqa: BLE001 — webhook missing / module load
-            mark_outbox_failed(ids, claim_token, error=f"publish exception: {exc!r}", db_path=db_path)
-            return ActorResult(
-                output={
-                    "channel": channel,
-                    "claimed_n": len(ids),
-                    "error": str(exc)[:200],
-                },
-                outcome=Outcome.ERROR,
-                sample_n=len(ids),
-                input_summary=f"dispatch {channel} failed exc",
-            )
+            payloads = [r["payload"] for r in claimed]
+            references = " · 출고 " + " ".join(f"#{row_id}" for row_id in ids)
+            if channel == "brief":
+                embed = bucket_brief_digest(payloads)
+            else:
+                embed = bucket_generic_digest(
+                    payloads, channel_label=_CHANNEL_LABELS[channel], reserved_footer_chars=len(references)
+                )
+            embed["footer"]["text"] += references
+            publisher = DiscordPublisher()
+        except Exception as exc:
+            error = f"dispatch preparation: {type(exc).__name__}"
+            mark_outbox_failed(ids, claim_token, error, db_path=db_path)
+            return ActorResult(output={**output, "error": error}, outcome=Outcome.ERROR, sample_n=len(ids))
 
-        if result.ok:
-            n_sent = mark_outbox_sent(ids, claim_token, db_path=db_path)
-            return ActorResult(
-                output={
-                    "channel": channel,
-                    "claimed_n": len(ids),
-                    "marked_sent_n": n_sent,
-                    "http_status": result.http_status,
-                },
-                outcome=Outcome.PASS,
-                sample_n=len(ids),
-                input_summary=f"dispatch {channel} sent={n_sent}",
+        if not begin_outbox_delivery(ids, claim_token, db_path=db_path):
+            return ActorResult(output={**output, "skipped": "claim-lost"}, outcome=Outcome.WARN, sample_n=len(ids))
+
+        try:
+            delivery = publisher.publish_outbox_embed(
+                Channel(channel), embed, actor_name=self.name, run_id=ctx.run_id, db_path=db_path
             )
+        except Exception as exc:
+            delivery = OutboxDelivery("delivery_unknown", error=f"publish exception: {type(exc).__name__}")
+
+        output.update(http_status=delivery.http_status, delivery_state=delivery.state)
+        if delivery.state == "sent":
+            output["message_id"] = delivery.message_id
+            try:
+                recorded = mark_outbox_sent(ids, claim_token, db_path=db_path)
+            except Exception as exc:
+                error = f"acknowledgement exception: {type(exc).__name__}"
+            else:
+                output["marked_sent_n"] = recorded
+                if recorded == len(ids):
+                    return ActorResult(
+                        output=output,
+                        outcome=Outcome.PASS,
+                        sample_n=len(ids),
+                        input_summary=f"dispatch {channel} sent={recorded}",
+                    )
+                error = "incomplete acknowledgement"
+            delivery = OutboxDelivery("delivery_unknown", delivery.http_status, error)
+
+        error = delivery.error or "delivery unconfirmed"
+        if delivery.state == "failed":
+            recorded = mark_outbox_failed(ids, claim_token, error, db_path=db_path)
         else:
-            mark_outbox_failed(
-                ids,
-                claim_token,
-                error=result.error or f"HTTP {result.http_status}",
-                db_path=db_path,
-            )
-            return ActorResult(
-                output={
-                    "channel": channel,
-                    "claimed_n": len(ids),
-                    "http_status": result.http_status,
-                    "error": result.error,
-                },
-                outcome=Outcome.WARN,
-                sample_n=len(ids),
-                input_summary=f"dispatch {channel} failed http={result.http_status}",
-            )
+            recorded = mark_outbox_uncertain(ids, claim_token, error, db_path=db_path)
+        output.update(delivery_state=delivery.state, marked_n=recorded, error=error)
+        return ActorResult(
+            output=output,
+            outcome=Outcome.WARN if recorded == len(ids) else Outcome.ERROR,
+            sample_n=len(ids),
+            input_summary=f"dispatch {channel} {delivery.state}={recorded}",
+        )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -198,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
 
     result = ChannelDispatcher().run({"channel": args.channel, "force": args.force})
     print(f"{args.channel}: {result.output}")
-    return 0
+    return 0 if result.outcome == Outcome.PASS else 1
 
 
 if __name__ == "__main__":

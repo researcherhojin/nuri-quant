@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from nuri.core.db import query, query_df
+from nuri.core.fx import format_quote_price as _format_price
 from nuri.core.fx import is_krw_holding
 from nuri.core.rules import (
     STOCK_STOP_LOSS,
@@ -26,7 +27,6 @@ from nuri.core.rules import (
     TRAILING_STOP_VALUE,
     TRAILING_STOP_VOLATILE,
 )
-from nuri.core.ticker_names import is_kr_ticker
 
 logger = logging.getLogger(__name__)
 
@@ -315,13 +315,6 @@ def _type_label(stock_type: str) -> str:
         "swing": "스윙",
     }
     return labels.get(stock_type, stock_type)
-
-
-def _format_price(price: float, ticker: str = "") -> str:
-    """가격 포맷팅 — KRW 또는 USD."""
-    if is_kr_ticker(ticker):
-        return f"₩{price:,.0f}"
-    return f"${price:,.2f}"
 
 
 def format_target_tree(target: dict) -> str:

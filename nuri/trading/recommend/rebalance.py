@@ -13,9 +13,11 @@ import argparse
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
+from nuri.core.fx import is_krw_holding, latest_usd_krw_value
 from nuri.core.sectors import classify_sector
+from nuri.core.timezone import today_kst
+from nuri.core.valuation import holding_value_usd
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +47,7 @@ class RebalanceAction:
     portfolio_action: str | None = None  # "REBALANCE" | "TRIM" | None
 
 
-def _resolve_portfolio_total_value(base_df, db_path=None) -> float:
+def _resolve_portfolio_total_value(base_df, db_path=None) -> float | None:
     """포트폴리오 총 평가액(USD) 계산.
 
     우선순위:
@@ -54,7 +56,9 @@ def _resolve_portfolio_total_value(base_df, db_path=None) -> float:
     3. DB 미시드(mock 테스트 등) 시 `base_df` 의 `trade_value_usd / (opt_w - cur_w)` 로 역산.
     """
     if "value_usd" in base_df.columns:
-        col_sum = float(base_df["value_usd"].fillna(0).sum())
+        if base_df["value_usd"].isna().any():
+            return None
+        col_sum = float(base_df["value_usd"].sum())
         if col_sum > 0:
             return col_sum
 
@@ -62,21 +66,23 @@ def _resolve_portfolio_total_value(base_df, db_path=None) -> float:
 
     rows = query(
         """
-        SELECT SUM(p.quantity * latest.close) AS total_value
-        FROM portfolio p
-        JOIN (
-            SELECT ticker, close
-            FROM prices
-            WHERE (ticker, date) IN (
-                SELECT ticker, MAX(date) FROM prices GROUP BY ticker
-            )
-        ) latest ON p.ticker = latest.ticker
-        WHERE p.quantity > 0
+        SELECT p.ticker, p.currency, p.quantity,
+               (SELECT close FROM prices WHERE ticker=p.ticker AND date <= ? ORDER BY date DESC LIMIT 1) AS close
+        FROM portfolio p WHERE p.quantity > 0
         """,
+        (today_kst(),),
         db_path=db_path,
     )
-    if rows and rows[0]["total_value"] and rows[0]["total_value"] > 0:
-        return float(rows[0]["total_value"])
+    if rows:
+        has_krw = any(is_krw_holding(row["ticker"], row["currency"]) for row in rows)
+        rate = latest_usd_krw_value(db_path=db_path) if has_krw else None
+        total = 0.0
+        for row in rows:
+            value = holding_value_usd(row["ticker"], row["currency"], row["quantity"], row["close"], rate)
+            if value is None:
+                return None
+            total += value
+        return total
 
     sum_trade = 0.0
     sum_diff = 0.0
@@ -105,30 +111,11 @@ def regime_aware_rebalance(method: str = "rp", db_path=None) -> list[RebalanceAc
     except Exception:
         pass
 
-    import inspect
-
     from nuri.analysis.rebalance import analyze_rebalance
-    from nuri.core import db as _db_facade
     from nuri.quant.regime.classifier import classify_regime
     from nuri.quant.regime.strategy_map import map_regime_to_strategy
 
-    # 1. 기존 MVO/RP 결과 (db_path 전달 — 미지원 시 호출 구간만 facade DB_PATH 바인딩)
-    sig = inspect.signature(analyze_rebalance)
-    accepts_db_path = "db_path" in sig.parameters or any(
-        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-    )
-    if accepts_db_path:
-        analyze_fn: Any = analyze_rebalance
-        base_df = analyze_fn(method=method, db_path=db_path)
-    elif db_path is not None:
-        prev_db_path = _db_facade.DB_PATH
-        _db_facade.DB_PATH = db_path
-        try:
-            base_df = analyze_rebalance(method=method)
-        finally:
-            _db_facade.DB_PATH = prev_db_path
-    else:
-        base_df = analyze_rebalance(method=method)
+    base_df = analyze_rebalance(method=method, db_path=db_path)
     if base_df.empty:
         logger.warning("기존 리밸런싱 결과 없음")
         return []
@@ -166,6 +153,9 @@ def regime_aware_rebalance(method: str = "rp", db_path=None) -> list[RebalanceAc
     # 4. 비중 조정
     actions = []
     portfolio_total_value = _resolve_portfolio_total_value(base_df, db_path=db_path)
+    if portfolio_total_value is None:
+        logger.warning("보유 종목의 USD 평가 불가")
+        return []
 
     for _, row in base_df.iterrows():
         ticker = row["ticker"]

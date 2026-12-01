@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Optional
 
 from nuri.core.timezone import kst_now, today_kst
-from nuri.trading.recommend.buy_candidate_emitter import format_vix
+from nuri.trading.recommend.buy_candidate_emitter import format_candidate_levels, format_vix
 
 logger = logging.getLogger(__name__)
 
@@ -459,7 +459,7 @@ def format_brief_embed(ctx: dict) -> dict:
             for c in bc.candidates[:5]:
                 cand_lines.append(
                     f"**{c.ticker}** {c.score}/100 · deploy {c.deploy_pct}% · "
-                    f"entry ${c.entry} stop ${c.stop} TP1 ${c.tp1}\n"
+                    f"{format_candidate_levels(c, include_tp2=False)}\n"
                     f"  · {c.why_now}"
                 )
             fields.append(
@@ -604,7 +604,7 @@ def format_brief_markdown(ctx: dict) -> str:
             for i, c in enumerate(bc.candidates, 1):
                 lines.append(f"{i}. **{c.ticker}** score={c.score}/100 deploy={c.deploy_pct}%")
                 lines.append(f"   - Why now: {c.why_now}")
-                lines.append(f"   - Entry ${c.entry} / Stop ${c.stop} / TP1 ${c.tp1} / TP2 ${c.tp2}")
+                lines.append(f"   - {format_candidate_levels(c)}")
                 src = " · ".join(f"{k}={v:.0f}" for k, v in c.sources.items())
                 lines.append(f"   - Sources: {src}")
             if bc.skipped:

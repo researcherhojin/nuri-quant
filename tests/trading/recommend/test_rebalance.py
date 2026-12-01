@@ -520,6 +520,33 @@ class TestRebalanceBugFixes:
         assert actions["TST_A"].trade_value == -10000.0
         assert actions["TST_B"].trade_value == 10000.0
 
+    @pytest.mark.parametrize("missing", ["optimizer_value", "held_price"])
+    def test_incomplete_portfolio_never_produces_trade_amounts(self, db_path, monkeypatch, missing):
+        from nuri.trading.recommend.rebalance import regime_aware_rebalance
+
+        base = pd.DataFrame(
+            {
+                "ticker": ["SYN_A", "SYN_B"],
+                "sector": ["Technology", "Finance"],
+                "current_weight": [60.0, 40.0],
+                "optimal_weight": [50.0, 50.0],
+                "trade_value_usd": [-1000, 1000],
+                "action": ["SELL", "BUY"],
+            }
+        )
+        if missing == "optimizer_value":
+            base["value_usd"] = [6000, np.nan]
+        else:
+            with get_db(db_path) as conn:
+                conn.executemany(
+                    "INSERT INTO portfolio(account,ticker,quantity,currency) VALUES ('Alpha',?,1,'USD')",
+                    [("SYN_A",), ("SYN_B",)],
+                )
+                conn.execute("INSERT INTO prices(ticker,date,close) VALUES ('SYN_A','2025-01-01',6000)")
+        monkeypatch.setattr("nuri.analysis.rebalance.analyze_rebalance", lambda **kw: base)
+        self._mock_regime_and_deps(monkeypatch)
+        assert regime_aware_rebalance(db_path=db_path) == []
+
     def test_trade_value_falls_through_when_value_usd_is_zero(self, db_path, monkeypatch):
         """value_usd 컬럼 합이 0이면 DB/역산 경로로 폴백한다."""
         from nuri.trading.recommend.rebalance import regime_aware_rebalance
@@ -603,19 +630,21 @@ class TestRebalanceBugFixes:
         assert regime_aware_rebalance(method="rp", db_path=db_path) == []
         assert captured == {"method": "rp", "db_path": db_path}
 
-    def test_db_path_scoped_when_analyze_rebalance_lacks_db_path_param(self, db_path, monkeypatch):
-        """analyze_rebalance 가 db_path 파라미터가 없어도 호출 구간 동안 DB_PATH 가 격리된다."""
+    def test_explicit_db_path_does_not_replace_process_default(self, db_path, monkeypatch):
+        """분석 중에도 다른 요청이 사용하는 프로세스의 DB_PATH는 유지된다."""
         import nuri.core.db as db_mod
         from nuri.trading.recommend.rebalance import regime_aware_rebalance
 
         original_db_path = db_mod.DB_PATH
         captured: dict = {}
 
-        def _fake_analyze(method: str = "mvo"):
+        def _fake_analyze(method: str = "mvo", db_path=None):
+            captured["requested"] = db_path
             captured["seen_db_path"] = db_mod.DB_PATH
             return pd.DataFrame()
 
         monkeypatch.setattr("nuri.analysis.rebalance.analyze_rebalance", _fake_analyze)
         assert regime_aware_rebalance(method="rp", db_path=db_path) == []
-        assert captured["seen_db_path"] == db_path
+        assert captured["requested"] == db_path
+        assert captured["seen_db_path"] == original_db_path
         assert db_mod.DB_PATH == original_db_path

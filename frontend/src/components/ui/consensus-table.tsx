@@ -34,7 +34,7 @@ export type Action = "BUY" | "SELL" | "HOLD";
 
 export type ScoringSource = "consensus" | "candidate";
 
-export type FinalActionSource = "weighted_sum" | "risk_veto" | "divergence_penalty";
+export type FinalActionSource = "weighted_sum" | "risk_veto" | "divergence_penalty" | "no_valid_votes";
 
 export interface ScoringContribution {
   agent_name: string;
@@ -51,10 +51,10 @@ export interface ScoringDetail {
   weights: Record<string, number>;
   action_scores: Record<Action, number>;
   contributions: ScoringContribution[];
-  final_action: Action;
+  final_action: Action | "UNKNOWN";
   final_confidence: number;
   final_action_source: FinalActionSource;
-  basis_action: Action;
+  basis_action: Action | "UNKNOWN";
   agreement_rate: number;
   risk_veto_fired: boolean;
   divergence_flag: boolean;
@@ -124,6 +124,7 @@ function agentCell(verdict: AgentVerdict | undefined) {
 // 아이콘은 이모지가 아닌 lucide (#1238 아이콘 체계, design-review F-003) — ReactNode 로
 // 보관해 컴포넌트-타입 프롭 충돌(TS6 gotcha)을 피한다.
 const SOURCE_META = {
+  no_valid_votes: { icon: <TriangleAlert className="inline size-3 text-amber-400" aria-hidden />, tip: "판단 불가 · 유효 표 없음" },
   weighted_sum: { icon: <Vote className="inline size-3 text-zinc-400" aria-hidden />, tip: "가중 합의" },
   risk_veto: { icon: <Ban className="inline size-3 text-red-400" aria-hidden />, tip: "리스크 에이전트 거부권 (Risk SELL conf ≥ 80)" },
   divergence_penalty: { icon: <TriangleAlert className="inline size-3 text-amber-400" aria-hidden />, tip: "기술지표 반대로 HOLD 강등" },
@@ -225,7 +226,7 @@ export function ConsensusTable({ data, vix }: { data: ConsensusRow[]; vix?: numb
                           (sd?.contributions ?? []).map((c) => [c.agent_name, c])
                         );
 
-                        const basisDenom = sd?.action_scores[sd.basis_action] ?? 0;
+                        const basisDenom = sd && sd.basis_action !== "UNKNOWN" ? sd.action_scores[sd.basis_action] : 0;
 
                         return (
                           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">

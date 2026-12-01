@@ -23,15 +23,18 @@ from nuri.trading.strategy.strategic_allocation import (
 )
 
 
-def _seed_portfolio(db_path, holdings: list[dict]) -> None:
+def _seed_portfolio(db_path, holdings: list[dict], rate: float | None = 1000) -> None:
     """holdings = [{ticker, sector, quantity, avg_price}, ...]"""
+    if rate is not None:
+        with get_db(db_path) as conn:
+            conn.execute("INSERT INTO macro(indicator, date, value) VALUES ('usd_krw', '2025-01-01', ?)", (rate,))
     rows = [
         {
             "account": "test",
             "ticker": h["ticker"],
             "quantity": h["quantity"],
             "avg_price": h["avg_price"],
-            "currency": "USD",
+            "currency": h.get("currency", "USD"),
             "sector": h.get("sector", ""),
         }
         for h in holdings
@@ -60,12 +63,26 @@ class TestComputeCurrentAllocation:
             db_path,
             [
                 {"ticker": "TST_US", "sector": "Technology", "quantity": 100, "avg_price": 50},  # 5000
-                {"ticker": "005930.KS", "sector": "Semiconductor", "quantity": 100, "avg_price": 50},  # 5000
+                {"ticker": "000001.KS", "currency": "KRW", "quantity": 100, "avg_price": 50_000},  # 5000
             ],
         )
         result = compute_current_allocation(db_path=db_path)
         # 50/50 split between us_equity and kr_equity
         assert result == {"us_equity": 50.0, "kr_equity": 50.0}
+
+    def test_missing_fx_cannot_produce_drift_recommendations(self, db_path):
+        _seed_portfolio(
+            db_path,
+            [
+                {"ticker": "TST_US", "quantity": 1, "avg_price": 100},
+                {"ticker": "000001.KQ", "quantity": 1, "avg_price": 100_000},
+            ],
+            rate=None,
+        )
+        assert compute_current_allocation(db_path=db_path) is None
+        result = compute_drift("core", db_path=db_path)
+        assert result["action"] == "NOT_MEASURABLE"
+        assert result["violations"] == []
 
     def test_zero_value_holdings_skipped(self, db_path):
         _seed_portfolio(
@@ -89,7 +106,7 @@ class TestComputeDrift:
             db_path,
             [
                 {"ticker": "TST_US", "sector": "Technology", "quantity": 50, "avg_price": 100},  # 5000 us_equity
-                {"ticker": "005930.KS", "sector": "Semiconductor", "quantity": 20, "avg_price": 100},  # 2000 kr_equity
+                {"ticker": "000001.KS", "currency": "KRW", "quantity": 20, "avg_price": 100_000},  # 2000 kr_equity
                 {"ticker": "TST_BOND", "sector": "ETF/Bond", "quantity": 20, "avg_price": 100},  # 2000 bond
                 {"ticker": "TST_COMM", "sector": "ETF/Commodity", "quantity": 5, "avg_price": 100},  # 500 commodity
             ],
@@ -108,7 +125,7 @@ class TestComputeDrift:
             db_path,
             [
                 {"ticker": "TST_US", "sector": "Technology", "quantity": 80, "avg_price": 100},
-                {"ticker": "005930.KS", "sector": "Semiconductor", "quantity": 10, "avg_price": 100},
+                {"ticker": "000001.KS", "currency": "KRW", "quantity": 10, "avg_price": 100_000},
                 {"ticker": "TST_BOND", "sector": "ETF/Bond", "quantity": 10, "avg_price": 100},
             ],
         )
@@ -126,7 +143,7 @@ class TestComputeDrift:
             db_path,
             [
                 {"ticker": "TST_US", "sector": "Technology", "quantity": 57, "avg_price": 100},
-                {"ticker": "005930.KS", "sector": "Semiconductor", "quantity": 19, "avg_price": 100},
+                {"ticker": "000001.KS", "currency": "KRW", "quantity": 19, "avg_price": 100_000},
                 {"ticker": "TST_BOND", "sector": "ETF/Bond", "quantity": 19, "avg_price": 100},
                 {"ticker": "TST_COMM", "sector": "ETF/Commodity", "quantity": 5, "avg_price": 100},
             ],

@@ -831,6 +831,15 @@ class TestBuildActionsLogic:
         assert "SOLD" not in every, f"미보유 종목이 버킷에 들어갔다: {every}"
         assert "HELD" in every, "보유 종목까지 걸러내면 안 된다"
 
+    def test_unavailable_consensus_goes_to_review(self):
+        result = self._run(
+            [{"ticker": "TEST", "action": "UNKNOWN", "confidence": 0}],
+            portfolio={"TEST": self._pf()},
+        )
+        assert not result["hold"]
+        (item,) = result["check"]
+        assert item["action"] == "UNKNOWN" and any("합의 판단 불가" in reason for reason in item["reasons"])
+
     def test_empty_portfolio_yields_no_actions(self):
         """보유가 하나도 없으면 액션도 없어야 한다 — 필터의 경계 조건."""
         result = self._run(

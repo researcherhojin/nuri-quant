@@ -406,24 +406,25 @@ class TestDetach:
     def test_the_batch_survives_its_parent_process_group_being_killed(self, tmp_path):
         """launchd 는 job 이 죽을 때 같은 프로세스 그룹을 정리한다 — 스케줄러 재기동을 흉내 내 그룹을 죽인다."""
         done = tmp_path / "done"
+        pid_path = tmp_path / "pid"
         child = [sys.executable, "-c", f"import time; time.sleep(1.5); open({str(done)!r}, 'w').write('ok')"]
         parent_code = (
             "import sys, time; from pathlib import Path; from nuri.llm import thesis_pilot as tp; "
             f"p = tp.launch({child!r}, Path({str(tmp_path / 'log')!r}), Path({str(tmp_path)!r})); "
-            f"Path({str(tmp_path / 'pid')!r}).write_text(str(p.pid)); time.sleep(30)"
+            f"Path({str(pid_path)!r}).write_text(str(p.pid)); time.sleep(30)"
         )
         parent = subprocess.Popen([sys.executable, "-c", parent_code], cwd=REPO, start_new_session=True)
         try:
             for _ in range(100):
-                if (tmp_path / "pid").exists():
+                if pid_path.exists() and pid_path.read_text().isdigit():
                     break
                 time.sleep(0.05)
-            child_pid = int((tmp_path / "pid").read_text())
+            child_pid = int(pid_path.read_text())
             assert os.getpgid(child_pid) != os.getpgid(parent.pid)
             os.killpg(parent.pid, signal.SIGTERM)  # 스케줄러와 그 그룹이 죽는다
             parent.wait(timeout=5)
             for _ in range(100):
-                if done.exists():
+                if done.exists() and done.read_text() == "ok":
                     break
                 time.sleep(0.05)
             assert done.read_text() == "ok", "부모 그룹과 함께 배치가 죽었다"

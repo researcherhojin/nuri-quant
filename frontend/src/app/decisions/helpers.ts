@@ -24,14 +24,15 @@ export function addDays(iso: string, days: number): string {
 }
 
 export interface AdjudicationInfo {
-  kind: "adjudicated" | "waiting" | "due";
+  kind: "adjudicated" | "waiting" | "due" | "untracked";
   /** 판정 기준일 (결정일 + 90d) — 백엔드는 이날부터 판정 가능 (elapsed >= 90) */
-  adjudicationDate: string;
+  adjudicationDate?: string;
   /** waiting 일 때만: 판정까지 남은 일수 (≥1 — D-0 은 존재하지 않는다) */
   daysLeft?: number;
 }
 
 export function adjudicationInfo(decisionDate: string, outcome: string, today: string): AdjudicationInfo {
+  if (outcome === "untracked") return { kind: "untracked" };
   const adjDate = addDays(decisionDate, ADJUDICATION_DAYS);
 
   if (outcome !== "pending") return { kind: "adjudicated", adjudicationDate: adjDate };
@@ -51,6 +52,7 @@ export const OUTCOME_TAG = {
   failure: { label: DECISIONS.OUTCOME_FAILURE, cls: "bg-red-500/15 text-red-400" },
   neutral: { label: DECISIONS.OUTCOME_NEUTRAL, cls: "bg-zinc-500/15 text-zinc-400" },
   pending: { label: DECISIONS.OUTCOME_PENDING, cls: "bg-zinc-700/40 text-zinc-500" },
+  untracked: { label: DECISIONS.OUTCOME_UNTRACKED, cls: "bg-zinc-700/40 text-zinc-500" },
 } satisfies Record<string, { label: string; cls: string }>;
 
 /** date DESC 정렬을 유지한 채 일자별 그룹으로 묶는다 */
@@ -67,11 +69,11 @@ export function groupByDate<T extends { date: string }>(rows: T[]): Array<[strin
   return groups;
 }
 
-export const OUTCOME_FILTERS = ["pending", "success", "failure", "neutral"] as const;
+export const OUTCOME_FILTERS = ["pending", "success", "failure", "neutral", "untracked"] as const;
 
 export type OutcomeFilter = (typeof OUTCOME_FILTERS)[number];
 
-export const ACTION_FILTERS = ["BUY", "SELL", "HOLD"] as const;
+export const ACTION_FILTERS = ["BUY", "SELL", "HOLD", "UNKNOWN"] as const;
 
 export type ActionFilter = (typeof ACTION_FILTERS)[number];
 

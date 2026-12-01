@@ -21,6 +21,10 @@ HOLD 와 구분이 안 됐다** — 유일한 표식이 free-text `reasoning` �
 
 from __future__ import annotations
 
+from threading import Event
+
+import pytest
+
 from nuri.trading.agents.base import AgentVerdict
 from nuri.trading.agents.consensus.scoring import _build_consensus
 
@@ -116,6 +120,15 @@ class TestAgreementRateExcludesDeadAgents:
 
 
 class TestHealthyPanelIsUnchanged:
+    def test_zero_confidence_hold_is_still_a_real_opinion(self):
+        result = _build_consensus("TEST", [_v("risk", "HOLD", 0)], WEIGHTS)
+        assert result.final_action == "HOLD"
+        assert result.agreement_rate == 1
+
+    def test_zero_weight_direction_cannot_win_a_tie_by_insertion_order(self):
+        result = _build_consensus("TEST", [_v("technical", "SELL", 0)], WEIGHTS)
+        assert result.final_action == "UNKNOWN"
+
     def test_no_degradation_means_full_coverage(self):
         verdicts = [_v("technical", "BUY", 90), _v("risk", "HOLD", 40), _v("macro", "BUY", 70)]
         r = _build_consensus("TEST", verdicts, WEIGHTS)
@@ -126,6 +139,56 @@ class TestHealthyPanelIsUnchanged:
 
 
 class TestErrorVerdictsAreConstructedDegraded:
+    @pytest.mark.parametrize("stream", [False, True])
+    def test_entire_panel_timeout_never_becomes_a_measured_buy(self, db_path, monkeypatch, stream):
+        from nuri.agents.actors.forward_outcome_tracker import backfill_agent_decisions_from_recommendations
+        from nuri.core.db import get_db, query
+        from nuri.core.timezone import today_kst
+        from nuri.quant.validation.decision_alpha import sample_membership
+        from nuri.trading.agents import consensus
+        from nuri.trading.engine.decisions import record_decision
+
+        done = Event()
+
+        class LateAgent:
+            def __init__(self, name):
+                self.name = name
+
+            def analyze(self, ticker, db_path):
+                done.wait(timeout=5)
+                return _v(self.name, "BUY", 80)
+
+        with get_db(db_path) as conn:
+            conn.execute("INSERT INTO prices(ticker,date,close) VALUES('TEST',?,100)", (today_kst(),))
+        monkeypatch.setattr(consensus, "ALL_AGENTS", [LateAgent(name) for name in consensus.DEFAULT_WEIGHTS])
+        monkeypatch.setitem(consensus.AGENT_CONFIG["consensus"], "agent_timeout_sec", 0.01)
+        try:
+            if stream:
+                event, result = list(consensus.stream_analyze_ticker("TEST", db_path=db_path))[-1]
+                assert event == "consensus"
+            else:
+                result = consensus.analyze_ticker("TEST", db_path=db_path)
+        finally:
+            done.set()
+
+        assert isinstance(result, consensus.ConsensusResult)
+        assert result.scoring_detail is not None
+        assert result.final_action == "UNKNOWN"
+        assert result.scoring_detail["panel_coverage"] == 0
+        assert result.scoring_detail["final_action_source"] == "no_valid_votes"
+        assert all(v.degraded for v in result.verdicts)
+        consensus.save_to_recommendations([result], db_path=db_path)
+        record_decision(result, db_path=db_path)
+        assert backfill_agent_decisions_from_recommendations() == 0
+        assert not query("SELECT decision_id FROM agent_decisions", db_path=db_path)
+        assert sample_membership(query("SELECT * FROM recommendations", db_path=db_path)[0])["sample"] == "untracked"
+        assert query("SELECT action, alpha_action, entry_price FROM recommendations", db_path=db_path) == [
+            {"action": "UNKNOWN", "alpha_action": None, "entry_price": None}
+        ]
+        (decision,) = query("SELECT action, reasoning, entry_price, target_1 FROM decisions", db_path=db_path)
+        assert decision["action"] == "UNKNOWN" and "판단 불가" in decision["reasoning"]
+        assert decision["entry_price"] is None and decision["target_1"] is None
+
     def test_the_absorber_marks_them(self):
         """`consensus/__init__.py` 의 흡수 지점이 실제로 표식을 단다.
 

@@ -829,6 +829,24 @@ describe("DecisionProvenance — codex ship-review 수정 잠금 (#1257)", () =>
     expect(within(hero).getByText(/SELL 1 · BUY 1 · 중립 0/)).toBeInTheDocument();
   });
 
+  it("explains a panel without a valid vote", async () => {
+    mockFetchAPI = vi.fn().mockResolvedValue({
+      ...mockDetail,
+      action: "UNKNOWN",
+      outcome: "untracked",
+      scoring_detail: JSON.stringify({ final_action_source: "no_valid_votes", panel_coverage: 0 }),
+    });
+    const { DecisionProvenance } = await import("@/app/decisions/[id]/page-view");
+    await act(async () => {
+      render(await DecisionProvenance({ id: "531" }));
+    });
+    const hero = screen.getByTestId("verdict-hero");
+    expect(hero.dataset.source).toBe("no_valid_votes");
+    expect(within(hero).getByText(/판단 불가.*유효 표/)).toBeInTheDocument();
+    expect(screen.getByTestId("decision-outcome")).toHaveTextContent("성과 추적 제외");
+    expect(screen.getByTestId("decision-outcome")).not.toHaveTextContent(/D-|판정일 도래/);
+  });
+
   it("P2: 백엔드가 모르는 판정 소스 → unknown 히어로 (가중 합의로 오표기 금지)", async () => {
     mockFetchAPI = vi.fn().mockResolvedValue({
       ...mockDetail,
@@ -923,6 +941,8 @@ describe("측정 원장 카드 + 표본 배지 (#1912)", () => {
 
   interface LedgerRow {
     observation_window: number;
+    tracked_as_of_date?: string;
+    benchmark_ticker?: string | null;
     realized_return: number | null;
     benchmark_return: number | null;
     alpha: number | null;
@@ -975,13 +995,14 @@ describe("측정 원장 카드 + 표본 배지 (#1912)", () => {
     expect(r7.getByText("+3.1%")).toBeInTheDocument();
     expect(r7.getByText("+1.2%")).toBeInTheDocument();
     expect(r7.getByText("+1.9%p")).toHaveClass("text-emerald-400");
-    expect(r7.getByText("통과")).toBeInTheDocument();
+    expect(r7.getByText("상단 기준 도달")).toBeInTheDocument();
     expect(r7.getByText(DECISIONS.LEDGER_WINDOW_DIAGNOSTIC)).toBeInTheDocument();
     expect(within(screen.getByTestId("ledger-row-14")).getByText(DECISIONS.LEDGER_MISSING)).toBeInTheDocument();
     const r30 = within(screen.getByTestId("ledger-row-30"));
     expect(r30.getByText(DECISIONS.LEDGER_PENDING)).toBeInTheDocument();
     expect(r30.getByText(DECISIONS.LEDGER_WINDOW_PRIMARY)).toBeInTheDocument();
-    expect(screen.getByText(`${DECISIONS.LEDGER_TITLE} SPY`)).toBeInTheDocument();
+    expect(screen.getByText(DECISIONS.LEDGER_TITLE)).toBeInTheDocument();
+    expect(screen.getByText("§3.11 기준 SPY · 30일")).toBeInTheDocument();
     expect(screen.getByText(DECISIONS.LEDGER_CAVEAT)).toBeInTheDocument();
     expect(screen.getByText(DECISIONS.RAIL_PNL_NOTE)).toBeInTheDocument();
     expect(screen.getByTestId("measurement-sample")).toHaveTextContent(DECISIONS.SAMPLE_JUDGMENT);
@@ -994,12 +1015,44 @@ describe("측정 원장 카드 + 표본 배지 (#1912)", () => {
     });
     const r7 = within(screen.getByTestId("ledger-row-7"));
     expect(r7.getByText("-2.0%p")).toHaveClass("text-red-400");
-    expect(r7.getByText("기각")).toBeInTheDocument();
+    expect(r7.getByText("하단 기준 도달")).toBeInTheDocument();
     const r14 = within(screen.getByTestId("ledger-row-14"));
     const zero = r14.getByText("0.0%p");
     expect(zero).not.toHaveClass("text-emerald-400");
     expect(zero).not.toHaveClass("text-red-400");
     expect(r14.getByText("some_new_label")).toBeInTheDocument();
+  });
+
+  it("retains the directional return while a delayed benchmark leaves alpha unmeasured", async () => {
+    await renderWith({
+      measurement,
+      outcomes: [{ ...row(30, 0.10, null, null, "pass"), benchmark_ticker: "SPY", tracked_as_of_date: "2026-08-11" }],
+    });
+    const observed = within(screen.getByTestId("ledger-row-30"));
+    expect(observed.getByText("+10.0%")).toBeInTheDocument();
+    expect(observed.getByText("상단 기준 도달")).toBeInTheDocument();
+    expect(observed.getByText("SPY")).toBeInTheDocument();
+    expect(observed.getByText("미측정")).toBeInTheDocument();
+    expect(observed.getByText("기록 2026-08-11")).toBeInTheDocument();
+    expect(observed.queryByText("통과")).toBeNull();
+  });
+
+  it("uses the recorded benchmark and reserves the official window label for eligible decisions", async () => {
+    await renderWith({
+      measurement: { ...measurement, sample: "diagnostic", reasons: ["KR ticker"] },
+      outcomes: [
+        { ...row(7, 0.05, null, null, "pass"), benchmark_ticker: null },
+        { ...row(30, 0.05, 0.01, 0.04, "pass"), benchmark_ticker: "KOSPI" },
+      ],
+    });
+    const observed = within(screen.getByTestId("ledger-row-30"));
+    expect(observed.getByText("KOSPI")).toBeInTheDocument();
+    expect(observed.getByText("+4.0%p")).toBeInTheDocument();
+    expect(observed.getByText(DECISIONS.LEDGER_WINDOW_DIAGNOSTIC)).toBeInTheDocument();
+    expect(within(screen.getByTestId("ledger-row-7")).getByText("기준 미기록")).toBeInTheDocument();
+    const ledger = within(screen.getByTestId("ledger-card"));
+    expect(ledger.queryByText("SPY")).toBeNull();
+    expect(ledger.queryByText(DECISIONS.LEDGER_WINDOW_PRIMARY)).toBeNull();
   });
 
   it("a diagnostic decision carries its reasons and an empty ledger says so", async () => {

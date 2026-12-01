@@ -28,12 +28,19 @@ def upsert_decision(data: dict, db_path: Optional[Path] = None) -> int:
     재실행은 행 내용을 새로 계산하므로 지문도 그 실행의 것으로 바뀐다.
     """
     data = {**data, "code_rev": code_rev(), "execution_config_sha_v1": execution_config_sha_v1()}
+    if data.get("action") == "UNKNOWN":
+        data.setdefault("outcome", "untracked")
     with get_db(db_path) as conn:
         cols = ", ".join(data.keys())
         placeholders = ", ".join(f":{k}" for k in data.keys())
         # updated_at을 갱신하기 위해 ON CONFLICT 사용
         update_cols = [k for k in data.keys() if k not in ("date", "ticker")]
         on_conflict = ", ".join(f"{k} = :{k}" for k in update_cols)
+        if "action" in data and "outcome" not in data:
+            # 같은 날 판단이 복구된 행만 새로 추적한다. 이미 정산한 값은 보존한다.
+            on_conflict += (
+                ", outcome = CASE WHEN decisions.outcome = 'untracked' THEN 'pending' ELSE decisions.outcome END"
+            )
         sql = f"""INSERT INTO decisions ({cols}) VALUES ({placeholders})
                   ON CONFLICT(date, ticker) DO UPDATE SET {on_conflict},
                   updated_at = datetime('now')"""

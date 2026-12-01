@@ -4,7 +4,7 @@
 환경변수:
     ALPACA_API_KEY — Alpaca API key (paper)
     ALPACA_SECRET_KEY — Alpaca secret key
-    ALPACA_BASE_URL — 기본값: https://paper-api.alpaca.markets (페이퍼)
+    ALPACA_BASE_URL — 허용 주소: https://paper-api.alpaca.markets
 
 사용법:
     python -m nuri.trading.execution.broker --dry-run
@@ -17,6 +17,13 @@ from dataclasses import dataclass
 from typing import Optional
 
 logger = logging.getLogger(__name__)
+PAPER_BASE_URL = "https://paper-api.alpaca.markets"
+
+
+def _paper_base_url(value: str) -> str:
+    if value.lower().removesuffix("/").removesuffix(":443") != PAPER_BASE_URL:
+        raise ValueError("ALPACA_BASE_URL must use the Alpaca paper endpoint")
+    return PAPER_BASE_URL
 
 
 @dataclass
@@ -125,7 +132,7 @@ class AlpacaBroker(BaseBroker):
     def __init__(self):
         self.api_key = os.getenv("ALPACA_API_KEY", "")
         self.secret_key = os.getenv("ALPACA_SECRET_KEY", "")
-        self.base_url = os.getenv("ALPACA_BASE_URL", "https://paper-api.alpaca.markets")
+        self.base_url = _paper_base_url(os.getenv("ALPACA_BASE_URL", PAPER_BASE_URL))
 
         if not self.api_key or not self.secret_key:
             raise ValueError("ALPACA_API_KEY and ALPACA_SECRET_KEY required")
@@ -138,8 +145,8 @@ class AlpacaBroker(BaseBroker):
     def _request(self, method: str, path: str, json: dict | None = None) -> dict:
         import httpx
 
-        url = f"{self.base_url}/v2{path}"
-        r = httpx.request(method, url, headers=self._headers, json=json, timeout=10)
+        url = f"{_paper_base_url(self.base_url)}/v2{path}"
+        r = httpx.request(method, url, headers=self._headers, json=json, timeout=10, follow_redirects=False)
         r.raise_for_status()
         return r.json()
 
@@ -227,7 +234,7 @@ class AlpacaBroker(BaseBroker):
 
 
 def get_broker(dry_run: bool = True) -> BaseBroker:
-    """브로커 팩토리. dry_run=False이면 Alpaca 연결 시도."""
+    """브로커 팩토리. dry_run=False이면 Alpaca 모의투자 설정을 사용한다."""
     if dry_run:
         return DryRunBroker()
 
@@ -244,18 +251,19 @@ def main(argv: list[str] | None = None) -> int:
 
     logging.basicConfig(level=logging.INFO)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--dry-run", action="store_true", default=True)
-    parser.add_argument("--live", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="run the offline smoke check (default)")
+    mode.add_argument("--paper", "--live", action="store_true", help="check the Alpaca paper account (read-only)")
     args = parser.parse_args(argv)
 
-    broker = get_broker(dry_run=not args.live)
+    broker = get_broker(dry_run=not args.paper)
     print(f"Broker: {type(broker).__name__}")
     print(f"Account value: ${broker.get_account_value():,.2f}")
     print(f"Positions: {len(broker.get_positions())}")
 
-    # 테스트 주문
-    order = broker.submit_order("AAPL", "buy", 1)
-    print(f"Order: {order.status} ({order.order_id})")
+    if not args.paper:
+        order = broker.submit_order("AAPL", "buy", 1)
+        print(f"Order: {order.status} ({order.order_id})")
     return 0
 
 

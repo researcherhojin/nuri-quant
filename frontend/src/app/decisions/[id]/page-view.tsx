@@ -139,6 +139,8 @@ interface DecisionDetail {
 // 같은 규칙(실현 수익 없음 + lookahead 메모)으로 계산한다 — 화면이 날짜로 다시 세지 않는다.
 interface LedgerOutcome {
   observation_window: number;
+  tracked_as_of_date?: string;
+  benchmark_ticker?: string | null;
   realized_return: number | null;
   benchmark_return: number | null;
   alpha: number | null;
@@ -161,9 +163,9 @@ const SAMPLE_TAG = {
 } satisfies Record<string, { label: string; cls: string }>;
 
 const VALIDATION_LABEL = {
-  pass: "통과",
-  reject: "기각",
-  insufficient_data: "데이터 부족",
+  pass: "상단 기준 도달",
+  reject: "하단 기준 도달",
+  insufficient_data: "판정 유보",
 } satisfies Record<string, string>;
 
 // 비율 → 부호 병기 퍼센트 (fmtPnl 은 이미 % 단위인 pnl_* 전용).
@@ -315,6 +317,7 @@ export async function DecisionProvenance({ id }: { id: string }) {
             {actionSource === "risk_veto" && DECISIONS.HERO_VETO_TITLE}
             {actionSource === "divergence_penalty" && DECISIONS.HERO_PENALTY_TITLE}
             {actionSource === "weighted_sum" && DECISIONS.HERO_WEIGHTED_TITLE}
+            {actionSource === "no_valid_votes" && DECISIONS.HERO_NO_VALID_VOTES}
             {actionSource === "unknown" && (
               <>
                 {DECISIONS.HERO_UNKNOWN_TITLE}
@@ -470,7 +473,10 @@ export async function DecisionProvenance({ id }: { id: string }) {
         <Card className="bg-card border-border" data-testid="ledger-card">
           <CardContent className="pt-4 pb-3 space-y-2">
             <p className="text-[10px] text-muted-foreground">
-              {DECISIONS.LEDGER_TITLE} {m.benchmark}
+              {DECISIONS.LEDGER_TITLE}
+              {m.sample === "judgment" && (
+                <span className="ml-2">§3.11 기준 {m.benchmark} · {m.primary_window_days}일</span>
+              )}
             </p>
             {m.sample === "untracked" ? (
               <p className="text-xs text-muted-foreground">{DECISIONS.LEDGER_UNTRACKED}</p>
@@ -482,7 +488,7 @@ export async function DecisionProvenance({ id }: { id: string }) {
                   <tr className="text-[10px] text-muted-foreground text-left">
                     <th className="font-normal">{DECISIONS.LEDGER_COL_WINDOW}</th>
                     <th className="font-normal text-right">{DECISIONS.LEDGER_COL_RAW}</th>
-                    <th className="font-normal text-right">{m.benchmark}</th>
+                    <th className="font-normal text-right">{DECISIONS.LEDGER_COL_BENCHMARK}</th>
                     <th className="font-normal text-right">{DECISIONS.LEDGER_COL_ALPHA}</th>
                     <th className="font-normal text-right">{DECISIONS.LEDGER_COL_VALIDATION}</th>
                   </tr>
@@ -493,17 +499,27 @@ export async function DecisionProvenance({ id }: { id: string }) {
                       <td>
                         {o.observation_window}d{" "}
                         <span className="text-[10px] text-faint">
-                          {o.observation_window === m.primary_window_days
+                          {m.sample === "judgment" && o.observation_window === m.primary_window_days
                             ? DECISIONS.LEDGER_WINDOW_PRIMARY
                             : DECISIONS.LEDGER_WINDOW_DIAGNOSTIC}
                         </span>
+                        {o.tracked_as_of_date && (
+                          <span className="block text-[10px] text-faint">기록 {o.tracked_as_of_date}</span>
+                        )}
                       </td>
                       <td className="text-right">{fmtRatio(o.realized_return, "%")}</td>
-                      <td className="text-right">{fmtRatio(o.benchmark_return, "%")}</td>
+                      <td className="text-right">
+                        {fmtRatio(o.benchmark_return, "%")}
+                        {o.realized_return !== null && (
+                          <span className="block text-[10px] text-muted-foreground">
+                            {o.benchmark_ticker ?? DECISIONS.LEDGER_BENCHMARK_UNKNOWN}
+                          </span>
+                        )}
+                      </td>
                       <td
                         className={`text-right ${o.alpha === null ? "" : o.alpha > 0 ? "text-emerald-400" : o.alpha < 0 ? "text-red-400" : ""}`}
                       >
-                        {fmtRatio(o.alpha, "%p")}
+                        {o.alpha === null && o.realized_return !== null ? DECISIONS.LEDGER_ALPHA_MISSING : fmtRatio(o.alpha, "%p")}
                       </td>
                       <td className="text-right text-[10px]">
                         {o.realized_return === null

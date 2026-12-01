@@ -17,23 +17,25 @@ from typing import Any, Optional
 
 from nuri.core.asset_class import classify_asset_class
 from nuri.core.db import query
+from nuri.core.fx import is_krw_holding, latest_usd_krw_value
 from nuri.core.rules import RULES
+from nuri.core.valuation import holding_value_usd
 
 # severity: |drift| >= emergency 면 즉시, >= threshold 면 정기 rebalance 권고.
 _DEFAULT_DRIFT_THRESHOLD_PCT = 5.0
 _DEFAULT_DRIFT_EMERGENCY_PCT = 10.0
 
 
-def compute_current_allocation(db_path: Optional[Path] = None) -> dict[str, float]:
+def compute_current_allocation(db_path: Optional[Path] = None) -> dict[str, float] | None:
     """Portfolio 의 현재 asset_class 별 비중 (%) 반환.
 
     holdings value = quantity × avg_price (현재가 unavailable 시 진입가 proxy — STRATEGY
     §3.10 의 strategic 비중은 진입 cost basis 기준으로 충분히 robust).
 
-    Returns: {asset_class: pct} (합 ≈ 100, 빈 portfolio 면 {}).
+    Returns: {asset_class: pct} (합 ≈ 100, 빈 portfolio 면 {}, 통화 환산 불가 시 None).
     """
     rows = query(
-        "SELECT ticker, sector, quantity, avg_price FROM portfolio WHERE ticker != ''",
+        "SELECT ticker, sector, quantity, avg_price, currency FROM portfolio WHERE ticker != ''",
         db_path=db_path,
     )
     if not rows:
@@ -43,15 +45,20 @@ def compute_current_allocation(db_path: Optional[Path] = None) -> dict[str, floa
     if not rules_cfg:
         return {}
 
+    has_krw = any(is_krw_holding(row["ticker"], row["currency"]) for row in rows)
+    rate = latest_usd_krw_value(db_path=db_path) if has_krw else None
     by_class: dict[str, float] = {}
     total_value = 0.0
     for row in rows:
         try:
-            value = float(row["quantity"]) * float(row["avg_price"])
+            quantity = float(row["quantity"])
         except (TypeError, ValueError):
             continue  # 비숫자 row skip
-        if value <= 0:
+        if quantity <= 0:
             continue
+        value = holding_value_usd(row["ticker"], row["currency"], quantity, row["avg_price"], rate)
+        if value is None:
+            return None
         ac = classify_asset_class(row["ticker"], row["sector"] or "", rules_cfg)
         by_class[ac] = by_class.get(ac, 0.0) + value
         total_value += value
@@ -70,7 +77,7 @@ def compute_drift(account_strategy: str, db_path: Optional[Path] = None) -> dict
         current         — 현재 asset_class 비중
         drift           — {asset_class: current - target} (음수=under, 양수=over)
         violations      — [{asset_class, drift, severity}] (severity: warning|emergency)
-        action          — "REBALANCE" 또는 "OK"
+        action          — "REBALANCE", "OK", "NOT_MEASURABLE"
         cadence         — config rebalance_policy.cadence (default 'quarterly')
 
     cash_min 은 별도 처리 — drift 계산에 포함 X (현금은 잔여 buffer, equity/bond 비중과
@@ -91,6 +98,13 @@ def compute_drift(account_strategy: str, db_path: Optional[Path] = None) -> dict
     cadence = policy.get("cadence", "quarterly")
 
     current = compute_current_allocation(db_path=db_path)
+    if current is None:
+        return {
+            "strategy": account_strategy,
+            "error": "보유자산 USD 환산 불가",
+            "action": "NOT_MEASURABLE",
+            "violations": [],
+        }
     drift: dict[str, float] = {}
     violations: list[dict[str, Any]] = []
 

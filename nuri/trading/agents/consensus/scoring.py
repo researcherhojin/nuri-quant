@@ -18,7 +18,7 @@ __all__ = ["_build_consensus"]
 def _build_consensus(ticker: str, verdicts: list[AgentVerdict], weights: dict) -> ConsensusResult:
     """가중 투표로 합의 결과 산출 (analyze_ticker / stream_analyze_ticker 공용)."""
     # ⚠️ 이 루프는 **기권을 거르지 않는다 — 의도적이다** (#1436, 후속 #1437).
-    # `live` 는 보고 축(동의율·커버리지·거부권 가용성)만 고치고 채점 축은 그대로 둔다.
+    # 유효 의견이 있는 패널에서는 기존 기권 가중치를 유지한다.
     # 자리표시자도 여기서는 표를 던진다: `smart_money` 의 no_data 는 정규화 후 37.5,
     # `wallstreet` 는 23.5 라 0 이 아니고 HOLD 쪽으로 가중치를 민다. 실측 결과 기권이
     # 가중 투표의 중앙값 **5.5%**(최대 15.3%)를 차지하며, 그 기여를 빼면 18 건 중 **3 건의
@@ -52,20 +52,25 @@ def _build_consensus(ticker: str, verdicts: list[AgentVerdict], weights: dict) -
         alpha_flat = risk_v.alpha_action == "FLAT"
         legacy_sell = risk_v.alpha_action is None and risk_v.action == "SELL"
         veto_fired_now = alpha_flat or legacy_sell
+    live = [v for v in verdicts if not v.degraded and not v.abstained]
+    total_weight = sum(action_scores.values())
     if veto_fired_now:
         assert risk_v is not None  # veto_fired_now => risk_v non-None
         final_action = "SELL"
         final_confidence = risk_v.confidence
         reasoning = f"리스크 에이전트 거부권 발동: {risk_v.reasoning}"
         risk_veto_fired = True
+    elif not live or (total_weight == 0 and any(v.action != "HOLD" for v in live)):
+        final_action = "UNKNOWN"
+        final_confidence = 0.0
+        reasoning = "판단 불가 — 합의 방향을 산출할 유효 표가 없습니다."
     else:
-        final_action = max(action_scores, key=lambda k: action_scores[k])
-        total_weight = sum(action_scores.values())
+        final_action = max(action_scores, key=lambda k: action_scores[k]) if total_weight > 0 else "HOLD"
         final_confidence = (action_scores[final_action] / total_weight * 100) if total_weight > 0 else 0
         # 기권은 지지자가 아니다 (#1436, codex R1 P2) — 자리표시자 HOLD 가 합의 방향과
         # 같다고 `reasoning` 에 "crypto: 크립토 변동 없음" 처럼 근거로 실리면, 근거 없음이
         # 근거로 둔갑한다.
-        supporters = [v for v in verdicts if v.action == final_action and not v.degraded and not v.abstained]
+        supporters = [v for v in live if v.action == final_action]
         reasoning = " | ".join(f"{v.agent_name}: {v.reasoning}" for v in supporters)
 
     # Divergence detection — docs/HARNESS.md §2 (JKHY, 2026-04-14) 재발 방지.
@@ -115,7 +120,6 @@ def _build_consensus(ticker: str, verdicts: list[AgentVerdict], weights: dict) -
     # 기권을 확신도 0 으로 유도하면 안 된다: 그 방식은 `risk` 의 "리스크 정상"(진짜 판단) 3 건을
     # 기권으로 오분류하고, `smart_money`(conf 30) 14 건과 `wallstreet`(conf 20) 4 건은 아예 놓친다.
     dist_basis = pre_penalty_action_str if penalty_applied else final_action
-    live = [v for v in verdicts if not v.degraded and not v.abstained]
     degraded_agents = [v.agent_name for v in verdicts if v.degraded]
     abstained_agents = [v.agent_name for v in verdicts if v.abstained]
     agree_count = sum(1 for v in live if v.action == dist_basis)
@@ -132,10 +136,12 @@ def _build_consensus(ticker: str, verdicts: list[AgentVerdict], weights: dict) -
     # - `basis_action` — contributions 가 참조하는 action 방향. penalty 미발동 시
     #   final_action 과 동일, 발동 시 pre_penalty_action (downgrade 전 원 방향).
     # - `final_action_source` — 어느 메커니즘이 final_action 을 결정했는가.
-    #   "weighted_sum" | "risk_veto" | "divergence_penalty".
+    #   "weighted_sum" | "risk_veto" | "divergence_penalty" | "no_valid_votes".
     final_confidence_rounded = round(final_confidence, 1)
     basis_action = pre_penalty_action_str if penalty_applied else final_action
-    if risk_veto_fired:
+    if final_action == "UNKNOWN":
+        final_action_source = "no_valid_votes"
+    elif risk_veto_fired:
         final_action_source = "risk_veto"
     elif penalty_applied:
         final_action_source = "divergence_penalty"

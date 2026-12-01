@@ -80,14 +80,22 @@ flowchart LR
 
 **BUY candidates.** portfolio 밖의 후보는 다른 job 에서 나온다. `US/Eastern` 기준으로 스케줄되는 pre-market brief 가 `config/buy_signals.yaml` 과 `config/rules.yaml` (`vix_gate`) 의 gate 아래에서 최신 `factors` snapshot 을 채점하고, 발행된 후보를 `source='buy_candidate_emitter'` 로 `recommendations` 에 쓰고, 실행을 `candidate_runs` 와 `candidate_ledger` 에 기록하며(`candidate_runs` 는 하루 한 행이고 실행이 차단된 날에도 남는다), brief 를 Discord 에 게시한다.
 
-**Deliver.** pre-market brief, daily report, holdings monitor 는 `DISCORD_WEBHOOK_URL` webhook 으로 바로 게시한다. post-market brief, 월간 alpha report, collector 실패 알림은 `discord_outbox` 에 적재되고, 채널 dispatcher job 이 채널별 webhook 으로 게시한다. dashboard 는 API 를 읽고([Dashboard API](#dashboard-api-projection-기반-5s) 참조), AI client 는 MCP server 를 읽는다([MCP 연동](#mcp-연동) 참조).
+**Deliver.** pre-market brief, daily report, holdings monitor 는 `DISCORD_WEBHOOK_BRIEF`로 바로 보내고 해당 값이 비어 있으면 `DISCORD_WEBHOOK_URL`을 사용한다. post-market brief, 월간 alpha report, collector 실패 알림은 `discord_outbox` 에 적재되고, 채널 dispatcher job 이 채널별 webhook 으로 게시한다. dashboard 는 API 를 읽고([Dashboard API](#dashboard-api-projection-기반-5s) 참조), AI client 는 MCP server 를 읽는다([MCP 연동](#mcp-연동) 참조).
+
+**발송 이력.** Discord 묶음 알림 하단의 출고 번호를 대시보드 **파이프라인 → Discord 발행·전송 이력**에서 검색하면 해당 건의 시도와 시각을 확인할 수 있다. `sent`는 Discord의 메시지 ID를 확인하고 로컬에 성공을 기록한 상태다. 전송 시작 뒤 응답이나 기록을 잃으면 `delivery_unknown`으로 보존하고 자동 재발송을 중단한다. 이 경우 출고 번호를 해당 Discord 채널에서 대조한다. 구버전에서 이미 선점했거나 실패한 건도 당시 수신 여부가 불분명해 이 상태로 이전한다. 구버전 시도별 시각은 복원할 수 없다.
+
+일간 투자·위험 카드와 장 마감 브리프는 발행 기준일의 다음 한국 자정부터 `expired`로 처리한다. 과거 결정 재실행에도 원래 기준일을 사용한다. 이 시각은 알림의 발송 기한이다. 월간 연구 보고서는 별도의 월 단위 발행 정책을 따른다. 직송 알림은 이 조회 범위 밖이다.
+
+v80 배포 시 기존 디스패처를 먼저 중지하고 `make backup`으로 일관된 스냅숏을 확보한 뒤 마이그레이션을 적용한다. 복구 시 백업 이후 Discord가 수신한 알림을 다시 전송할 수 있으므로 디스패처 재시작 전 대기열을 채널 이력과 대조한다.
 
 **Track.** outcome job 이 추천된 내용을 채점한다:
 
 - `recommendation_outcomes` 는 진입가가 있는 모든 행에 대해 `recommendations.outcome_{7,14,21,30,60,90}d` 를 raw return 으로 채우고, 30일 outcome 으로 hit flag 를 설정한다.
 - `decision_pnl` 은 `decisions.pnl_{7,30,60,90}d` 를 채우고 90일 시점에 `decisions.outcome` 을 설정한다.
-- `alpha_tracking` 은 BUY·SELL 추천을 `agent_decisions` 에 mirror 하고(`decision_id = 'rec_{id}'`) `decision_outcomes` 를 쓴다. 그 내용은 자산군에 benchmark 가 있으면(`config/rules.yaml` 의 `measurement_mode.benchmark_by_asset_class`) 그 benchmark 와 대비한 7·14·30일 수익률, 그리고 alpha 다.
+- `alpha_tracking`은 BUY·SELL 추천의 현행 발행 판본과 §3.11 대상 원본 BUY를 `agent_decisions`에 복사하고, 매수·매도 방향을 반영한 소수 단위 수익률을 `decision_outcomes`에 기록한다. Alpha는 같은 방향·기간의 종목 수익률에서 벤치마크 수익률을 뺀 값이다. 벤치마크 가격이 늦게 들어오면 기존에 기록한 종목 수익률로 비어 있는 벤치마크 수익률과 alpha를 정산할 수 있다.
 - `alpha_report` 는 모든 호스트에서 매일 실행되며 실행 event 를 기록한다. 마감된 추천 날짜를 `recommendation_seals` hash chain 에 봉인하고 월간 [`docs/STRATEGY.md`](STRATEGY.md) §3.11 진행 보고를 적재하는 일은 `NURI_ROLE=production` 인 곳에서만 한다.
+
+**측정.** §3.11 보고서는 최초 발행한 미국 합의 BUY를 원본 ID `rec_{id}`로 한 번 센다. 당일 재발행 이후에도 추적기는 원본의 30일 성과를 정산한다. 원본 ID·방향·종목·발행일이 일치하고 SPY 수익률이 기록된 성과만 연결한다. 창이 정산된 BUY의 원래 표본 소속을 복원할 수 없으면 `n_ambiguous_publications`에 집계하고 공식 판정을 보류한다. 보고 기준일로 성과 기록과 순열 검정의 가격 범위를 제한한다. 당시의 데이터 판본을 재현하려면 해당 시점의 스냅샷이 필요하다. 2027-06-30의 판정에는 운영 원장 표본을 사용한다. 그 이전 공식 보고서는 진행 상황을 보여 준다. [사전 등록 기준](STRATEGY.md)
 
 **Learn.** feedback edge 는 정확히 하나다. consensus job 이 agent 가중치를 계산할 때 learning memory(`nuri/trading/agents/consensus/learning_memory.py`)는 look-back window 안에서 `agent_verdicts` 와 30일 outcome 이 있는 추천을 읽고, 잠정 21일 outcome 으로 fallback 하며, 각 agent 의 기본 가중치를 hit rate 에 따라 상한이 있는 범위 안에서 움직인다(`config/agents.yaml` `consensus.learning_memory`). 그 뒤 가중치는 합이 1 이 되도록 정규화된다. `decision_outcomes`, `decisions.pnl_*`, `strategy_memory` 는 가중치에 들어가지 않는다.
 
@@ -120,7 +128,7 @@ flowchart TB
         JO["operate<br/>briefs · dispatchers · watchdogs · backup"]
     end
 
-    DB[("SQLite WAL · 70 tables")]
+    DB[("SQLite WAL · 72 tables")]
     RD["record_decisions()<br/>inside the consensus job"]
     OUT["Discord · dashboard · MCP"]
 
@@ -233,12 +241,12 @@ risk veto 는 `alpha_action` 을 읽는다(alpha action 이 없는 verdict 에 �
 
 ## 점수 모델
 
-- **Consensus**(`nuri/trading/agents/consensus/scoring.py`): 각 agent 의 표는 가중치 × confidence 만큼 반영된다. **risk veto** 는 표결을 override 한다. risk agent 의 `alpha_action` 이 `FLAT` 이고(alpha action 이 없는 verdict 라면 action 이 SELL 이고) confidence 가 `consensus.risk_veto_threshold` 이상이면 결과는 SELL 이다. degraded 이거나 기권한 risk verdict 는 veto 할 수 없으며, `scoring_detail` 에 veto 를 쓸 수 없었다는 사실이 기록된다. **divergence penalty** 는 technical agent 가 `consensus.divergence_technical_threshold` 이상의 confidence 로 반대할 때 BUY 나 SELL 을 HOLD 로 낮춘다(두 값 모두 `config/agents.yaml` 에 있다). `scoring_detail.final_action_source` 는 어느 규칙이 결정했는지 기록한다: `weighted_sum`, `risk_veto`, `divergence_penalty`.
+- **Consensus**(`nuri/trading/agents/consensus/scoring.py`): 각 agent 의 표는 가중치 × confidence 만큼 반영된다. **risk veto** 는 표결을 override 한다. risk agent 의 `alpha_action` 이 `FLAT` 이고(alpha action 이 없는 verdict 라면 action 이 SELL 이고) confidence 가 `consensus.risk_veto_threshold` 이상이면 결과는 SELL 이다. degraded 이거나 기권한 risk verdict 는 veto 할 수 없으며, `scoring_detail` 에 veto 를 쓸 수 없었다는 사실이 기록된다. **divergence penalty** 는 technical agent 가 `consensus.divergence_technical_threshold` 이상의 confidence 로 반대할 때 BUY 나 SELL 을 HOLD 로 낮춘다(두 값 모두 `config/agents.yaml` 에 있다). `scoring_detail.final_action_source` 에 `weighted_sum`, `risk_veto`, `divergence_penalty` 또는 `no_valid_votes`를 기록한다. 전원이 실패·기권했거나 매수·매도 표가 있는데 전체 가중 점수가 0이면 `UNKNOWN`을 표시한다. 유효한 표가 모두 가중 점수 0인 HOLD라면 HOLD를 낼 수 있다. Confidence는 표결 지지 강도다.
 - **Factor composite**(`nuri/quant/factors/composite.py`): momentum 0.30, value 0.25, quality 0.25, sentiment 0.20. sentiment 는 시장 전체의 Fear & Greed 값이므로 순위가 아니라 점수 수준을 움직인다. `factors` job 이 매일 08:10 에 계산해 저장한다.
 - **BUY 후보 점수**(`config/buy_signals.yaml`): factor composite 에 5일 momentum, RSI, 30일 breakout 을 결합한다. cross-sectional relative strength 와 dollar-volume surge 는 계산해 evidence 로 보여 주지만, walk-forward test 로 검증되기 전까지는 가중치가 0 이다. VIX 가 `vix_gate` 차단 수준을 넘으면 실행이 멈춘다. VIX 를 알 수 없거나 오래됐거나 caution 구간이면 배분이 절반으로 줄어든다.
 - **시그널**(`config/signals.yaml`): backtest detector 가 쓰는 ticker 단위 actionable 시그널 19개와, `actionable: false` 로 표시된 shadow 시그널 3개. 시장 전체 2개(수익률 곡선 역전, HY-OAS 확대)는 경고로만 surface 되고, ticker 단위 `short_squeeze` 는 scorecard 에만 잡히고 후보가 되지 않는다(#1911).
 
-등록 슬롯은 10개지만 `retail` 은 은퇴한 호환 슬롯이다(#1979). 과거 Reddit 행이 있어도 항상 HOLD/0, `abstained=True` 를 반환한다. Reddit 수집기와 정시·수동 수집 경로는 제거됐고 과거 행과 설정 가중치는 보존됐다. 기권은 합의에 기여하는 HOLD 표가 아니다.
+등록 슬롯은 10개지만 `retail` 은 은퇴한 호환 슬롯이다(#1979). 과거 Reddit 행이 있어도 항상 HOLD/0, `abstained=True` 를 반환한다. Reddit 수집기와 정시·수동 수집 경로는 제거됐고 과거 행과 설정 가중치는 보존됐다. 동의율과 패널 커버리지는 기권하지 않은 유효 의견으로 계산한다. 유효 의견이 있는 패널에서는 confidence가 양수인 기권 표도 HOLD의 가중 점수에 반영될 수 있다.
 
 ## 데이터베이스 접근
 
@@ -294,6 +302,7 @@ regime 은 scheduled job 이 저장하지 않고 각 소비처가 필요할 때 
 Pipeline 제어 API(`nuri/api/routes/pipeline.py`, `nuri/api/routes/pipeline_refresh.py`):
 
 - `GET /api/pipeline/status`: 5개 스테이지의 lifecycle 상태와 기록 건수. Decide 는 `execution_mode` 와 별도의 최신 ledger `artifact`(date/count/status)도 싣는다
+- `GET /api/pipeline/deliveries`에서 출고 번호·채널·상태·발행 키로 발행 및 시도 이력을 조회한다. 발행 키는 UTF-8 퍼센트 인코딩해 `X-Outbox-Key` 헤더에 전달한다.
 - `GET /api/pipeline/timeline`: event log. `?step=` 는 `pipeline_events.step` 의 어떤 값이든 받고(5개 스테이지와 `recommend`·`alpha_report` 같은 도메인 스텝), 모르는 값이면 빈 목록이다
 - `GET /api/freshness`: 데이터 freshness 보고
 - `GET /api/pipeline/refresh`: 지원하는 data-refresh job 과 프로세스 로컬 요청 상태
@@ -313,6 +322,8 @@ Pipeline 제어 API(`nuri/api/routes/pipeline.py`, `nuri/api/routes/pipeline_ref
 
 `/` 는 Overview(`frontend/src/app/(overview)/`)다. `/dashboard-next` 미리보기(#1658)로 시작해 #1698 에서 기존 dashboard 를 대체했고, 예전 주소는 `/` 로 redirect 된다. 시장 맥락, 보유 종목 점검, portfolio 구성, freshness, pipeline 관측을 한데 모은다. portfolio 도넛은 모든 그룹을 포함하고, API 가 제공하는 한국어 이름을 쓰며, 알 수 없는 평가 입력을 보존한다. viewport 기반 레이아웃은 Overview 에만 적용되고, 다른 모든 페이지는 1,600px container 상한을 유지한다. data contract, refresh 동작, 반응형 기준점, 테스트, 한계는 [Overview 구현 및 운영 안내](OVERVIEW.md)를 참조한다.
 
+결정 상세 화면(`/decisions/{id}`)에는 관측 기간별로 실제 기록한 벤치마크·추적 기준일·측정 수익률이 표시된다. 저장된 결정과 현행 추천의 방향이 다르면 이 화면에서 연결된 성과 행은 비어 있다. 개별 결정의 상·하단 기준 도달은 그 결정에 대한 판독이다. 전략 판정은 §3.11 전체 표본으로 한다.
+
 ### 종목 리서치 미리보기
 
 `/ticker-next/[symbol]` 은 공개 리서치와 저장된 시스템 판단을 분리한다. 기업·펀드·fallback 보고서는
@@ -322,9 +333,9 @@ consensus 를 결코 다시 실행하지 않는다. 리서치 route 는 `ticker_
 v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치와 공개 브리핑](RESEARCH_BRIEFING.md)을
 참조한다.
 
-## API (70 endpoints)
+## API (71 endpoints)
 
-`nuri/api/routes/` — 70 REST endpoints, 포트 8001. route module 전체의 `@router.get/post/put/delete/patch` decorator 를 센 값이다. `nuri/api/main.py` 가 세 개를 더 선언한다(`GET /`, `GET /api/health`, `POST /api/auth/token`). FastAPI 의 `/docs`, `/redoc`, `/openapi.json`, `/docs/oauth2-redirect` 는 제외한다. Swagger UI 는 `http://localhost:8001/docs` 에 있다. Server-sent events 는 `/api/stream` 에서 제공한다(30초 간격). 몇몇 read route 는 저장된 결과를 projection 하지 않고 실시간으로 계산한다: regime, macro score, `/api/opportunities`(BUY 후보 평가를 read-only 로 다시 실행한다), candidate screen.
+`nuri/api/routes/` — 71 REST endpoints, 포트 8001. route module 전체의 `@router.get/post/put/delete/patch` decorator 를 센 값이다. `nuri/api/main.py` 가 세 개를 더 선언한다(`GET /`, `GET /api/health`, `POST /api/auth/token`). FastAPI 의 `/docs`, `/redoc`, `/openapi.json`, `/docs/oauth2-redirect` 는 제외한다. Swagger UI 는 `http://localhost:8001/docs` 에 있다. Server-sent events 는 `/api/stream` 에서 제공한다(30초 간격). 몇몇 read route 는 저장된 결과를 projection 하지 않고 실시간으로 계산한다: regime, macro score, `/api/opportunities`(BUY 후보 평가를 read-only 로 다시 실행한다), candidate screen.
 
 ### Overview 가 읽는 endpoint
 
@@ -383,11 +394,11 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 - `NURI_ROLE`: 값 `production` 이 두 가지를 gate 한다. §3.11 ledger 기반 surfacing(설정됐을 때만 월간 alpha 진행 보고가 `#brief` 에 적재된다)과 off-box dead-man heartbeat push(`nuri/alerts/offbox_heartbeat.py`, #1191 option C, 개발 머신에서는 no-op)다. adjudication 은 Mac mini DB 에서 수행되고 MBP 는 read replica 이므로, 개발 환경의 수치가 brief 에 닿으면 안 된다. 이 값은 `.env` 가 아니라 `scripts/launchd/com.nuri-quant.scheduler.plist` 의 `EnvironmentVariables` 아래에 설정한다. `make deploy-mini` 가 MBP 의 `.env` 로 mini 의 `.env` 를 덮어쓰므로 `.env` 에 둔 값은 다음 배포 때 덮어써진다(`DEV2_HOST` 도 마찬가지다).
 - `NURI_SCHEDULER_LOG_DIR` / `NURI_SCHEDULER_LOG_DISABLE_FILE`, `NURI_DISCORD_INBOUND_DIR`: 로그와 inbound 메시지 위치
 - `MACMINI_HOST` / `MACMINI_USER` / `MACMINI_PATH`, `DEV2_HOST`: 배포와 복제 대상
-- `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` / `ALPACA_BASE_URL`: broker smoke-test CLI 전용(기본은 paper endpoint, DryRun fallback)
+- 브로커 어댑터는 `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` / `ALPACA_BASE_URL`을 사용하며 HTTP 요청은 [Alpaca 공식 모의투자 주소](https://docs.alpaca.markets/us/docs/paper-trading)로 제한한다. CLI 기본값은 오프라인이며, `--paper`는 모의 계좌와 포지션을 조회한다. 이전 옵션 `--live`도 같은 조회를 수행한다. 설정 오류 시 팩토리는 DryRun을 반환한다.
 
 ## DB 스키마 (SQLite, WAL 모드)
 
-전체 테이블 수는 [런타임 토폴로지](#런타임-토폴로지) 다이어그램에 한 번만 나오며, `make verify-doc-counts` 가 그곳에서 검사한다(78 migrations as of 2026-10-12). 주요 테이블:
+전체 테이블 수는 [런타임 토폴로지](#런타임-토폴로지) 다이어그램에 한 번만 나오며, `make verify-doc-counts` 가 그곳에서 검사한다(80 migrations as of 2026-12-01). 주요 테이블:
 
 | 테이블 | 용도 |
 |-------|---------|
@@ -402,7 +413,8 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 | `recommendations` | (date, ticker) 당 한 행: 보유 종목별 consensus verdict(`source` NULL)와 발행된 BUY 후보(`source='buy_candidate_emitter'`). `outcome_{7,14,21,30,60,90}d` 는 tracker 가 채운다 |
 | `recommendation_seals` | #1718 마감된 `recommendations` 날짜에 대한 일 단위 hash chain(동결된 field 목록 v1, `outcome_*` / `hit*` / `tracked_at` / `regime` 제외). production `alpha_report` job 이 매일 봉인한다. `python -m nuri.core.db.ledger_seal` 이 검증한다(read-only). 월간 alpha 줄이 chain head 를 머신 밖으로 실어 나른다 |
 | `decisions` | #178 Decision Intelligence — 풍부한 기록(regime/macro/event/agent_verdicts/scoring_detail/dissent/pnl_7/30/60/90d) |
-| `agent_decisions` | production 에서는 `alpha_tracking` job 이 쓰는 BUY/SELL 추천별 mirror(`decision_id = 'rec_{id}'`)로, `decision_outcomes` 가 foreign key 대상을 갖게 한다. DecisionCompiler state machine(run_id lineage 를 갖는 pending/emitted/blocked/superseded)은 수동 `make phase2-chain` 에서만 실행된다 |
+| `recommendation_history` | 이전 추천 판본의 스냅숏을 추가 전용으로 보관한다. `current_recommendation_publications` 뷰에서 현행 판본과 그 결정 ID를 조회한다. |
+| `agent_decisions` | 성과 추적기가 현행 BUY·SELL 판본을 복사한다. 수동 DecisionCompiler도 자체 결정의 상태를 이 테이블에 기록한다. |
 | `decision_evidence` | #178 lineage — 감사 재현성을 위한 결정별 evidence 행 |
 | `decision_outcomes` | forward-outcome ledger: 7/14/30일 시점의 실현 수익률, benchmark 수익률, alpha, hit threshold |
 | `positions` | Long/Short 전략 position |
@@ -415,7 +427,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 | `pipeline_events` | append-only event journal |
 | `trades` | 매매 실행 기록. `POST` / `PUT /api/trades` 와 `make trade-log` 로 쓰인다 |
 
-그 밖의 테이블: `agent_audit_ledger`, `agent_messages`, `agent_run_ledger`, `ark`, `ark_source_dates`, `audit_log`, `backtests`, `candidate_ledger`, `candidate_runs`, `causal_audits`, `certifications`, `challenger_attempts`, `collector_runs`, `discord_outbox`, `dr_replicas`, `drift_alerts`, `etf_flows`, `events`, `execution_blocks`, `external_analysis`, `external_llm_calls`, `factors`, `feature_flags`, `foundation_benchmarks`, `held_add_shadow`, `held_add_would_fire`, `hypotheses`, `incidents`, `institutional_flows`, `macro_events`, `maintenance_candidates`, `market_postmortem`, `news`, `regime_posteriors`, `regime_transitions`, `theses`, `thesis_batches`, `thesis_criteria`, `thesis_criteria_checks`, `thesis_evidence`, `thesis_pilot_nights`, `thesis_pilot_samples`, `thesis_reflections`, `thesis_returns`, `thesis_run_seals`, `thesis_runs`, `walkforward_runs`.
+그 밖의 테이블: `agent_audit_ledger`, `agent_messages`, `agent_run_ledger`, `ark`, `ark_source_dates`, `audit_log`, `backtests`, `candidate_ledger`, `candidate_runs`, `causal_audits`, `certifications`, `challenger_attempts`, `collector_runs`, `discord_outbox`, `discord_outbox_attempts`, `dr_replicas`, `drift_alerts`, `etf_flows`, `events`, `execution_blocks`, `external_analysis`, `external_llm_calls`, `factors`, `feature_flags`, `foundation_benchmarks`, `held_add_shadow`, `held_add_would_fire`, `hypotheses`, `incidents`, `institutional_flows`, `macro_events`, `maintenance_candidates`, `market_postmortem`, `news`, `regime_posteriors`, `regime_transitions`, `theses`, `thesis_batches`, `thesis_criteria`, `thesis_criteria_checks`, `thesis_evidence`, `thesis_pilot_nights`, `thesis_pilot_samples`, `thesis_reflections`, `thesis_returns`, `thesis_run_seals`, `thesis_runs`, `walkforward_runs`.
 
 ### 결정 관련 테이블 세 개 — 중복이 아니라 의도된 구조
 
@@ -423,9 +435,11 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 | 테이블 | 시기 | 역할 | Cardinality | Lifecycle |
 |---|---|---|---|---|
-| `recommendations` | #178 이전 | 사용자에게 보이는 emit + outcome backfill. "사용자에게 무엇을 말했는가" 의 source of truth. | (date, ticker) 당 emit 1행; STRATEGY §3.11 adjudication 모집단(`source IS NULL`); `code_rev` · `execution_config_sha_v1` 은 세 writer 모두가 찍는다(#1716) | `outcome_{7,14,21,30,60,90}d` 는 `tracker.py` 가 채운다 |
+| `recommendations` | #178 이전 | 현행 발행 추천과 사후 성과를 저장한다. Discord 수신 이력은 별도 원장이 담당한다. | (date, ticker) 당 emit 1행; 최초 발행 행으로 §3.11 표본 소속 확인(`source IS NULL`); `code_rev` · `execution_config_sha_v1` 은 세 writer 모두가 찍는다(#1716) | `outcome_{7,14,21,30,60,90}d` 는 `tracker.py` 가 채운다 |
 | `decisions` | #178 Decision Intelligence (2026) | backtest/학습용의 풍부한 feature(regime, macro_score, event_score, scoring_detail, dissent, agent_verdicts)를 담은 분석 기록. | (date, ticker) 결정 계산당 1행; `code_rev` · `execution_config_sha_v1` 은 writer 가 스스로 측정한다(#1714, `decision_outcomes` 와 같은 frozen closure) | `outcome` enum + `pnl_7/30/60/90d` |
-| `agent_decisions` | #33 + #529 Phase 2 actor #8 | `decision_outcomes` 의 foreign key 대상. production 에서는 BUY/SELL 추천의 `rec_{id}` mirror 를 담는다. run_id lineage 를 갖는 DecisionCompiler state machine 은 `make phase2-chain` 에서만 실행된다. | 채점된 추천당 mirror 1행; DecisionCompiler 에서는 (ticker, date) 당 N행 | `alpha_tracking` scan 마다 빠진 mirror 를 insert 하고 기존 것은 그대로 둔다; DecisionCompiler 행은 `status ∈ {pending, emitted, blocked, superseded}` 를 거쳐 이동한다 |
+| `agent_decisions` | #33 + #529 Phase 2 actor #8 | 성과 원장의 외래 키 대상. 수동 `make phase2-chain`도 사용한다. | 추적 대상 발행 판본당 미러 1행 | `alpha_tracking`은 현행 판본과 §3.11 대상 원본 BUY의 미러가 없으면 추가한다. 이전 판본의 미러는 superseded로 표시한다. 기존 성과에는 원래 결정 ID가 남는다. |
+
+마이그레이션 79는 첫 판본의 ID를 `rec_{id}`로 유지한다. 발행 필드가 바뀌면 `rec_{id}_v2`, `_v3`처럼 판본을 올린다. 업그레이드 이전 미러와 현행 추천이 충돌하면 미러에 남아 있는 필드만 `legacy_mirror`로 보관한다. 업그레이드 전에 덮어쓴 세부 근거는 복원할 수 없는 경우가 있다.
 
 셋이 공존하는 이유:
 
@@ -502,7 +516,7 @@ data/
 
 ## 테스트
 
-9,898 backend tests across 464 files (collection 기준) + frontend vitest (117 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-11-23 main CI 에서 Vitest 는 파일 117개의 테스트 1,460개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551429) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,005 backend tests across 466 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-11-23 main CI 에서 Vitest 는 파일 117개의 테스트 1,460개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551429) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 
@@ -564,11 +578,13 @@ PR 종료 시(`cache-cleanup.yml`): 그 PR 의 `refs/pull/N/merge` ref 아래 �
 
 ## 투자 규칙
 
-모든 투자 규칙(stop-loss, take-profit, 계좌별 전략 profile, VIX gate, execution priority, 매수 checklist)은 `config/rules.yaml` 에 있으며, 정본 문서는 [`docs/STRATEGY.md` §3.4 / §3.5](STRATEGY.md)다. 소스 코드는 `nuri/core/rules.py` 를 통해 YAML 을 실행한다(§2.2 기계적 실행, threshold 하드코딩 금지).
+투자 임계값은 `config/rules.yaml`, `config/agents.yaml`, `config/buy_signals.yaml`에 정의한다. 실제 적용 여부는 값을 읽는 실행 경로에 달려 있다. 예를 들어 BUY 후보 발행기는 VIX의 주의·차단 임계값을 적용하지만 `entry_rules.vix_gate.normal_below`를 읽는 실행 코드는 없다. 미사용 임계값을 연결해 판단을 바꾸려면 STRATEGY PR이 필요하다. [투자 정책 §§3.4–3.5](STRATEGY.md)
 
 ## 통화 처리
 
-여러 계좌로 이뤄진 portfolio 에는 USD 와 KRW 가 섞여 있다. 환율 fallback 순서: DB `macro` 테이블 → yfinance `KRW=X` → 환율을 전혀 찾지 못하면 `StaleExchangeRateError`(하드코딩된 fallback 없음). 7일보다 오래된 환율도 경고와 함께 그대로 쓴다. `.KS` 와 `.KQ` ticker 는 항상 KRW 다.
+USD/KRW의 단위는 1달러당 원화다. 보유 비중은 수량에 현지 통화 기준 주당 가격을 곱해 구한다. 통화가 KRW이거나 종목에 `.KS`·`.KQ` 접미사가 있으면 USD/KRW로 나눠 달러 평가액을 구한다. 포트폴리오 요약의 `get_exchange_rate()`는 DB 환율이 7일보다 오래되면 경고하고, 환율이 없으면 yfinance `KRW=X`를 조회할 수 있다.
+
+위험 분석과 포트폴리오 최적화는 `nuri/analysis/portfolio_returns.py`에서 달러 기준 일별 수익률을 구한다. 각 가격 날짜에 그날까지 기록된 마지막 환율을 적용한다. 보유 종목이 있는데 가격·환율 이력이 부족하면 `analyze_risk()`는 `NOT_MEASURABLE`을 반환한다. 과거 위험 지표는 일별 수익률에 현재 보유 비중을 적용한 추정치다. 계좌별 손절 경보는 현지 통화로 매입가 대비 등락률을 구해 해당 계좌의 손절 기준과 대조한다.
 
 ## MCP 연동
 

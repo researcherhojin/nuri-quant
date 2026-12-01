@@ -1,8 +1,28 @@
-"""보유 평가액을 USD 기준으로 환산하는 공통 순수 함수."""
+"""금융 가격의 수익률과 보유자산의 USD 평가액."""
 
 import math
 
 from nuri.core.fx import is_krw_holding
+
+
+def price_return(entry: float | None, exit_price: float | None, action: str = "BUY") -> float | None:
+    """유효한 양의 가격에서 방향을 반영한 소수 수익률을 계산한다."""
+    if not isinstance(entry, (float, int)) or not isinstance(exit_price, (float, int)):
+        return None
+    if entry <= 0 or exit_price <= 0 or action not in ("BUY", "SELL"):
+        return None
+    change = (exit_price - entry) / entry
+    if not math.isfinite(change):
+        return None
+    return -change if action == "SELL" else change
+
+
+def excess_return(realized: float | None, benchmark: float | None) -> float | None:
+    """동일한 방향과 기간으로 측정한 두 소수 수익률의 차이."""
+    if not isinstance(realized, (float, int)) or not isinstance(benchmark, (float, int)):
+        return None
+    difference = realized - benchmark
+    return difference if math.isfinite(difference) else None
 
 
 def holding_value_usd(ticker, currency, quantity, price, rate: float | None) -> float | None:

@@ -17,7 +17,7 @@ class ConsensusResult:
     """멀티 에이전트 합의 결과."""
 
     ticker: str
-    final_action: str  # "BUY", "SELL", "HOLD"
+    final_action: str  # BUY, SELL, HOLD, UNKNOWN (유효 의견 없음)
     final_confidence: float  # 0~100
     agreement_rate: float  # 0~1 (동일 action 비율)
     verdicts: list[AgentVerdict]

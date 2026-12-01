@@ -14,7 +14,7 @@ BUY/SELL/REBALANCE 를 쓰면 렌더러가 Action Now 버킷에 넣고 price_lev
 
 원장 단일(§3.11): adjudication 원장은 production(Mac mini) DB 뿐이다. dev 는 read
 replica 라 표본이 다를 수 있으므로, stage 는 `NURI_ROLE=production` 에서만 한다.
-계산·출력은 어디서나 허용 — dry-run 으로 들여다보는 것까지 막을 이유는 없다.
+기준일 재생, 별도 DB 및 비등록 순열 설정은 진단 출력으로만 제공한다.
 """
 
 from __future__ import annotations
@@ -22,18 +22,14 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import os
 from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
 from nuri.core.timezone import today_kst
+from nuri.quant.validation.decision_alpha import PRODUCTION_ROLE, is_production
 
 logger = logging.getLogger(__name__)
-
-#: stage 를 허용하는 role. `NURI_ROLE=production` 은 mini 의 scheduler plist
-#: (`scripts/launchd/com.nuri-quant.scheduler.plist` EnvironmentVariables)에 둔다 — `.env` 는 배포 때 덮인다.
-PRODUCTION_ROLE = "production"
 
 #: 판정 3조건 라벨 — decision_alpha.adjudicate() 의 conditions 키와 1:1.
 _CONDITION_LABELS = {
@@ -41,11 +37,6 @@ _CONDITION_LABELS = {
     "permutation_significant": "순열 유의",
     "both_halves_positive": "전후반 both +",
 }
-
-
-def is_production() -> bool:
-    """stage 허용 여부. `NURI_ROLE=production` 일 때만 True (대소문자 무시)."""
-    return os.getenv("NURI_ROLE", "").strip().lower() == PRODUCTION_ROLE
 
 
 def _days_until(target: Optional[str], today: str) -> Optional[int]:
@@ -86,6 +77,8 @@ def format_progress_reason(report: dict[str, Any]) -> str:
     missing_max = report.get("missing_max_pct")
     parts = [f"n={n}/{min_n}"]
 
+    if report.get("n_ambiguous_publications"):
+        parts.append(f"판본 미확정 {report['n_ambiguous_publications']}건 · 판정 보류")
     if "mean_alpha" in report:
         mean_pct = report["mean_alpha"] * 100
         parts.append(f"mean {mean_pct:+.2f}%p")
@@ -148,6 +141,8 @@ def _build_payload(report: dict[str, Any]) -> dict[str, Any]:
         note = f"{verdict} — 측정 진행 중, 조기 판정 아님"
         if hypo:
             note = f"{verdict} — 측정 진행 중, 오늘 기준이라면 '{hypo}' (조기 판정 아님)"
+    elif verdict == "NOT_MEASURABLE":
+        note = f"{verdict} — 발행 판본 확인까지 판정 보류"
     else:
         # 판정일 경과 — 이제는 진짜 판정이다. "진행 중" 문구를 그대로 두면
         # §3.11 이 만들려던 단 하나의 산출물을 화면에서 지워버린다.
@@ -170,19 +165,14 @@ def _dedupe_key(month: str) -> str:
 def already_emitted(month: str, db_path: Optional[Path] = None) -> bool:
     """이번 달 리포트가 이미 outbox 에 올라갔나.
 
-    `stage_outbox` 의 자체 dedupe 는 **`status='pending'` 행만** 본다
-    (`nuri/core/db/discord_outbox_ops.py`). 발송되면 `sent` 로 바뀌어 더 이상
-    매칭되지 않으므로, 그것만 믿고 매일 돌리면 매일 재발화한다. 여기서
-    pending/claimed/sent 를 모두 확인해 진짜 월 1회를 만든다.
-
-    `failed`/`dropped` 는 재시도 허용 — 못 나간 달을 영영 포기하지 않는다.
+    큐에 있거나 수신 가능성이 있는 달은 보고서 재생성과 재발행을 생략한다.
     """
     from nuri.core.db import query
 
     rows = query(
         """SELECT 1 FROM discord_outbox
             WHERE channel = 'brief' AND dedupe_key = ?
-              AND status IN ('pending', 'claimed', 'sent')
+              AND status IN ('pending', 'claimed', 'sending', 'sent', 'delivery_unknown')
             LIMIT 1""",
         (_dedupe_key(month),),
         db_path=db_path,
@@ -194,7 +184,6 @@ def stage_alpha_progress_brief(
     db_path: Optional[Path] = None,
     as_of: Optional[str] = None,
     n_perm: Optional[int] = None,
-    force: bool = False,
 ) -> Optional[int]:
     """월간 진행 리포트를 #brief 에 stage. outbox id 반환 (미실행/중복 시 None).
 
@@ -203,11 +192,10 @@ def stage_alpha_progress_brief(
     1일에 못 나가도(재시작·절전·misfire) 다음 날 따라잡는다.
 
     `NURI_ROLE=production` 이 아니면 stage 하지 않는다 (§3.11 원장 단일).
-    `force=True` 는 테스트 전용 role 우회 — 월 1회 가드는 우회하지 않는다.
     """
     from nuri.agents.discord.outbox import stage_brief
 
-    if not (force or is_production()):
+    if not is_production():
         # WARNING 인 이유: 이건 정상 상태가 아니라 **설정 오류**다. mini 에서
         # NURI_ROLE 이 비어 있으면 리포트가 판정일까지 한 번도 안 나가는데,
         # INFO 로 두면 "이번 달 이미 발화" 와 구분이 안 돼 아무도 모른다.
@@ -226,6 +214,9 @@ def stage_alpha_progress_brief(
         return None
 
     report = build_progress_report(db_path=db_path, as_of=as_of, n_perm=n_perm)
+    if report.get("report_scope") != "production":
+        logger.warning("alpha progress report: diagnostic run excluded from monthly delivery")
+        return None
     # 판정 원장 봉인 머리를 DB 밖(Discord)에 남긴다 (#1718) — DB 를 고칠 수 있으면 체인도 다시
     # 계산할 수 있으므로, 타임스탬프가 찍힌 외부 기록이 있어야 체인이 증거가 된다.
     try:
@@ -241,6 +232,7 @@ def stage_alpha_progress_brief(
         priority="normal",
         actor_name="alpha-report",
         db_path=db_path,
+        retry_rejected=True,
     )
     if outbox_id is not None:
         logger.info("alpha progress report staged: n=%s verdict=%s", report.get("n"), report.get("verdict"))
@@ -268,6 +260,9 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
     if not is_production():
         print(f"NURI_ROLE != {PRODUCTION_ROLE} → stage 안 함 (§3.11 원장은 production DB 단일)")
+        return 0
+    if report.get("report_scope") != "production":
+        print("DIAGNOSTIC — 월간 보고서 발행 대상에서 제외")
         return 0
     outbox_id = stage_alpha_progress_brief(db_path=args.db, as_of=args.as_of, n_perm=args.n_perm)
     print("staged → #brief" if outbox_id is not None else "이미 이번 달 발화됨 (dedupe)")

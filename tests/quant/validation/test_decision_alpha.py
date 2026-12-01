@@ -60,12 +60,14 @@ def _seed_prices(db_path, ticker: str, start: str, days: int, base: float, drift
         conn.commit()
 
 
-def _seed_decision(db_path, rec_id: int, ticker: str, emit: str, action: str = "BUY", alpha=None, window: int = 30):
+def _seed_decision(
+    db_path, rec_id: int, ticker: str, emit: str, action: str = "BUY", alpha=None, window: int = 30, source=None
+):
     """recommendations + agent_decisions (+ optional decision_outcomes) 1건."""
     with get_db(db_path) as conn:
         conn.execute(
-            "INSERT INTO recommendations (id, date, ticker, action, confidence) VALUES (?, ?, ?, ?, 80.0)",
-            (rec_id, emit, ticker, action),
+            "INSERT INTO recommendations (id, date, ticker, action, confidence, source) VALUES (?, ?, ?, ?, 80.0, ?)",
+            (rec_id, emit, ticker, action, source),
         )
         conn.execute(
             """INSERT INTO agent_decisions
@@ -77,8 +79,8 @@ def _seed_decision(db_path, rec_id: int, ticker: str, emit: str, action: str = "
             conn.execute(
                 """INSERT INTO decision_outcomes
                    (decision_id, observation_window, tracked_as_of_date, realized_return,
-                    benchmark_return, alpha, hit_threshold, hypothesis_validation)
-                   VALUES (?, ?, ?, ?, 0.0, ?, 0, 'pass')""",
+                    benchmark_ticker, benchmark_return, alpha, hit_threshold, hypothesis_validation)
+                   VALUES (?, ?, ?, ?, 'SPY', 0.0, ?, 0, 'pass')""",
                 (f"rec_{rec_id}", window, AS_OF, alpha, alpha),
             )
         conn.commit()
@@ -115,6 +117,34 @@ def seeded(db_path):
 
 
 class TestFetchSample:
+    def test_replay_counts_only_mature_outcomes_known_on_the_requested_day(self, seeded):
+        before_emit = da.fetch_sample(db_path=seeded, as_of="2026-07-09")
+        assert (before_emit.n, before_emit.n_missing_closed) == (0, 0)
+        # 시장은 이미 정산됐지만 기존 4건의 성과가 원장에 기록되는 날은 9월 1일이다.
+        before_recording = da.fetch_sample(db_path=seeded, as_of="2026-08-31")
+        assert (before_recording.n, before_recording.n_missing_closed) == (0, 4)
+        with get_db(seeded) as conn:
+            conn.execute("UPDATE decision_outcomes SET tracked_as_of_date = ? WHERE decision_id='rec_1'", (EMIT_1,))
+        # 만기 전에 기록된 성과는 만기 후에도 신뢰할 수 없다.
+        recorded = da.fetch_sample(db_path=seeded, as_of=AS_OF)
+        assert (recorded.n, recorded.n_missing_closed) == (3, 1)
+
+    def test_nonfinite_ledger_outcome_is_missing(self, seeded):
+        with get_db(seeded) as conn:
+            conn.execute("UPDATE decision_outcomes SET alpha = ? WHERE decision_id='rec_1'", (float("inf"),))
+        sample = da.fetch_sample(db_path=seeded, as_of=AS_OF)
+        assert (sample.n, sample.n_missing_closed) == (3, 1)
+
+    def test_invalid_benchmark_quotes_cannot_advance_settlement(self, db_path):
+        with get_db(db_path) as conn:
+            conn.executemany(
+                "INSERT INTO prices(ticker,date,close) VALUES('SPY',?,?)",
+                [("2026-08-01", 100), ("2026-08-30", 0), ("2026-08-31", float("inf"))],
+            )
+        report = da.adjudicate(db_path=db_path, as_of=AS_OF)
+        assert report["settled_through"] == "2026-08-01"
+        assert report["criteria_verdict_if_final"] == "INVALID_STALE_BENCHMARK"
+
     def test_us_buy_only(self, seeded):
         # KR / SELL / 기간 밖은 표본 제외
         _seed_decision(seeded, 10, "005930.KS", EMIT_1, alpha=0.5)  # KR
@@ -274,17 +304,21 @@ class TestStaleBenchmarkBlocksTheVerdict:
         _truncate_benchmark(seeded, "2026-07-20")
         report = da.adjudicate(db_path=seeded, n_perm=1, as_of=AS_OF)
         assert report["n"] == 0
-        assert report["verdict"] == "INVALID_STALE_BENCHMARK"
+        assert report["criteria_verdict_if_final"] == "INVALID_STALE_BENCHMARK"
         assert "측정 중단" in report["reason"]
 
-    def test_empty_sample_with_fresh_benchmark_is_still_no_sample(self, seeded):
-        """정산이 정상이면 표본 0 건은 그대로 `NO_SAMPLE` — 가드가 정상 상태를 덮지 않는다."""
+    @pytest.mark.parametrize("day", [AS_OF, "2027-06-30"])
+    def test_every_settled_outcome_missing_invalidates_the_measurement(self, seeded, day):
         with get_db(seeded) as conn:
             conn.execute("DELETE FROM decision_outcomes")
+            conn.execute("INSERT OR REPLACE INTO prices(ticker,date,close) VALUES('SPY',?,100)", (day,))
             conn.commit()
-        report = da.adjudicate(db_path=seeded, n_perm=1, as_of=AS_OF)
+        report = da.adjudicate(db_path=seeded, n_perm=1, as_of=day)
         assert report["n"] == 0
-        assert report["verdict"] == "NO_SAMPLE"
+        assert report["missing_rate_pct"] == 100
+        assert report["verdict"] == "DIAGNOSTIC"
+        assert report["criteria_verdict_if_final"] == "INVALID_MISSING"
+        assert "permutation" not in report
 
     def test_stale_benchmark_wins_over_a_high_missing_rate(self, seeded):
         """둘 다 성립할 때 보고되는 사유는 "측정이 멈췄다" 여야 한다.
@@ -453,10 +487,7 @@ class TestEmitterRowsAreOutsideTheAdjudicationSample:
     def _seed_emitter_row(db_path, rec_id: int, ticker: str, emit: str, alpha=None):
         from nuri.trading.recommend.tracker import BUY_CANDIDATE_SOURCE
 
-        _seed_decision(db_path, rec_id, ticker, emit, alpha=alpha)
-        with get_db(db_path) as conn:
-            conn.execute("UPDATE recommendations SET source = ? WHERE id = ?", (BUY_CANDIDATE_SOURCE, rec_id))
-            conn.commit()
+        _seed_decision(db_path, rec_id, ticker, emit, alpha=alpha, source=BUY_CANDIDATE_SOURCE)
 
     def test_emitter_rows_do_not_enter_the_numerator(self, seeded):
         """Mutation lock: `source` 필터를 지우면 n 이 늘어 FAIL."""
@@ -481,10 +512,7 @@ class TestEmitterRowsAreOutsideTheAdjudicationSample:
 
         Mutation lock: 필터를 부정 조건으로 되돌리면 n 이 늘어 FAIL.
         """
-        _seed_decision(seeded, 42, "BBB", EMIT_3, alpha=0.07)
-        with get_db(seeded) as conn:
-            conn.execute("UPDATE recommendations SET source = ? WHERE id = ?", ("some_future_writer", 42))
-            conn.commit()
+        _seed_decision(seeded, 42, "BBB", EMIT_3, alpha=0.07, source="some_future_writer")
         assert da.fetch_sample(db_path=seeded, as_of=AS_OF).n == 4
 
     def test_consensus_rows_have_null_source_and_stay_in(self, seeded):
@@ -515,7 +543,7 @@ class TestEmptySampleHasNoMissingRate:
         # 벤치마크는 정상이어야 한다 — 없으면 정산 게이트가 먼저 걸려 NO_SAMPLE 에 못 간다.
         _seed_prices(db_path, "SPY", "2026-07-01", 60, 100.0, 0.001)
         report = da.adjudicate(db_path=db_path, n_perm=1, as_of=AS_OF)
-        assert report["verdict"] == "NO_SAMPLE"
+        assert report["criteria_verdict_if_final"] == "NO_SAMPLE"
         assert report["missing_rate_pct"] is None
 
 
@@ -601,7 +629,7 @@ class TestAdjudicate:
         # as_of 가 evaluation_date (2027-06-30) 이전 → 조기 승격 금지
         report = da.adjudicate(db_path=seeded, n_perm=20, as_of=AS_OF)
         assert report["pre_evaluation"] is True
-        assert report["verdict"] == "PROGRESS_REPORT"
+        assert report["verdict"] == "DIAGNOSTIC"
         assert report["criteria_verdict_if_final"] == "INSUFFICIENT_N"  # n=4 < 200
         assert report["permutation"]["scheme"] == "ticker_block_placebo"
 
@@ -619,13 +647,16 @@ class TestAdjudicate:
         # (벤치마크마저 없으면 그건 accrual 이 아니라 측정 중단이라 다른 verdict 다.)
         _seed_prices(db_path, "SPY", "2026-07-01", 60, 100.0, 0.001)
         report = da.adjudicate(db_path=db_path, n_perm=20, as_of=AS_OF)
-        assert report["verdict"] == "NO_SAMPLE"
+        assert report["criteria_verdict_if_final"] == "NO_SAMPLE"
 
     def test_cli_smoke(self, seeded, capsys):
-        rc = da.main(["--db", str(seeded), "--n-perm", "20"])
+        import json
+
+        rc = da.main(["--db", str(seeded), "--as-of", "2026-07-09", "--n-perm", "20"])
         assert rc == 0
-        out = capsys.readouterr().out
-        assert '"verdict"' in out
+        report = json.loads(capsys.readouterr().out)
+        assert (report["as_of"], report["n"], report["verdict"]) == ("2026-07-09", 0, "DIAGNOSTIC")
+        assert report["criteria_verdict_if_final"] == "NO_SAMPLE"
 
 
 # ═══════════════════════════════════════════════════════
@@ -667,6 +698,15 @@ class TestPriceBookMisses:
 
 
 class TestPlaceboAlphaGuards:
+    @pytest.mark.parametrize("bad_close", [0, float("inf"), "missing"])
+    def test_invalid_exit_is_not_an_eligible_substitute(self, seeded, bad_close):
+        with get_db(seeded) as conn:
+            conn.executemany(
+                "INSERT INTO prices(ticker,date,close) VALUES('SYN_BAD',?,?)",
+                [(EMIT_1, 100), ("2026-08-10", bad_close), ("2026-08-11", 110)],
+            )
+        assert da._placebo_alpha(da.PriceBook(db_path=seeded, as_of=AS_OF), "SYN_BAD", EMIT_1, 30, "SPY") is None
+
     def test_missing_price_yields_none(self, seeded):
         """가격이 없으면 placebo alpha 는 None — 이게 치환 후보 필터의 근거다."""
         book = da.PriceBook(db_path=seeded)
@@ -683,6 +723,44 @@ class TestPlaceboAlphaGuards:
 
 
 class TestSkippedBlocks:
+    def test_adding_only_future_substitute_prices_cannot_change_a_past_permutation(self, db_path):
+        day = "2026-08-10"
+        with get_db(db_path) as conn:
+            conn.executemany(
+                "INSERT INTO prices(ticker,date,close) VALUES(?,?,?)",
+                [("ALT", EMIT_1, 100), ("SPY", EMIT_1, 100), ("SPY", day, 100)],
+            )
+        sample = da.Sample(decisions=[{"ticker": "SYN", "emit_date": EMIT_1, "alpha": 0.3}], as_of=day)
+        before = da.ticker_block_placebo(sample, n_perm=10, seed=828, db_path=db_path)
+        with get_db(db_path) as conn:
+            conn.execute("INSERT INTO prices(ticker,date,close) VALUES('ALT','2026-08-11',50)")
+        after = da.ticker_block_placebo(sample, n_perm=10, seed=828, db_path=db_path)
+        assert before == after
+        assert after.skipped_blocks == ["SYN"]
+
+    def test_two_hundred_tied_decisions_count_every_permutation(self, db_path):
+        decisions = [{"ticker": f"SYN{i}", "emit_date": EMIT_1, "alpha": 0.3} for i in range(200)]
+        result = da.ticker_block_placebo(da.Sample(decisions=decisions), n_perm=1000, seed=828, db_path=db_path)
+        assert len(result.skipped_blocks) == 200
+        assert result.null_means == [result.observed_mean] * 1000
+        assert result.p_value == 1
+
+    def test_weekend_entry_uses_last_close_available_to_the_tracker(self, db_path):
+        with get_db(db_path) as conn:
+            conn.executemany(
+                "INSERT INTO prices(ticker, date, close) VALUES (?,?,?)",
+                [
+                    (ticker, day, value)
+                    for ticker, last in (("ALT", 110), ("SPY", 100))
+                    for day, value in (("2026-07-10", 100), ("2026-07-13", 90), ("2026-08-10", last))
+                ],
+            )
+        decisions = [{"ticker": "SYN", "emit_date": "2026-07-11", "alpha": 0.1}]
+        result = da.ticker_block_placebo(da.Sample(decisions=decisions), n_perm=5, seed=828, db_path=db_path)
+        assert result.skipped_blocks == []
+        assert result.null_means == [0.1] * 5
+        assert result.p_value == 1
+
     def test_block_without_substitutes_keeps_observed_alpha(self, db_path):
         """라인 250-257: 치환 후보가 없는 블록은 null 에서도 실측 alpha 를 그대로 쓴다.
 
@@ -735,7 +813,7 @@ class TestVerdictBranches:
         assert report["conditions"]["mean_alpha_positive"] is True
         assert report["conditions"]["both_halves_positive"] is True
         assert report["conditions"]["permutation_significant"] is False
-        assert report["verdict"] == "PROGRESS_REPORT", "판정일 전인데 최종 판정이 표출됐다"
+        assert report["verdict"] == "DIAGNOSTIC", "판정일 전인데 최종 판정이 표출됐다"
 
     def test_criteria_met_requires_all_three(self, db_path):
         """3조건 동시 충족 → CRITERIA_MET. 승격 경로가 실제로 존재하는지 확인.
@@ -756,7 +834,7 @@ class TestVerdictBranches:
         assert all(report["conditions"].values())
         assert report["p_value"] < report["p_max"]
         # 통과해도 판정일 전이면 표출은 진행 리포트 — 조기 승격 금지 (§3.11 원안 4번)
-        assert report["verdict"] == "PROGRESS_REPORT"
+        assert report["verdict"] == "DIAGNOSTIC"
 
 
 # ═══════════════════════════════════════════════════════
@@ -801,10 +879,7 @@ class TestSampleMembershipMatchesFetchSample:
     @staticmethod
     def _population(db_path):
         _seed_decision(db_path, 50, "AAA", EMIT_2, action="SELL", alpha=0.01)
-        _seed_decision(db_path, 51, "BBB", EMIT_2, alpha=0.02)
-        with get_db(db_path) as conn:
-            conn.execute("UPDATE recommendations SET source = 'some_writer' WHERE id = 51")
-            conn.commit()
+        _seed_decision(db_path, 51, "BBB", EMIT_2, alpha=0.02, source="some_writer")
         _seed_decision(db_path, 52, "CCC", "2026-07-01", alpha=0.03)
         _seed_decision(db_path, 53, "AAA", "2027-05-20", alpha=0.04)
         _seed_decision(db_path, 54, "005930.KS", EMIT_1, alpha=0.05)
@@ -845,3 +920,86 @@ class TestSampleMembershipMatchesFetchSample:
 
     def test_a_decision_without_a_recommendation_is_untracked(self):
         assert da.sample_membership(None)["sample"] == "untracked"
+
+
+@pytest.mark.parametrize(
+    ("benchmark", "realized", "reference", "alpha"),
+    [
+        ("KOSPI", 0.125, 0.0, 0.125),
+        (None, 0.125, 0.0, 0.125),
+        ("SPY", None, 0.0, 0.125),
+        ("SPY", 0.125, None, 0.125),
+        ("SPY", 0.125, 0.0, 12.5),
+        ("SPY", float("inf"), 0.0, 0.125),
+    ],
+)
+def test_unsubstantiated_alpha_is_counted_as_missing(seeded, benchmark, realized, reference, alpha):
+    with get_db(seeded) as conn:
+        conn.execute(
+            """UPDATE decision_outcomes SET benchmark_ticker=?, realized_return=?, benchmark_return=?, alpha=?
+               WHERE decision_id='rec_1'""",
+            (benchmark, realized, reference, alpha),
+        )
+    sample = da.fetch_sample(db_path=seeded, as_of=AS_OF)
+    assert (sample.n, sample.n_missing_closed) == (3, 1)
+    assert all(row["decision_id"] != "rec_1" for row in sample.decisions)
+
+
+def test_only_registered_production_run_can_issue_a_final_verdict(db_path, monkeypatch):
+
+    day = "2027-06-30"
+    with get_db(db_path) as conn:
+        for ticker in ("SPY", "ALT"):
+            for issued in (EMIT_1, EMIT_2, "2026-08-10", "2026-08-12", AS_OF, day):
+                conn.execute("INSERT INTO prices(ticker,date,close) VALUES(?,?,100)", (ticker, issued))
+    for n in range(200):
+        _seed_decision(db_path, n + 1, f"SYN{n}", EMIT_1 if n < 100 else EMIT_2, alpha=0.125)
+
+    monkeypatch.setenv("NURI_ROLE", "production")
+    monkeypatch.setattr(da, "PRODUCTION_DB", db_path)
+    monkeypatch.setattr(da.db, "DB_PATH", db_path)
+    monkeypatch.setattr(da, "today_kst", lambda: AS_OF)
+    progress = da.adjudicate()
+    assert (progress["report_scope"], progress["pre_evaluation"], progress["verdict"]) == (
+        "production",
+        True,
+        "PROGRESS_REPORT",
+    )
+    assert progress["criteria_verdict_if_final"] == "CRITERIA_MET"
+    future = da.adjudicate(as_of=day)
+    assert (future["report_scope"], future["pre_evaluation"], future["verdict"]) == ("diagnostic", True, "DIAGNOSTIC")
+
+    monkeypatch.setattr(da, "today_kst", lambda: "2027-07-02")
+    official = da.adjudicate()
+    assert (official["as_of"], official["n"], official["verdict"], official["permutation"]["n"]) == (
+        day,
+        200,
+        "CRITERIA_MET",
+        1000,
+    )
+    assert official["report_scope"] == "production" and not official["pre_evaluation"]
+    for diagnostic in (da.adjudicate(as_of=day), da.adjudicate(n_perm=20), da.adjudicate(seed=9)):
+        assert diagnostic["report_scope"] == "diagnostic"
+        assert diagnostic["verdict"] == "DIAGNOSTIC"
+    with monkeypatch.context() as alternate:
+        alternate.setattr(da, "PRODUCTION_DB", db_path.with_name("another.db"))
+        assert da.adjudicate(db_path=db_path)["verdict"] == "DIAGNOSTIC"
+    monkeypatch.setenv("NURI_ROLE", "development")
+    assert da.adjudicate()["verdict"] == "DIAGNOSTIC"
+
+
+def test_unresolved_publication_prevents_official_ruling(seeded, monkeypatch):
+    day = "2027-06-30"
+    monkeypatch.setenv("NURI_ROLE", "production")
+    monkeypatch.setattr(da, "today_kst", lambda: day)
+    monkeypatch.setattr(da, "PRODUCTION_DB", seeded)
+    with get_db(seeded) as conn:
+        conn.execute("INSERT INTO prices(ticker,date,close) VALUES('SPY',?,100)", (day,))
+    sample = da.fetch_sample(db_path=seeded, as_of=day)
+    sample.n_ambiguous_publications = 1
+    monkeypatch.setattr(da, "fetch_sample", lambda **kwargs: sample)
+    report = da.adjudicate(db_path=seeded)
+    assert report["report_scope"] == "production"
+    assert report["n_ambiguous_publications"] == 1
+    assert report["verdict"] == report["criteria_verdict_if_final"] == "NOT_MEASURABLE"
+    assert "후보 1건의 최초 US BUY 발행 ID와 출처" in report["reason"]

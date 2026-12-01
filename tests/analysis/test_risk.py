@@ -5,6 +5,19 @@ import pandas as pd
 from nuri.core.db import query
 
 
+def test_invalid_quote_is_not_reported_as_a_total_loss(db_path):
+    from nuri.analysis.risk import analyze_risk
+    from nuri.core.db import get_db
+
+    with get_db(db_path) as conn:
+        conn.execute("INSERT INTO portfolio(account,ticker,quantity,avg_price) VALUES ('Alpha','SYN',1,100)")
+        conn.execute("INSERT INTO prices(ticker,date,close) VALUES ('SYN','2025-01-02',0)")
+    risk = analyze_risk(db_path=db_path)
+    assert risk["status"] == "NOT_MEASURABLE"
+    assert risk["portfolio_stop_triggered"] is None
+    assert risk["stop_loss_alerts"] == []
+
+
 class TestRiskAnalysis:
     """From test_analysis.py."""
 
@@ -123,7 +136,8 @@ class TestAnalyzeRiskMocked:
         monkeypatch.setattr(mod, "query_df", lambda sql, *a, **kw: holdings_df)
         monkeypatch.setattr(mod, "query", lambda sql, *a, **kw: [])
         result = mod.analyze_risk()
-        assert result == {}
+        assert result["status"] == "NOT_MEASURABLE"
+        assert result["stop_loss_alerts"] == []
 
     def test_stop_loss_alerts_sorted_worst_first(self, monkeypatch):
         """#2131: stop_loss_alerts 는 손실이 큰 순(오름차순)으로 정렬된다."""
@@ -162,7 +176,7 @@ class TestAnalyzeRiskMocked:
             }
         )
 
-        def fake_query_df(sql, db_path=None):
+        def fake_query_df(sql, params=(), db_path=None):
             return holdings_df if "FROM portfolio" in sql else prices_df
 
         closes = {"TST_US": 100.0, "000001.KS": 140000.0}
@@ -175,7 +189,7 @@ class TestAnalyzeRiskMocked:
         assert abs(weights["TST_US"] - 0.5) < 1e-6
         assert abs(weights["000001.KS"] - 0.5) < 1e-6
 
-    def test_stop_loss_alerts_respect_account_strategy_limit(self, monkeypatch):
+    def test_stop_loss_alerts_respect_account_strategy_limit(self, monkeypatch, capsys):
         """계좌별 손절 한도(get_stop_loss_for_account)를 적용한다."""
         import nuri.analysis.risk as mod
 
@@ -204,4 +218,30 @@ class TestAnalyzeRiskMocked:
         )
 
         result = mod.analyze_risk()
-        assert result["stop_loss_alerts"] == [{"ticker": "TST_A", "pnl_pct": -12.0}]
+        assert result["stop_loss_alerts"] == [{"ticker": "TST_A", "pnl_pct": -12.0, "stop_limit_pct": -10}]
+        mod.print_risk(result)
+        assert "TST_A: -12.0% (한도 -10%)" in capsys.readouterr().out
+
+
+def test_initial_wealth_counts_for_portfolio_stop(db_path):
+    from nuri.analysis.risk import analyze_risk
+    from nuri.core.db import get_db
+
+    with get_db(db_path) as conn:
+        conn.execute("INSERT INTO portfolio(account,ticker,quantity,avg_price) VALUES('Alpha','SYN',1,100)")
+        conn.executemany(
+            "INSERT INTO prices(ticker,date,close) VALUES('SYN',?,?)",
+            [
+                ("2025-01-02", 100),
+                ("2025-01-03", 70),
+                ("2025-01-06", 70),
+                ("2025-01-07", 70),
+            ],
+        )
+    result = analyze_risk(db_path=db_path)
+    assert result["max_drawdown_pct"] == result["current_drawdown_pct"] == -30
+    assert result["portfolio_stop_triggered"]
+    assert result["sortino_ratio"] is None
+    from starlette.responses import JSONResponse
+
+    assert JSONResponse(result).status_code == 200

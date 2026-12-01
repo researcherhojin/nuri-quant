@@ -232,7 +232,7 @@ class TestReportAndJob:
 
         _sealed(db_path)
         with (
-            patch.object(alpha_report, "build_progress_report", return_value={"n": 0}),
+            patch.object(alpha_report, "build_progress_report", return_value={"n": 0, "report_scope": "production"}),
             patch("nuri.agents.discord.outbox.stage_brief", return_value=3) as staged,
         ):
             alpha_report.stage_alpha_progress_brief(db_path=db_path)
