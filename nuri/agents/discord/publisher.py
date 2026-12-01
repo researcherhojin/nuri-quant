@@ -275,10 +275,10 @@ class DiscordPublisher:
                     time.sleep(0.5)
                     attempt += 1
                     continue
-                last_err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+                last_err = f"HTTP {resp.status_code}"
                 break
             except httpx.HTTPError as exc:
-                last_err = f"{type(exc).__name__}: {exc}"
+                last_err = type(exc).__name__
                 if attempt < self.MAX_RETRIES:
                     time.sleep(0.5)
                     attempt += 1
@@ -337,10 +337,10 @@ class DiscordPublisher:
                     await asyncio.sleep(0.5)
                     attempt += 1
                     continue
-                last_err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+                last_err = f"HTTP {resp.status_code}"
                 break
             except httpx.HTTPError as exc:
-                last_err = f"{type(exc).__name__}: {exc}"
+                last_err = type(exc).__name__
                 if attempt < self.MAX_RETRIES:
                     await asyncio.sleep(0.5)
                     attempt += 1
