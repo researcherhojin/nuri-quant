@@ -188,22 +188,31 @@ class TestPublishRetry:
         assert result.ok is True
         assert result.retry_count == 1
 
-    def test_503_persistent_fails(self, env_webhooks, patched_db):
-        with patch("httpx.Client") as mock_client:
-            mock_client.return_value.__enter__.return_value.post.return_value = httpx.Response(503, text="overloaded")
+    def test_503_persistent_fails(self, env_webhooks, patched_db, caplog):
+        fake_secret = "FAKE_WEBHOOK_TOKEN_503_BODY"
+        with (
+            caplog.at_level("WARNING", logger="nuri.agents.discord.publisher"),
+            patch("httpx.Client") as mock_client,
+        ):
+            mock_client.return_value.__enter__.return_value.post.return_value = httpx.Response(
+                503, text=f"overloaded https://discord.com/api/webhooks/3/{fake_secret}"
+            )
             with patch("time.sleep"):
                 pub = DiscordPublisher()
                 result = pub.publish_text(Channel.INCIDENTS, "die-test")
 
         assert result.ok is False
         assert result.http_status == 503
-        assert "503" in (result.error or "")
+        assert result.error == "HTTP 503"
+        assert fake_secret not in (result.error or "")
+        assert fake_secret not in caplog.text
         rows = query(
             "SELECT http_status, error_message FROM agent_messages WHERE channel='incidents'",
             db_path=patched_db,
         )
         assert rows[0]["http_status"] == 503
-        assert "503" in rows[0]["error_message"]
+        assert rows[0]["error_message"] == "HTTP 503"
+        assert fake_secret not in rows[0]["error_message"]
 
     def test_400_not_retried(self, env_webhooks, patched_db):
         """4xx (Discord rejection) 은 retry 안함 — payload 가 잘못됐으니 재시도 무의미."""
@@ -254,19 +263,31 @@ class TestNetworkError:
         assert result.ok is True
         assert result.retry_count == 1
 
-    def test_connect_error_persistent_breaks_after_final_attempt(self, env_webhooks, patched_db):
+    def test_connect_error_persistent_breaks_after_final_attempt(self, env_webhooks, patched_db, caplog):
         """모든 attempt 가 HTTPError → 마지막 attempt 의 break 분기 실행 (sync, line 227)."""
-        with patch("httpx.Client") as mock_client:
+        fake_secret = "FAKE_WEBHOOK_TOKEN_CONN_ERR"
+        with (
+            caplog.at_level("WARNING", logger="nuri.agents.discord.publisher"),
+            patch("httpx.Client") as mock_client,
+        ):
             mock_client.return_value.__enter__.return_value.post.side_effect = [
-                httpx.ConnectError("conn refused 1"),
-                httpx.ConnectError("conn refused 2"),
+                httpx.ConnectError(f"conn refused https://discord.com/api/webhooks/4/{fake_secret}"),
+                httpx.ConnectError(f"conn refused https://discord.com/api/webhooks/4/{fake_secret}"),
             ]
             with patch("time.sleep"):
                 pub = DiscordPublisher()
                 result = pub.publish_text(Channel.ROLLOUT, "net-dead")
 
         assert result.ok is False
-        assert "ConnectError" in (result.error or "")
+        assert result.error == "ConnectError"
+        assert fake_secret not in (result.error or "")
+        assert fake_secret not in caplog.text
+        rows = query(
+            "SELECT error_message FROM agent_messages WHERE channel='rollout'",
+            db_path=patched_db,
+        )
+        assert rows[0]["error_message"] == "ConnectError"
+        assert fake_secret not in rows[0]["error_message"]
         # MAX_RETRIES + 1 = 2 attempts; retry_count records final attempt count
         assert result.retry_count == DiscordPublisher.MAX_RETRIES
 
@@ -353,21 +374,33 @@ class TestAsyncPublish:
         assert result.ok is True
         assert result.retry_count == 1
 
-    def test_async_503_persistent_fails(self, env_webhooks, patched_db):
+    def test_async_503_persistent_fails(self, env_webhooks, patched_db, caplog):
         import asyncio
         from unittest.mock import AsyncMock
 
+        fake_secret = "FAKE_WEBHOOK_TOKEN_ASYNC_503"
         mock_client = self._mock_async_client(
-            httpx.Response(503, text="overloaded"),
-            httpx.Response(503, text="overloaded"),
+            httpx.Response(503, text=f"overloaded https://discord.com/api/webhooks/3/{fake_secret}"),
+            httpx.Response(503, text=f"overloaded https://discord.com/api/webhooks/3/{fake_secret}"),
         )
-        with patch("httpx.AsyncClient", return_value=mock_client):
-            with patch("asyncio.sleep", new_callable=AsyncMock):
-                pub = DiscordPublisher()
-                result = asyncio.run(pub.apublish_text(Channel.INCIDENTS, "async-die"))
+        with (
+            caplog.at_level("WARNING", logger="nuri.agents.discord.publisher"),
+            patch("httpx.AsyncClient", return_value=mock_client),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
+            pub = DiscordPublisher()
+            result = asyncio.run(pub.apublish_text(Channel.INCIDENTS, "async-die"))
         assert result.ok is False
         assert result.http_status == 503
-        assert "503" in (result.error or "")
+        assert result.error == "HTTP 503"
+        assert fake_secret not in (result.error or "")
+        assert fake_secret not in caplog.text
+        rows = query(
+            "SELECT error_message FROM agent_messages WHERE channel='incidents'",
+            db_path=patched_db,
+        )
+        assert rows[0]["error_message"] == "HTTP 503"
+        assert fake_secret not in rows[0]["error_message"]
 
     def test_async_connect_error_retried_to_success(self, env_webhooks, patched_db):
         import asyncio
@@ -381,22 +414,34 @@ class TestAsyncPublish:
         assert result.ok is True
         assert result.retry_count == 1
 
-    def test_async_connect_error_persistent_breaks_after_final(self, env_webhooks, patched_db):
+    def test_async_connect_error_persistent_breaks_after_final(self, env_webhooks, patched_db, caplog):
         """async: 모든 attempt 가 HTTPError → final break 분기 (line 285)."""
         import asyncio
         from unittest.mock import AsyncMock
 
+        fake_secret = "FAKE_WEBHOOK_TOKEN_ASYNC_CONN"
         mock_client = self._mock_async_client(
-            httpx.ConnectError("conn 1"),
-            httpx.ConnectError("conn 2"),
+            httpx.ConnectError(f"conn 1 https://discord.com/api/webhooks/4/{fake_secret}"),
+            httpx.ConnectError(f"conn 2 https://discord.com/api/webhooks/4/{fake_secret}"),
         )
-        with patch("httpx.AsyncClient", return_value=mock_client):
-            with patch("asyncio.sleep", new_callable=AsyncMock):
-                pub = DiscordPublisher()
-                result = asyncio.run(pub.apublish_text(Channel.ROLLOUT, "async-net-dead"))
+        with (
+            caplog.at_level("WARNING", logger="nuri.agents.discord.publisher"),
+            patch("httpx.AsyncClient", return_value=mock_client),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
+            pub = DiscordPublisher()
+            result = asyncio.run(pub.apublish_text(Channel.ROLLOUT, "async-net-dead"))
 
         assert result.ok is False
-        assert "ConnectError" in (result.error or "")
+        assert result.error == "ConnectError"
+        assert fake_secret not in (result.error or "")
+        assert fake_secret not in caplog.text
+        rows = query(
+            "SELECT error_message FROM agent_messages WHERE channel='rollout'",
+            db_path=patched_db,
+        )
+        assert rows[0]["error_message"] == "ConnectError"
+        assert fake_secret not in rows[0]["error_message"]
         assert result.retry_count == DiscordPublisher.MAX_RETRIES
 
     def test_async_missing_env_skips(self, monkeypatch, patched_db):
