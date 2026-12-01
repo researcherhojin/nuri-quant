@@ -1,8 +1,8 @@
 # Nuri-Quant Frontend
 
 The Nuri-Quant dashboard: Next.js 16, React 19, Tailwind CSS 4 and shadcn/ui,
-with a dark-only theme. Development conventions, including Next.js 16 API
-changes and testing pitfalls, are in [`CLAUDE.md`](CLAUDE.md).
+with a dark-only theme. Architecture and contribution rules are in
+[`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) and [`CONTRIBUTING.md`](../CONTRIBUTING.md).
 
 ## Setup
 
@@ -46,13 +46,13 @@ CI seeds a database before running the browser suite. For a manual check of a
 production build, run `npm run build` and then `npm run start` with the backend
 running. [CI and testing](../docs/ARCHITECTURE.md#cicd-pipeline-main-ci-cdyml)
 
-[Vitest 5.1.1 with jest-dom 8](https://github.com/testing-library/jest-dom/releases/tag/v8.0.0) backs the unit suite. See the [architecture testing section](../docs/ARCHITECTURE.md#testing) for the latest CI run and browser test results.
+[Vitest 5.1.2 with jest-dom 8](https://github.com/testing-library/jest-dom/releases/tag/v8.0.0) backs the unit suite. See the [architecture testing section](../docs/ARCHITECTURE.md#testing) for the latest CI run and browser test results.
 
 ## Structure
 
 - Data pages generally use Server Components with `force-dynamic` and fetch
   through `fetchAPI()` in `src/lib/api.ts`. Interactive pages, including `/login`
-  and `/portfolio`, use Client Components; see `CLAUDE.md` for the boundary.
+  and `/portfolio`, use Client Components.
 - Next.js rewrites `/api/*` to the FastAPI backend (`next.config.ts`).
 - UI strings are Korean constants in `src/lib/strings.ts`.
 - Tests live in `src/__tests__/`, next to the code they cover, and in `e2e/`.

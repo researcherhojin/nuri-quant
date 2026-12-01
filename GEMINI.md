@@ -2,7 +2,7 @@
 
 Antigravity (`agy`) workspace guide for **Nuri-Quant (누리퀀트)**.
 
-Follow [`AGENTS.md`](AGENTS.md) for project invariants, action axes, recommendation boundaries, and code placement.
+Follow [`docs/STRATEGY.md`](docs/STRATEGY.md) and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) (and local `AGENTS.md` if present) for project invariants, action axes, recommendation boundaries, and code placement.
 
 ## CLI setup
 
@@ -19,7 +19,7 @@ agy
 ## Antigravity Environment
 
 - **Session start**: read `NEXT_SESSION.md` first if present (gitignored handoff), and check `git status -sb`.
-- **Scoped rules before editing**: consult [`.claude/rules/load-triggers.md`](.claude/rules/load-triggers.md) and read the directory-local `CLAUDE.md` (and `frontend/AGENTS.md` for Next.js 16) before changing files in any module.
+- **Scoped rules before editing**: consult [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`docs/DEVELOPER_GUIDE.md`](docs/DEVELOPER_GUIDE.md) (plus local `.claude/rules/load-triggers.md`, directory-local `CLAUDE.md`, or `frontend/AGENTS.md` if present) before changing files in any module.
 - **Frontend toolchain**: if `node` is not in default `PATH`, prepend `/opt/homebrew/opt/node@24/bin` before running `cd frontend && npm test && npm run lint`, `make typecheck`, or `make spellcheck`.
 - **Verification before commit/push**:
   - `make lint` and `make typecheck` (0 errors)
