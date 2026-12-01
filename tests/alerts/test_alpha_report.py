@@ -267,6 +267,130 @@ class TestMonthlyOnce:
         assert alpha_report.already_emitted("2026-08", db_path=db) is False
 
 
+@pytest.mark.parametrize("first_final_run", ["2027-06-30", "2027-07-01"])
+def test_final_report_survives_june_progress_restart_and_missed_run(monkeypatch, tmp_path, first_final_run):
+    import json
+
+    from nuri.core import db
+    from nuri.core.db.ledger_seal import latest_seal, seal_closed_days
+    from nuri.quant.validation import alpha_archive, decision_alpha
+
+    ledger = tmp_path / "ledger.db"
+    db.init_db(ledger)
+    monkeypatch.setenv("NURI_ROLE", "production")
+    monkeypatch.setattr(decision_alpha, "PRODUCTION_DB", ledger)
+    monkeypatch.setattr(alpha_archive, "code_rev", lambda: "a" * 40)
+    with db.get_db(ledger) as conn:
+        conn.execute("INSERT INTO recommendations(date, ticker, action) VALUES ('2027-05-01', 'SYN', 'HOLD')")
+    seal_closed_days("2027-06-01", db_path=ledger)
+
+    def stage(day):
+        monkeypatch.setattr(alpha_report, "today_kst", lambda: day)
+        monkeypatch.setattr(decision_alpha, "today_kst", lambda: day)
+        return alpha_report.stage_alpha_progress_brief(db_path=ledger)
+
+    progress_id = stage("2027-06-01")
+    assert progress_id is not None
+    with db.get_db(ledger) as conn:
+        conn.execute("UPDATE discord_outbox SET status = 'sent' WHERE id = ?", (progress_id,))
+    final_id = stage(first_final_run)
+    assert final_id is not None and final_id != progress_id
+    if first_final_run == "2027-06-30":
+        assert stage(first_final_run) is None
+    with db.get_db(ledger) as conn:
+        conn.execute("UPDATE discord_outbox SET status = 'failed' WHERE id = ?", (final_id,))
+    assert stage("2027-07-01") == final_id
+    with db.get_db(ledger) as conn:
+        conn.execute("UPDATE discord_outbox SET status = 'delivery_unknown' WHERE id = ?", (final_id,))
+    with patch.object(alpha_report, "build_progress_report", side_effect=AssertionError("unexpected adjudication")):
+        assert stage("2027-07-01") is not None
+        assert stage("2027-07-02") is None
+
+    rows = db.query("SELECT dedupe_key, payload_json FROM discord_outbox ORDER BY id", db_path=ledger)
+    assert [r["dedupe_key"] for r in rows] == [
+        "alpha-progress:2027-06",
+        "alpha-final:2027-06-30",
+        "alpha-seals:2027-07",
+    ]
+    final = json.loads(rows[1]["payload_json"])
+    assert final["date"] == "2027-06-30"
+    assert "판정 보존 기록 SHA-256" in final["reason"]
+    assert "입력 보존 시각" in final["reason"]
+    assert "최종 판정" in final["note"]
+    anchor = json.loads(rows[2]["payload_json"])
+    assert anchor["kind"] == "INFO" and "verdict" not in anchor
+    seal = latest_seal(db_path=ledger)
+    assert seal is not None and seal["seal_hash"] in anchor["reason"]
+
+
+def test_seal_only_delivery_requires_live_official_inputs(tmp_path, monkeypatch, caplog):
+    from nuri.core import db
+    from nuri.quant.validation import decision_alpha
+
+    ledger = tmp_path / "replica.db"
+    db.init_db(ledger)
+    with db.get_db(ledger) as conn:
+        conn.execute(
+            "INSERT INTO discord_outbox(channel, payload_json, dedupe_key, status) "
+            "VALUES ('brief', '{}', 'alpha-final:2027-06-30', 'sent')"
+        )
+    monkeypatch.setenv("NURI_ROLE", "production")
+    monkeypatch.setattr(alpha_report, "today_kst", lambda: "2027-07-01")
+    with patch.object(alpha_report, "_seal_heads", side_effect=AssertionError("diagnostic ledger read")):
+        assert alpha_report.stage_alpha_progress_brief(db_path=ledger) is None
+        monkeypatch.setattr(decision_alpha, "PRODUCTION_DB", ledger)
+        assert alpha_report.stage_alpha_progress_brief(db_path=ledger, as_of="2027-07-01") is None
+        assert alpha_report.stage_alpha_progress_brief(db_path=ledger, n_perm=2) is None
+    assert alpha_report.stage_alpha_progress_brief(db_path=ledger) is None
+    assert "봉인 머리가 없음" in caplog.text
+    assert len(db.query("SELECT id FROM discord_outbox", db_path=ledger)) == 1
+
+
+def test_dispatcher_delivers_full_final_receipt_between_ordinary_alerts(tmp_path):
+    from nuri.agents.actors.channel_dispatcher import ChannelDispatcher
+    from nuri.agents.discord.outbox import stage_brief
+    from nuri.agents.discord.publisher import OutboxDelivery
+    from nuri.core import db
+
+    ledger = tmp_path / "queue.db"
+    db.init_db(ledger)
+    digest, recommendation_hash, thesis_hash = ("a" * 64, "b" * 64, "c" * 64)
+    final = alpha_report._build_payload(
+        _report(
+            pre_evaluation=False,
+            as_of="2027-06-30",
+            verdict="CRITERIA_NOT_MET",
+            archive_captured_at="2027-07-01T09:00:00+09:00",
+            archive_sha256=digest,
+            ledger_seal={"date": "2027-06-29", "seal_hash": recommendation_hash},
+            thesis_ledger_seal={"date": "2027-06-29", "seal_hash": thesis_hash},
+        )
+    )
+    stage_brief(final, actor_name="alpha-report", db_path=ledger)
+    stage_brief(
+        {"kind": "INFO", "ticker": "LEDGER-SEALS", "reason": thesis_hash}, actor_name="alpha-report", db_path=ledger
+    )
+    stage_brief({"kind": "INFO", "ticker": "ORDINARY"}, db_path=ledger)
+    for ticker in ("URGENT-A", "URGENT-B", "URGENT-C"):
+        stage_brief({"kind": "SELL", "ticker": ticker}, priority="high", db_path=ledger)
+
+    with patch("nuri.agents.discord.publisher.DiscordPublisher") as publisher:
+        send = publisher.return_value.publish_outbox_embed
+        send.return_value = OutboxDelivery("sent", 200, message_id="12345")
+        for count in (3, 1, 1, 1):
+            run = ChannelDispatcher().run({"channel": "brief", "force": True, "db_path": ledger})
+            assert run.output["marked_sent_n"] == count
+    embeds = [call.args[1] for call in send.call_args_list]
+    first, receipt, anchor, ordinary = [embed["fields"][0]["value"] for embed in embeds]
+    assert all(ticker in first for ticker in ("URGENT-A", "URGENT-B", "URGENT-C"))
+    assert "최종 판정" in receipt and "CRITERIA_NOT_MET" in receipt
+    assert "판정 기준일 2027-06-30" in receipt
+    assert all(value in receipt for value in (digest, recommendation_hash, thesis_hash, "2027-07-01T09:00:00+09:00"))
+    assert 330 < len(receipt) <= 1024
+    assert thesis_hash in anchor and "LEDGER-SEALS" in anchor
+    assert "ORDINARY" in ordinary
+
+
 class TestSchedulerWiring:
     def test_monthly_cron_registered(self):
         """매월 1일 발화 (#856 acceptance). cron 표현식을 lock."""
@@ -556,6 +680,12 @@ class TestCli:
         staged.assert_not_called()
         assert "dry-run" in capsys.readouterr().out
 
+    def test_final_dry_run_uses_read_only_diagnostic_cutoff(self, monkeypatch):
+        monkeypatch.setattr(alpha_report, "today_kst", lambda: "2027-07-01")
+        with patch.object(alpha_report, "build_progress_report", return_value=_report()) as built:
+            assert alpha_report.main(["--dry-run"]) == 0
+        built.assert_called_once_with(db_path=None, as_of="2027-06-30", n_perm=None)
+
     def test_cli_off_production_reports_and_exits_clean(self, monkeypatch, capsys):
         monkeypatch.delenv("NURI_ROLE", raising=False)
         with (
@@ -599,7 +729,7 @@ class TestCli:
         ):
             assert alpha_report.main(["--db", str(db), "--as-of", "2026-08-01"]) == 0
         staged.assert_not_called()
-        assert "이미 이번 달" in capsys.readouterr().out
+        assert "이미 해당 보고서" in capsys.readouterr().out
 
     def test_json_mode_emits_parseable_report(self, monkeypatch, capsys):
         import json as _json

@@ -946,6 +946,7 @@ def test_unsubstantiated_alpha_is_counted_as_missing(seeded, benchmark, realized
 
 
 def test_only_registered_production_run_can_issue_a_final_verdict(db_path, monkeypatch):
+    monkeypatch.setattr("nuri.quant.validation.alpha_archive.code_rev", lambda: "a" * 40)
 
     day = "2027-06-30"
     with get_db(db_path) as conn:
@@ -989,6 +990,7 @@ def test_only_registered_production_run_can_issue_a_final_verdict(db_path, monke
 
 
 def test_unresolved_publication_prevents_official_ruling(seeded, monkeypatch):
+    monkeypatch.setattr("nuri.quant.validation.alpha_archive.code_rev", lambda: "a" * 40)
     day = "2027-06-30"
     monkeypatch.setenv("NURI_ROLE", "production")
     monkeypatch.setattr(da, "today_kst", lambda: day)

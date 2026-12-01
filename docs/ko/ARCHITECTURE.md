@@ -95,9 +95,15 @@ v80 배포 시 기존 디스패처를 먼저 중지하고 `make backup`으로 �
 - `recommendation_outcomes` 는 진입가가 있는 모든 행에 대해 `recommendations.outcome_{7,14,21,30,60,90}d` 를 raw return 으로 채우고, 30일 outcome 으로 hit flag 를 설정한다.
 - `decision_pnl` 은 `decisions.pnl_{7,30,60,90}d` 를 채우고 90일 시점에 `decisions.outcome` 을 설정한다.
 - `alpha_tracking`은 BUY·SELL 추천의 현행 발행 판본과 §3.11 대상 원본 BUY를 `agent_decisions`에 복사하고, 매수·매도 방향을 반영한 소수 단위 수익률을 `decision_outcomes`에 기록한다. Alpha는 같은 방향·기간의 종목 수익률에서 벤치마크 수익률을 뺀 값이다. 벤치마크 가격이 늦게 들어오면 기존에 기록한 종목 수익률로 비어 있는 벤치마크 수익률과 alpha를 정산할 수 있다.
-- `alpha_report` 는 모든 호스트에서 매일 실행되며 실행 event 를 기록한다. 마감된 추천 날짜를 `recommendation_seals` hash chain 에 봉인하고 월간 [`docs/STRATEGY.md`](STRATEGY.md) §3.11 진행 보고를 적재하는 일은 `NURI_ROLE=production` 인 곳에서만 한다.
+- `alpha_report`는 매일 실행 기록을 남긴다. 운영 스케줄러는 마감된 원장을 봉인하고 §3.11 진행 상황을 월간 보고한다. 최종 판정은 독립된 발송 키 `alpha-final:2027-06-30`을 쓴다. 판정일에 스케줄러가 중단되면 다음 실행에서 원래 기준일로 판정하고, 이후 월간 보고에는 원장 봉인 해시를 싣는다.
 
 **측정.** §3.11 보고서는 최초 발행한 미국 합의 BUY를 원본 ID `rec_{id}`로 한 번 센다. 당일 재발행 이후에도 추적기는 원본의 30일 성과를 정산한다. 원본 ID·방향·종목·발행일이 일치하고 SPY 수익률이 기록된 성과만 연결한다. 창이 정산된 BUY의 원래 표본 소속을 복원할 수 없으면 `n_ambiguous_publications`에 집계하고 공식 판정을 보류한다. 보고 기준일로 성과 기록과 순열 검정의 가격 범위를 제한한다. 당시의 데이터 판본을 재현하려면 해당 시점의 스냅샷이 필요하다. 2027-06-30의 판정에는 운영 원장 표본을 사용한다. 그 이전 공식 보고서는 진행 상황을 보여 준다. [사전 등록 기준](STRATEGY.md)
+
+첫 공식 판정은 SQLite 입력 사본, 적용된 기준, 난수 시드, 코드 버전을 `data/backups/adjudications/2027-06-30/`에 보관한다. 브리프에는 입력을 확보한 실제 시각과 결과 명세의 SHA-256 해시가 표시된다. 입력 확보가 늦어지면 기준일 뒤에 접수된 가격 정정이 포함될 수 있다. 재실행 시 저장한 결과를 사용한다. 이 비공개 디렉터리는 일상 백업의 보존 기간이 지나도 유지된다. 재검증할 때는 보관된 코드 버전에서 아래 명령의 `DIGEST`에 최종 브리프의 해시를 넣는다. [SQLite 온라인 백업 API](https://www.sqlite.org/backup.html)
+
+```sh
+python -m nuri.quant.validation.alpha_archive data/backups/adjudications/2027-06-30 --expect-sha256 DIGEST
+```
 
 **Learn.** feedback edge 는 정확히 하나다. consensus job 이 agent 가중치를 계산할 때 learning memory(`nuri/trading/agents/consensus/learning_memory.py`)는 look-back window 안에서 `agent_verdicts` 와 30일 outcome 이 있는 추천을 읽고, 잠정 21일 outcome 으로 fallback 하며, 각 agent 의 기본 가중치를 hit rate 에 따라 상한이 있는 범위 안에서 움직인다(`config/agents.yaml` `consensus.learning_memory`). 그 뒤 가중치는 합이 1 이 되도록 정규화된다. `decision_outcomes`, `decisions.pnl_*`, `strategy_memory` 는 가중치에 들어가지 않는다.
 
@@ -518,7 +524,7 @@ data/
 
 ## 테스트
 
-10,021 backend tests across 466 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-11-23 main CI 에서 Vitest 는 파일 117개의 테스트 1,460개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551429) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,043 backend tests across 467 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-11-23 main CI 에서 Vitest 는 파일 117개의 테스트 1,460개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551429) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 
