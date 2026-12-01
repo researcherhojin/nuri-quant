@@ -68,6 +68,10 @@ def is_production() -> bool:
     return os.getenv("NURI_ROLE", "").strip().lower() == PRODUCTION_ROLE
 
 
+def is_production_ledger(db_path: Optional[Path] = None) -> bool:
+    return is_production() and Path(os.path.realpath(db_path or db.DB_PATH)) == PRODUCTION_DB
+
+
 def _criteria() -> dict:
     """rules.yaml measurement_mode 블록 (사전 고정 판정 파라미터)."""
     mm = RULES.get("measurement_mode")
@@ -93,6 +97,7 @@ class PriceBook:
                 "SELECT date, close FROM prices WHERE ticker = ? AND date <= ? AND close IS NOT NULL ORDER BY date",
                 (ticker, self.as_of),
                 db_path=self._db_path,
+                readonly=True,
             )
             dates = [r["date"] for r in rows]
             closes = [
@@ -173,11 +178,14 @@ def _benchmark_settled_through(benchmark: str, as_of: str, db_path: Optional[Pat
         "SELECT MAX(date) AS d FROM prices WHERE ticker = ? AND close > 0 AND close < ? AND date <= ?",
         (benchmark, math.inf, as_of),
         db_path=db_path,
+        readonly=True,
     )
     return dict(rows[0])["d"] if rows else None
 
 
-def fetch_sample(db_path: Optional[Path] = None, as_of: Optional[str] = None) -> Sample:
+def fetch_sample(
+    db_path: Optional[Path] = None, as_of: Optional[str] = None, *, criteria: Optional[dict] = None
+) -> Sample:
     """§3.11 표본 규약 구현 — declared_date~emit_cutoff 의 US BUY, distinct decision.
 
     결측 정의: 창 (emit + window calendar days) 이 **정산**됐는데 primary window 의
@@ -206,7 +214,7 @@ def fetch_sample(db_path: Optional[Path] = None, as_of: Optional[str] = None) ->
     모집단이 코드 변경 없이 넓어지는 경로다 (Codex P1). 새 writer 를 표본에 넣으려면
     여기를 명시적으로 고쳐야 하고, 그건 STRATEGY 기록이 따르는 사전등록 개정이다.
     """
-    mm = _criteria()
+    mm = criteria if criteria is not None else _criteria()
     window = int(mm["primary_window_days"])
     today = as_of or today_kst()
     settled_through = _benchmark_settled_through(str(mm["benchmark"]), today, db_path=db_path)
@@ -228,6 +236,7 @@ def fetch_sample(db_path: Optional[Path] = None, as_of: Optional[str] = None) ->
         """,
         (window, f"+{window} days", today, mm["declared_date"], min(today, mm["emit_cutoff_date"])),
         db_path=db_path,
+        readonly=True,
     )
 
     sample = Sample(settled_through=settled_through, as_of=today)
@@ -325,6 +334,7 @@ def _eligible_substitutes(
         "SELECT DISTINCT ticker FROM prices WHERE date <= ? ORDER BY ticker",
         (book.as_of,),
         db_path=db_path,
+        readonly=True,
     )
     universe = [dict(r)["ticker"] for r in rows]
     # 치환 universe 도 표본과 같은 시장이어야 null 이 유효 — KR(.KS + .KQ) 제외 (#925).
@@ -357,9 +367,11 @@ def ticker_block_placebo(
     n_perm: int,
     seed: int,
     db_path: Optional[Path] = None,
+    *,
+    criteria: Optional[dict] = None,
 ) -> PermutationResult:
     """§3.11 사전 고정 순열 — one-sided p = (1 + #{null ≥ obs}) / (N + 1)."""
-    mm = _criteria()
+    mm = criteria if criteria is not None else _criteria()
     window = int(mm["primary_window_days"])
     benchmark = str(mm["benchmark"])
 
@@ -432,15 +444,28 @@ def adjudicate(
     cutoff = as_of or min(live_day, evaluation_date)
     permutations = int(n_perm if n_perm is not None else mm["permutation_n"])
     official_inputs = (
-        is_production()
-        and Path(os.path.realpath(db_path or db.DB_PATH)) == PRODUCTION_DB
+        is_production_ledger(db_path=db_path)
         and as_of is None
         and permutations == int(mm["permutation_n"])
         and seed == DEFAULT_SEED
     )
-    sample = fetch_sample(db_path=db_path, as_of=cutoff)
-    report = _evaluate_sample(sample, mm, permutations, seed, db_path=db_path)
     pre_evaluation = min(live_day, cutoff) < evaluation_date
+    if official_inputs and not pre_evaluation:
+        from nuri.quant.validation.alpha_archive import _official_report
+
+        return _official_report(db_path=PRODUCTION_DB, criteria=mm, seed=seed)
+    report = _measure(db_path, mm, cutoff, permutations, seed)
+    report.update(pre_evaluation=pre_evaluation, report_scope="production" if official_inputs else "diagnostic")
+    if not official_inputs:
+        report["verdict"] = "DIAGNOSTIC"
+    elif pre_evaluation and report["verdict"] not in {"INVALID_STALE_BENCHMARK", "NO_SAMPLE"}:
+        report["verdict"] = "PROGRESS_REPORT"
+    return report
+
+
+def _measure(db_path: Optional[Path], mm: dict, cutoff: str, permutations: int, seed: int) -> dict:
+    sample = fetch_sample(db_path=db_path, as_of=cutoff, criteria=mm)
+    report = _evaluate_sample(sample, mm, permutations, seed, db_path=db_path)
     verdict = report["verdict"]
     if sample.n_ambiguous_publications:
         verdict = "NOT_MEASURABLE"
@@ -449,18 +474,11 @@ def adjudicate(
         )
     report.update(
         as_of=cutoff,
-        evaluation_date=evaluation_date,
-        pre_evaluation=pre_evaluation,
-        report_scope="production" if official_inputs else "diagnostic",
+        evaluation_date=str(mm["evaluation_date"]),
         n_ambiguous_publications=sample.n_ambiguous_publications,
         criteria_verdict_if_final=verdict,
+        verdict=verdict,
     )
-    if not official_inputs:
-        report["verdict"] = "DIAGNOSTIC"
-    elif pre_evaluation and verdict not in {"INVALID_STALE_BENCHMARK", "NO_SAMPLE"}:
-        report["verdict"] = "PROGRESS_REPORT"
-    else:
-        report["verdict"] = verdict
     return report
 
 
@@ -518,7 +536,7 @@ def _evaluate_sample(sample: Sample, mm: dict, n_perm: int, seed: int, db_path: 
             report.update(verdict="NO_SAMPLE", reason="정산된 평가 표본 없음")
         return report
 
-    perm = ticker_block_placebo(sample, n_perm=n_perm, seed=seed, db_path=db_path)
+    perm = ticker_block_placebo(sample, n_perm=n_perm, seed=seed, db_path=db_path, criteria=mm)
     halves = median_split_means(sample)
     cond = {
         "mean_alpha_positive": perm.observed_mean > 0,

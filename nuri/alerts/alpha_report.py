@@ -1,20 +1,8 @@
-"""Monthly alpha progress report → #brief (§3.11 측정 모드 표출, #856).
+"""§3.11 측정 진행, 최종 판정 및 원장 봉인을 #brief의 INFO로 전달한다.
 
-판정 도구 `decision_alpha.adjudicate()` (#842) 는 구현돼 있으나 수동 CLI 뿐이라,
-판정일(`measurement_mode.evaluation_date`)까지 아무도 안 본다. 측정 모드의 목적은
-"감정 개입 없이 지켜보게 하는 장치"(§3.11 원안 4번)인데 지켜볼 화면이 없었다.
-
-여기서 표면화하는 것은 **측정 상태**지 액션이 아니다 — `kind="INFO"` 고정.
-BUY/SELL/REBALANCE 를 쓰면 렌더러가 Action Now 버킷에 넣고 price_levels 를 붙여
-"지금 뭘 하라"는 신호로 읽힌다. 이 리포트는 매매 지시가 아니다.
-
-조기 승격 금지(§3.11): `adjudicate()` 가 `evaluation_date` 이전이면 verdict 를
-`PROGRESS_REPORT` 로 고정한다(`decision_alpha.py` 판정 우선순위 블록). 이 모듈은
-`criteria_verdict_if_final` 을 **가정법으로만** 표시하고 결코 결론처럼 쓰지 않는다.
-
-원장 단일(§3.11): adjudication 원장은 production(Mac mini) DB 뿐이다. dev 는 read
-replica 라 표본이 다를 수 있으므로, stage 는 `NURI_ROLE=production` 에서만 한다.
-기준일 재생, 별도 DB 및 비등록 순열 설정은 진단 출력으로만 제공한다.
+판정일 전에는 월별로 진행 상황과 가정적 판정을 구분해 표기한다. 판정일부터는
+사전등록 기준일의 공식 판정을 한 번 발행하고, 다음 달부터 매달 두 원장의 봉인
+머리를 전달한다. 발행 권한은 운영 원장으로 제한하고 재생과 설정 변경은 진단으로 표시한다.
 """
 
 from __future__ import annotations
@@ -26,8 +14,9 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Optional
 
+from nuri.core.rules import RULES
 from nuri.core.timezone import today_kst
-from nuri.quant.validation.decision_alpha import PRODUCTION_ROLE, is_production
+from nuri.quant.validation.decision_alpha import PRODUCTION_ROLE, is_production, is_production_ledger
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +53,23 @@ def build_progress_report(
     from nuri.quant.validation.decision_alpha import adjudicate
 
     return adjudicate(db_path=db_path, as_of=as_of, n_perm=n_perm)
+
+
+def _seal_heads(db_path: Optional[Path]) -> dict:
+    from nuri.core.db.ledger_seal import THESIS_RUNS, latest_seal
+
+    return {
+        "ledger_seal": latest_seal(db_path=db_path),
+        "thesis_ledger_seal": latest_seal(db_path=db_path, chain=THESIS_RUNS),
+    }
+
+
+def _seal_labels(heads: dict) -> list[str]:
+    return [
+        f"{label} {head['date']} · {head['seal_hash']}"
+        for key, label in (("ledger_seal", "봉인"), ("thesis_ledger_seal", "thesis 봉인"))
+        if (head := heads.get(key))
+    ]
 
 
 def format_progress_reason(report: dict[str, Any]) -> str:
@@ -109,14 +115,11 @@ def format_progress_reason(report: dict[str, Any]) -> str:
         else:
             parts.append(f"정산 {frontier}" + (f" (지연 {lag}d)" if lag is not None else ""))
 
-    seal = report.get("ledger_seal")
-    if seal:
-        # 전체 해시 — 이 줄이 DB 밖에 남는 유일한 앵커다. 앞 12자(48비트)는 맞춰 만들 수 있다 (#1719)
-        parts.append(f"봉인 {seal['date']} · {seal['seal_hash']}")
-    thesis_seal = report.get("thesis_ledger_seal")
-    if thesis_seal:
-        # thesis 실험 원장의 머리도 같은 이유로 전체 해시 (#1962)
-        parts.append(f"thesis 봉인 {thesis_seal['date']} · {thesis_seal['seal_hash']}")
+    parts.extend(_seal_labels(report))
+    if report.get("archive_sha256"):
+        parts.append(f"판정 기준일 {report['as_of']}")
+        parts.append(f"입력 보존 시각 {report['archive_captured_at']}")
+        parts.append(f"판정 보존 기록 SHA-256 {report['archive_sha256']}")
 
     d = _days_until(report.get("evaluation_date"), report.get("as_of") or today_kst())
     if d is not None:
@@ -158,15 +161,20 @@ def _build_payload(report: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _dedupe_key(month: str) -> str:
-    return f"alpha-progress:{month}"
+def due_report_key(day: str, db_path: Optional[Path] = None) -> str:
+    """판정이 밀렸으면 다음 월의 봉인 공지보다 최종 판정을 먼저 보낸다."""
+    evaluation_date = str(RULES["measurement_mode"]["evaluation_date"])
+    month = day[:7]
+    if day < evaluation_date:
+        return f"alpha-progress:{month}"
+    final = f"alpha-final:{evaluation_date}"
+    if month > evaluation_date[:7] and already_emitted(final, db_path=db_path):
+        return f"alpha-seals:{month}"
+    return final
 
 
 def already_emitted(month: str, db_path: Optional[Path] = None) -> bool:
-    """이번 달 리포트가 이미 outbox 에 올라갔나.
-
-    큐에 있거나 수신 가능성이 있는 달은 보고서 재생성과 재발행을 생략한다.
-    """
+    """발행 키 또는 기존 YYYY-MM 형식의 진행 보고서가 발송 대기·수신 상태인지 확인한다."""
     from nuri.core.db import query
 
     rows = query(
@@ -174,7 +182,7 @@ def already_emitted(month: str, db_path: Optional[Path] = None) -> bool:
             WHERE channel = 'brief' AND dedupe_key = ?
               AND status IN ('pending', 'claimed', 'sending', 'sent', 'delivery_unknown')
             LIMIT 1""",
-        (_dedupe_key(month),),
+        (month if month.startswith("alpha-") else f"alpha-progress:{month}",),
         db_path=db_path,
     )
     return bool(rows)
@@ -185,7 +193,7 @@ def stage_alpha_progress_brief(
     as_of: Optional[str] = None,
     n_perm: Optional[int] = None,
 ) -> Optional[int]:
-    """월간 진행 리포트를 #brief 에 stage. outbox id 반환 (미실행/중복 시 None).
+    """월간 진행 리포트와 판정일의 최종 리포트를 #brief 에 각각 한 번 stage한다.
 
     매일 호출해도 안전하다 — 이번 달 발화분이 있으면 `adjudicate()` 를 돌리기
     전에 빠져나온다(순열 1,000회를 매일 태우지 않으려는 목적도 있다). 덕분에
@@ -208,34 +216,44 @@ def stage_alpha_progress_brief(
         )
         return None
 
-    month = str(as_of or today_kst())[:7]
-    if already_emitted(month, db_path=db_path):
-        logger.debug("alpha progress report: %s 이미 발화 → skip", month)
+    day = as_of or today_kst()
+    key = due_report_key(day, db_path=db_path)
+    if already_emitted(key, db_path=db_path):
+        logger.debug("alpha report: %s 이미 발화 → skip", key)
         return None
 
-    report = build_progress_report(db_path=db_path, as_of=as_of, n_perm=n_perm)
-    if report.get("report_scope") != "production":
-        logger.warning("alpha progress report: diagnostic run excluded from monthly delivery")
-        return None
-    # 판정 원장 봉인 머리를 DB 밖(Discord)에 남긴다 (#1718) — DB 를 고칠 수 있으면 체인도 다시
-    # 계산할 수 있으므로, 타임스탬프가 찍힌 외부 기록이 있어야 체인이 증거가 된다.
-    try:
-        from nuri.core.db.ledger_seal import THESIS_RUNS, latest_seal
-
-        report["ledger_seal"] = latest_seal(db_path=db_path)
-        report["thesis_ledger_seal"] = latest_seal(db_path=db_path, chain=THESIS_RUNS)
-    except Exception:  # noqa: BLE001 — 앵커는 부가 정보, 리포트를 막지 않는다
-        logger.warning("alpha progress report: 봉인 머리 조회 실패", exc_info=True)
+    if key.startswith("alpha-seals:"):
+        if (
+            as_of is not None
+            or n_perm not in (None, RULES["measurement_mode"]["permutation_n"])
+            or not is_production_ledger(db_path=db_path)
+        ):
+            return None
+        seals = _seal_labels(_seal_heads(db_path=db_path))
+        if not seals:
+            logger.warning("alpha report: 월간 공지에 실을 봉인 머리가 없음")
+            return None
+        payload = {"kind": "INFO", "ticker": "LEDGER-SEALS", "date": day, "reason": " | ".join(seals)}
+    else:
+        report = build_progress_report(db_path=db_path, as_of=as_of, n_perm=n_perm)
+        if report.get("report_scope") != "production":
+            logger.warning("alpha progress report: diagnostic run excluded from monthly delivery")
+            return None
+        try:
+            report.update(_seal_heads(db_path=db_path))
+        except Exception:  # noqa: BLE001 — 봉인 조회 장애는 판정 보고 자체를 막지 않는다
+            logger.warning("alpha progress report: 봉인 머리 조회 실패", exc_info=True)
+        payload = _build_payload(report)
     outbox_id = stage_brief(
-        payload=_build_payload(report),
-        dedupe_key=_dedupe_key(month),
+        payload=payload,
+        dedupe_key=key,
         priority="normal",
         actor_name="alpha-report",
         db_path=db_path,
         retry_rejected=True,
     )
     if outbox_id is not None:
-        logger.info("alpha progress report staged: n=%s verdict=%s", report.get("n"), report.get("verdict"))
+        logger.info("alpha report staged: %s", key)
     return outbox_id
 
 
@@ -248,7 +266,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--json", action="store_true", help="원본 리포트 JSON 출력")
     args = parser.parse_args(argv)
 
-    report = build_progress_report(db_path=args.db, as_of=args.as_of, n_perm=args.n_perm)
+    as_of = args.as_of
+    if args.dry_run and as_of is None and today_kst() >= str(RULES["measurement_mode"]["evaluation_date"]):
+        as_of = str(RULES["measurement_mode"]["evaluation_date"])
+    report = build_progress_report(db_path=args.db, as_of=as_of, n_perm=args.n_perm)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
@@ -265,7 +286,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("DIAGNOSTIC — 월간 보고서 발행 대상에서 제외")
         return 0
     outbox_id = stage_alpha_progress_brief(db_path=args.db, as_of=args.as_of, n_perm=args.n_perm)
-    print("staged → #brief" if outbox_id is not None else "이미 이번 달 발화됨 (dedupe)")
+    print("staged → #brief" if outbox_id is not None else "이미 해당 보고서 발화됨 (dedupe)")
     return 0
 
 

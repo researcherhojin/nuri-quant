@@ -465,6 +465,10 @@ def bucket_brief_digest(
         buckets[bucket].append(_format_event_line(ev))
 
     n = len(events)
+    full_receipt = (
+        n == 1 and events[0].get("kind") == "INFO" and events[0].get("ticker") in ("ALPHA-MEASUREMENT", "LEDGER-SEALS")
+    )
+    card_limit = _FIELD_VALUE_MAX if full_receipt else _EVENT_CARD_MAX
     title = f"{title_prefix} | {today_kst()} {kst_now().strftime('%H:%M')} KST | {n} opinions"
 
     desc_parts = []
@@ -485,7 +489,7 @@ def bucket_brief_digest(
         body_lines: list[str] = []
         running = 0
         for idx, ln in enumerate(lines):
-            ln_trunc = _truncate_card(ln, _EVENT_CARD_MAX)
+            ln_trunc = _truncate_card(ln, card_limit)
             sep = 1 if body_lines else 0
             remaining_after = len(lines) - (idx + 1)
             reserve = 1 + len(f"… (+{remaining_after} more)") if remaining_after > 0 else 0

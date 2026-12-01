@@ -126,17 +126,26 @@ def claim_pending_outbox(
                 WHERE channel=? AND status='claimed' AND claimed_at <= datetime('now', ?)""",
             (channel, lease_cutoff),
         )
-        conn.execute(
+        candidates = conn.execute(
+            """SELECT id, actor_name FROM discord_outbox AS candidate
+                WHERE channel=? AND scheduled_for <= datetime('now')
+                  AND (status='pending' OR (status='failed' AND
+                       (SELECT COUNT(*) FROM discord_outbox_attempts
+                         WHERE outbox_id=candidate.id AND outcome='failed') < ?))
+                ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
+                         scheduled_for, id LIMIT ?""",
+            (channel, MAX_OUTBOX_ATTEMPTS, limit),
+        ).fetchall()
+        if channel == "brief":
+            for index, row in enumerate(candidates):
+                if row["actor_name"] == "alpha-report":
+                    # 앞선 경보부터 보내고, 원장 영수증 차례에는 온전한 필드를 한 건에 배정한다.
+                    candidates = candidates[: max(1, index)]
+                    break
+        conn.executemany(
             """UPDATE discord_outbox SET status='claimed', claim_token=?, claimed_at=datetime('now'),
-                       attempt_count=attempt_count+1
-                 WHERE id IN (SELECT id FROM discord_outbox AS candidate
-                               WHERE channel=? AND scheduled_for <= datetime('now')
-                                 AND (status='pending' OR (status='failed' AND
-                                      (SELECT COUNT(*) FROM discord_outbox_attempts
-                                        WHERE outbox_id=candidate.id AND outcome='failed') < ?))
-                               ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
-                                        scheduled_for, id LIMIT ?)""",
-            (token, channel, MAX_OUTBOX_ATTEMPTS, limit),
+                       attempt_count=attempt_count+1 WHERE id=?""",
+            [(token, row["id"]) for row in candidates],
         )
         claimed = conn.execute(
             """SELECT id, channel, payload_json, priority, dedupe_key, scheduled_for, expires_at,
