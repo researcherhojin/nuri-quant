@@ -67,6 +67,8 @@ class TestKnownAnswer:
 
     def test_max_drawdown_hand_computed(self):
         # cum=[1.1, 0.55, 0.55], peak=1.1 → trough dd = 0.55/1.1 - 1 = -0.5
+        assert _max_drawdown(np.array([-0.3, 0.0])) == pytest.approx(-0.3)
+        assert _max_drawdown(np.array([-1.0])) == -1.0
         assert _max_drawdown(np.array([0.1, -0.5, 0.0])) == pytest.approx(-0.5)
 
     def test_max_drawdown_monotonic_up_is_zero(self):

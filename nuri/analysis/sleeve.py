@@ -63,10 +63,13 @@ def sleeve_members(db_path: Optional[Path] = None) -> set[tuple[str, str]]:
         row["ticker"]
         for row in query(
             """SELECT DISTINCT r.ticker
-               FROM recommendations r
-               JOIN agent_decisions ad ON ad.decision_id = ? || r.id
-               WHERE ad.action = ? AND r.date >= ?""",
-            ("rec_", "BUY", declared),
+               FROM (
+                    SELECT ticker, date, action, decision_id FROM current_recommendation_publications
+                    UNION ALL
+                    SELECT ticker, emit_date, action, decision_id FROM recommendation_history
+               ) r JOIN agent_decisions ad ON ad.decision_id = r.decision_id AND ad.action = r.action
+               WHERE r.action = ? AND r.date >= ?""",
+            ("BUY", declared),
             db_path=db_path,
         )
     }

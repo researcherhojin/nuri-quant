@@ -23,9 +23,10 @@ class TestBroker:
         order = broker.submit_order("AAPL", "buy", 1)
         assert order.status == "dry_run"
 
-    def test_factory_fallback(self):
+    def test_factory_fallback(self, monkeypatch):
         from nuri.trading.execution.broker import get_broker
 
+        monkeypatch.delenv("ALPACA_API_KEY", raising=False)
         broker = get_broker(dry_run=False)
         assert broker.get_account_value() >= 0
 
@@ -614,12 +615,13 @@ class TestAlpacaRequestReturnsJson:
             def json(self):
                 return {"ok": True, "id": "x"}
 
-        def fake_request(method, url, headers, json, timeout):
+        def fake_request(method, url, headers, json, timeout, follow_redirects):
             captured["method"] = method
             captured["url"] = url
             captured["headers"] = headers
             captured["json"] = json
             captured["timeout"] = timeout
+            captured["follow_redirects"] = follow_redirects
             return FakeResponse()
 
         monkeypatch.setattr(httpx, "request", fake_request)
@@ -631,6 +633,7 @@ class TestAlpacaRequestReturnsJson:
         assert captured["url"] == "https://paper-api.alpaca.markets/v2/orders"
         assert captured["headers"]["APCA-API-KEY-ID"] == "k"
         assert captured["json"] == {"symbol": "AAPL"}
+        assert captured["follow_redirects"] is False
         # Line 140: raise_for_status 호출됨
         assert captured.get("raised") is True
 
@@ -663,3 +666,58 @@ class TestBrokerMain:
         assert rc == 0
         out = capsys.readouterr().out
         assert "DryRunBroker" in out
+
+    @pytest.mark.parametrize("flag", ["--paper", "--live"])
+    def test_paper_smoke_only_reads(self, flag, monkeypatch):
+        import httpx
+
+        from nuri.trading.execution import broker as br
+
+        monkeypatch.setenv("ALPACA_BASE_URL", "https://paper-api.alpaca.markets/")
+        monkeypatch.setenv("ALPACA_API_KEY", "test")
+        monkeypatch.setenv("ALPACA_SECRET_KEY", "test")
+        responses = [{"portfolio_value": "100"}, []]
+        calls = []
+
+        def receive(method, url, **kwargs):
+            calls.append((method, url))
+            return httpx.Response(200, json=responses.pop(0), request=httpx.Request(method, url))
+
+        monkeypatch.setattr(httpx, "request", receive)
+        assert br.main([flag]) == 0
+        assert calls == [
+            ("GET", "https://paper-api.alpaca.markets/v2/account"),
+            ("GET", "https://paper-api.alpaca.markets/v2/positions"),
+        ]
+
+    def test_live_address_is_refused_before_any_request(self, monkeypatch):
+        import httpx
+
+        from nuri.trading.execution import broker as br
+
+        transport = MagicMock()
+        monkeypatch.setattr(httpx, "request", transport)
+        monkeypatch.setenv("ALPACA_API_KEY", "test")
+        monkeypatch.setenv("ALPACA_SECRET_KEY", "test")
+        monkeypatch.setenv("ALPACA_BASE_URL", "https://api.alpaca.markets")
+        with pytest.raises(ValueError, match="paper"):
+            br.AlpacaBroker()
+        assert isinstance(br.get_broker(dry_run=False), br.DryRunBroker)
+        assert br.main(["--live"]) == 0
+        transport.assert_not_called()
+
+    def test_endpoint_changed_after_construction_cannot_send_credentials(self, monkeypatch):
+        import httpx
+
+        from nuri.trading.execution import broker as br
+
+        monkeypatch.setenv("ALPACA_BASE_URL", "https://paper-api.alpaca.markets")
+        monkeypatch.setenv("ALPACA_API_KEY", "test")
+        monkeypatch.setenv("ALPACA_SECRET_KEY", "test")
+        broker = br.AlpacaBroker()
+        transport = MagicMock()
+        monkeypatch.setattr(httpx, "request", transport)
+        broker.base_url = "https://other.invalid"
+        assert broker.submit_order("SYN", "buy", 1).status == "rejected"
+        assert broker.cancel_all() == 0
+        transport.assert_not_called()

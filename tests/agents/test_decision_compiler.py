@@ -37,6 +37,7 @@ from nuri.agents.actors.hypothesis_registry import HypothesisRegistry
 from nuri.agents.actors.regime_posterior import RegimePosterior
 from nuri.agents.base import Layer, Outcome
 from nuri.core.db import init_db, log_decision, query
+from nuri.core.timezone import today_kst
 
 # ═══════════════════════════════════════════════════════
 # Fixtures
@@ -165,7 +166,7 @@ def _compile_payload(ticker: str = "NVDA", proposed_action: str = "BUY", **overr
         "action": "compile",
         "ticker": ticker,
         "proposed_action": proposed_action,
-        "as_of_date": "2026-05-01",
+        "as_of_date": today_kst(),
         **_evidence(),
     }
     # nested override: replace evidence sub-dicts
@@ -563,6 +564,25 @@ class TestDiscordPublish:
         assert rendered == payload["summary"]
         assert payload["ticker"] in rendered
         assert "합의" in rendered  # 내부 점수 이름이 아니라 사람 말
+
+    def test_historical_decision_keeps_original_delivery_deadline(self, patched_db):
+        from nuri.core.db import claim_pending_outbox
+
+        DecisionCompiler().run(_compile_payload(as_of_date="2001-01-02"))
+        _, rows = claim_pending_outbox("brief", db_path=patched_db)
+        assert rows == []
+        assert query("SELECT status, expires_at FROM discord_outbox WHERE channel='brief'", db_path=patched_db) == [
+            {"status": "expired", "expires_at": "2001-01-02 15:00:00"}
+        ]
+
+    @pytest.mark.parametrize("invalid_date", [None, "20010231", "9999-12-31"])
+    def test_invalid_daily_issue_date_expires_without_sending(self, patched_db, invalid_date):
+        from nuri.agents.discord.outbox import stage_brief
+        from nuri.core.db import claim_pending_outbox
+
+        stage_brief({"kind": "REVIEW", "date": invalid_date}, db_path=patched_db)
+        assert claim_pending_outbox("brief", db_path=patched_db)[1] == []
+        assert query("SELECT status FROM discord_outbox", db_path=patched_db) == [{"status": "expired"}]
 
     def test_blocked_stages_to_ops(self, patched_db):
         """Block path → outbox stage_ops (PR3 Codex Round 6)."""

@@ -661,6 +661,8 @@ def _get_active_alerts() -> list[dict]:
         from nuri.analysis.risk import analyze_risk
 
         risk = analyze_risk()
+        if risk.get("status") == "NOT_MEASURABLE":
+            alerts.append({"level": "warning", "message": risk["reason"]})
         if risk.get("portfolio_stop_triggered"):
             alerts.append(
                 {

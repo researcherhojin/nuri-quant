@@ -2380,4 +2380,173 @@ _MIGRATIONS: list[tuple[int, str, str]] = [
         CREATE INDEX IF NOT EXISTS idx_thesis_pilot_samples ON thesis_pilot_samples(experiment, cohort_date);
     """,
     ),
+    (
+        79,
+        "version recommendation publications for direction-bound outcomes",
+        """
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS recommendation_history (
+            recommendation_id INTEGER NOT NULL REFERENCES recommendations(id),
+            revision INTEGER NOT NULL,
+            decision_id TEXT NOT NULL UNIQUE,
+            ticker TEXT NOT NULL,
+            emit_date TEXT NOT NULL,
+            action TEXT NOT NULL,
+            snapshot_json TEXT NOT NULL,
+            PRIMARY KEY (recommendation_id, revision)
+        );
+
+        -- 과거 미러와 최신 추천이 충돌하면 미러가 증명하는 정보만 보존한다.
+        INSERT INTO recommendation_history
+        SELECT r.id, 1, d.decision_id, d.ticker, d.as_of_date, d.action,
+               json_object('origin', 'legacy_mirror', 'conviction', d.conviction,
+                           'inputs_json', d.inputs_json, 'rationale_json', d.rationale_json)
+        FROM recommendations r JOIN agent_decisions d ON d.decision_id = 'rec_' || r.id
+        WHERE (d.action, d.ticker, d.as_of_date) IS NOT (r.action, r.ticker, r.date)
+          AND NOT EXISTS (SELECT 1 FROM recommendation_history h WHERE h.recommendation_id = r.id);
+
+        CREATE VIEW IF NOT EXISTS current_recommendation_publications AS
+        SELECT p.*, 'rec_' || p.id || CASE WHEN p.revision = 1 THEN '' ELSE '_v' || p.revision END AS decision_id
+        FROM (
+            SELECT r.*, 1 + COALESCE((SELECT MAX(h.revision) FROM recommendation_history h
+                                      WHERE h.recommendation_id = r.id), 0) AS revision
+            FROM recommendations r
+        ) p;
+
+        CREATE TRIGGER IF NOT EXISTS archive_recommendation_publication BEFORE UPDATE OF
+            date, ticker, action, source, entry_price, confidence, regime, signals, agent_verdicts, scoring_detail,
+            alpha_action, portfolio_action, code_rev, execution_config_sha_v1 ON recommendations
+        WHEN (OLD.date, OLD.ticker, OLD.action, OLD.source, OLD.entry_price, OLD.confidence, OLD.regime,
+              OLD.signals, OLD.agent_verdicts, OLD.scoring_detail, OLD.alpha_action, OLD.portfolio_action,
+              OLD.code_rev, OLD.execution_config_sha_v1) IS NOT
+             (NEW.date, NEW.ticker, NEW.action, NEW.source, NEW.entry_price, NEW.confidence, NEW.regime,
+              NEW.signals, NEW.agent_verdicts, NEW.scoring_detail, NEW.alpha_action, NEW.portfolio_action,
+              NEW.code_rev, NEW.execution_config_sha_v1)
+        BEGIN
+            INSERT INTO recommendation_history
+            SELECT id, revision, decision_id, ticker, date, action,
+                   json_object('origin', 'recommendations', 'source', source, 'entry_price', entry_price,
+                               'confidence', confidence, 'regime', regime, 'signals', signals,
+                               'agent_verdicts', agent_verdicts, 'scoring_detail', scoring_detail,
+                               'alpha_action', alpha_action, 'portfolio_action', portfolio_action,
+                               'code_rev', code_rev, 'execution_config_sha_v1', execution_config_sha_v1,
+                               'outcome_7d', outcome_7d, 'outcome_14d', outcome_14d, 'outcome_21d', outcome_21d,
+                               'outcome_30d', outcome_30d, 'outcome_60d', outcome_60d, 'outcome_90d', outcome_90d,
+                               'hit', hit, 'hit_quality', hit_quality, 'tracked_at', tracked_at)
+            FROM current_recommendation_publications WHERE id = OLD.id;
+        END;
+
+        CREATE TRIGGER IF NOT EXISTS keep_recommendation_history_keys BEFORE INSERT ON recommendation_history
+        WHEN EXISTS (SELECT 1 FROM recommendation_history
+                     WHERE decision_id = NEW.decision_id
+                        OR (recommendation_id, revision) = (NEW.recommendation_id, NEW.revision))
+        BEGIN SELECT RAISE(ABORT, 'recommendation history is append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS keep_recommendation_history_updates BEFORE UPDATE ON recommendation_history
+        BEGIN SELECT RAISE(ABORT, 'recommendation history is append-only'); END;
+        CREATE TRIGGER IF NOT EXISTS keep_recommendation_history_deletes BEFORE DELETE ON recommendation_history
+        BEGIN SELECT RAISE(ABORT, 'recommendation history is append-only'); END;
+
+        CREATE TRIGGER IF NOT EXISTS reset_changed_recommendation_returns AFTER UPDATE OF
+            date, ticker, action, entry_price ON recommendations
+        WHEN (OLD.date, OLD.ticker, OLD.action, OLD.entry_price)
+             IS NOT (NEW.date, NEW.ticker, NEW.action, NEW.entry_price)
+        BEGIN
+            UPDATE recommendations SET outcome_7d=NULL, outcome_14d=NULL, outcome_21d=NULL, outcome_30d=NULL,
+                outcome_60d=NULL, outcome_90d=NULL, hit=NULL, hit_quality=NULL, tracked_at=NULL WHERE id=NEW.id;
+        END;
+        """,
+    ),
+    (
+        80,
+        "Discord outbox expiry, pre-send boundary and delivery attempts",
+        """
+        CREATE TABLE discord_outbox_v80 (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            channel TEXT NOT NULL CHECK(channel IN ('brief','ops','incidents','rollout','agent_control','agent_dev_log')),
+            payload_json TEXT NOT NULL,
+            priority TEXT NOT NULL DEFAULT 'normal' CHECK(priority IN ('high','normal','low')),
+            dedupe_key TEXT,
+            scheduled_for TEXT NOT NULL DEFAULT (datetime('now')),
+            status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN (
+                'pending','claimed','sending','sent','failed','dropped','expired','delivery_unknown')),
+            attempt_count INTEGER NOT NULL DEFAULT 0,
+            claim_token TEXT,
+            claimed_at TEXT,
+            sent_at TEXT,
+            last_error TEXT,
+            actor_name TEXT,
+            run_id TEXT,
+            created_at TEXT NOT NULL DEFAULT (datetime('now')),
+            expires_at TEXT
+        );
+        INSERT INTO discord_outbox_v80
+            (id, channel, payload_json, priority, dedupe_key, scheduled_for, status, attempt_count,
+             claim_token, claimed_at, sent_at, last_error, actor_name, run_id, created_at)
+        SELECT id, channel, payload_json, priority, dedupe_key, scheduled_for,
+               CASE WHEN status IN ('claimed','failed') THEN 'delivery_unknown' ELSE status END,
+               attempt_count, NULL, claimed_at, sent_at, last_error, actor_name, run_id, created_at
+          FROM discord_outbox;
+        UPDATE sqlite_sequence SET seq=max(seq, COALESCE((SELECT seq FROM sqlite_sequence
+                    WHERE name='discord_outbox'), 0)) WHERE name='discord_outbox_v80';
+        DROP TABLE discord_outbox;
+        ALTER TABLE discord_outbox_v80 RENAME TO discord_outbox;
+        WITH legacy AS (
+            SELECT id, dedupe_key, created_at, json_valid(payload_json) AS valid,
+                   CASE WHEN json_valid(payload_json) THEN payload_json ELSE '{}' END AS payload
+              FROM discord_outbox WHERE channel='brief'
+        ), dated AS (
+            SELECT id, CASE WHEN NOT valid THEN ''
+                       WHEN json_type(payload, '$.date') IS NOT NULL THEN json_extract(payload, '$.date')
+                       ELSE COALESCE((SELECT as_of_date FROM agent_decisions WHERE decision_id =
+                              COALESCE(json_extract(payload,'$.decision_id'),
+                                       CASE WHEN dedupe_key LIKE 'decision:%' THEN substr(dedupe_key,10) END)),
+                              date(created_at, '+9 hours')) END AS issued
+              FROM legacy
+             WHERE NOT valid OR upper(json_extract(payload,'$.kind')) IN
+                   ('BUY','SELL','HOLD','REVIEW','REBALANCE','INPUT_STALE','BLOCK','CONFLICT')
+                OR (upper(json_extract(payload,'$.kind'))='INFO' AND dedupe_key LIKE 'postmarket-%')
+        )
+        UPDATE discord_outbox SET expires_at=CASE WHEN issued = date(issued,'+0 days') AND issued <= date('now','+9 hours')
+                                    THEN datetime(issued,'+1 day','-9 hours') ELSE '1970-01-01 00:00:00' END
+          FROM dated WHERE discord_outbox.id=dated.id;
+        UPDATE discord_outbox SET status='expired' WHERE status='pending' AND expires_at <= datetime('now');
+        CREATE INDEX idx_outbox_pending ON discord_outbox(channel, status, scheduled_for);
+        CREATE INDEX idx_outbox_claim ON discord_outbox(status, claimed_at);
+        CREATE INDEX idx_outbox_dedupe ON discord_outbox(channel, dedupe_key, status);
+        CREATE INDEX idx_outbox_run ON discord_outbox(run_id);
+        UPDATE discord_outbox AS waiting SET status='dropped', last_error='duplicate_event'
+         WHERE waiting.status='pending' AND waiting.dedupe_key IS NOT NULL
+           AND (waiting.channel='brief' OR waiting.run_id IS NOT NULL)
+           AND EXISTS (SELECT 1 FROM discord_outbox AS other
+                        WHERE other.channel=waiting.channel AND other.dedupe_key=waiting.dedupe_key
+                          AND (waiting.channel='brief' OR other.run_id=waiting.run_id)
+                          AND (other.status IN ('sent','delivery_unknown')
+                               OR (other.status='pending' AND other.id < waiting.id)));
+        CREATE TABLE discord_outbox_attempts (
+            outbox_id INTEGER NOT NULL REFERENCES discord_outbox(id) ON DELETE CASCADE,
+            attempt INTEGER NOT NULL,
+            claimed_at TEXT NOT NULL,
+            started_at TEXT,
+            finished_at TEXT,
+            outcome TEXT NOT NULL CHECK(outcome IN (
+                'claimed','sending','sent','failed','dropped','expired','delivery_unknown','released')),
+            PRIMARY KEY (outbox_id, attempt)
+        );
+        CREATE TRIGGER record_outbox_claim AFTER UPDATE OF status ON discord_outbox
+        WHEN NEW.status = 'claimed' AND OLD.status <> 'claimed'
+        BEGIN
+            INSERT INTO discord_outbox_attempts(outbox_id, attempt, claimed_at, outcome)
+            VALUES (NEW.id, NEW.attempt_count, NEW.claimed_at, 'claimed');
+        END;
+        CREATE TRIGGER record_outbox_attempt_progress AFTER UPDATE OF status ON discord_outbox
+        WHEN OLD.status IN ('claimed','sending') AND OLD.status <> NEW.status
+        BEGIN
+            UPDATE discord_outbox_attempts
+               SET outcome = CASE NEW.status WHEN 'pending' THEN 'released' ELSE NEW.status END,
+                   started_at = CASE NEW.status WHEN 'sending' THEN datetime('now') ELSE started_at END,
+                   finished_at = CASE NEW.status WHEN 'sending' THEN NULL ELSE datetime('now') END
+             WHERE outbox_id = NEW.id AND attempt = OLD.attempt_count;
+        END;
+        """,
+    ),
 ]

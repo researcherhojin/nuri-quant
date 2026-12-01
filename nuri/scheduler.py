@@ -587,7 +587,16 @@ def _run_channel_dispatcher(channel: str):
 
         result = ChannelDispatcher().run({"channel": channel})
         out = result.output
-        if "skipped" in out:
+        if result.outcome in ("warn", "error"):
+            logger.log(
+                logging.ERROR if result.outcome == "error" else logging.WARNING,
+                "[dispatcher:%s] state=%s outbox_ids=%s http=%s",
+                channel,
+                out.get("delivery_state") or out.get("skipped") or result.outcome,
+                out.get("outbox_ids"),
+                out.get("http_status"),
+            )
+        elif "skipped" in out:
             logger.info(f"[dispatcher:{channel}] skipped={out['skipped']}")
         else:
             logger.info(

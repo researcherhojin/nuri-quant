@@ -22,6 +22,7 @@ import pytest
 from nuri.agents.actors.decision_compiler import DecisionCompiler
 from nuri.agents.base import Outcome
 from nuri.core.db import init_db
+from nuri.core.timezone import today_kst
 
 # ─── fixtures (mirror test_decision_compiler.py 's patched_db) ───
 
@@ -107,7 +108,7 @@ def _payload(ticker: str = "TST_A", **overrides):
         "action": "compile",
         "ticker": ticker,
         "proposed_action": "BUY",
-        "as_of_date": "2026-05-01",
+        "as_of_date": today_kst(),
         **_evidence(),
     }
     p.update(overrides)
@@ -358,6 +359,7 @@ class TestBriefNonDirectionalAction:
             conviction=0.55,
             rationale={"regime_top_prob": 0.80, "causal_certainty": 0.90, "top2_margin": 0.50},
             run_id="run-hold-1",
+            as_of_date=today_kst(),
         )
 
         _, rows = claim_pending_outbox("brief", db_path=patched_db)

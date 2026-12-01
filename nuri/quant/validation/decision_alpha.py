@@ -17,7 +17,7 @@
   naive iid 순열은 이 클러스터링을 무시해 anti-conservative (§3.11 근거란).
 
 가격/창 의미론은 ForwardOutcomeTracker 와 동일 (미러 — drift 시 판정 무효):
-  entry = close(ticker, emit_date) [정확 일치],
+  entry = close_on_or_before(ticker, emit_date),
   exit  = close_on_or_after(ticker, emit_date + window **calendar days**)
   (forward_outcome_tracker.py `_add_business_days` 는 이름과 달리 calendar-day
   덧셈이고 주말/휴장은 on_or_after 가 흡수 — 동일 규칙 적용).
@@ -34,6 +34,8 @@ from __future__ import annotations
 import argparse
 import bisect
 import json
+import math
+import os
 import sys
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -42,10 +44,13 @@ from typing import Optional
 
 import numpy as np
 
+from nuri.core import db
 from nuri.core.db import query
+from nuri.core.db.execution_ops import RECOMMENDATION_PUBLICATIONS
 from nuri.core.rules import RULES
 from nuri.core.ticker_names import is_kr_ticker
 from nuri.core.timezone import today_kst
+from nuri.core.valuation import excess_return, price_return
 
 # 순열 null 오염 방지 — 지수/선물 pseudo-ticker 는 universe 에서 제외.
 # (#710 실측: KOSDAQ 이 .KS 필터를 빠져나가 degenerate fold 유발.
@@ -55,6 +60,12 @@ PSEUDO_TICKERS = frozenset({"KOSDAQ", "KOSPI", "GC=F", "TESTAA"})
 # 기본 순열 seed — 사전 고정 (reseed-shopping 방지). CLI --seed 로 명시 변경 시
 # 리포트에 seed 가 그대로 찍혀 재현 경로가 남는다.
 DEFAULT_SEED = 828
+PRODUCTION_ROLE = "production"
+PRODUCTION_DB = Path(__file__).resolve().parents[3] / "data" / "portfolio.db"
+
+
+def is_production() -> bool:
+    return os.getenv("NURI_ROLE", "").strip().lower() == PRODUCTION_ROLE
 
 
 def _criteria() -> dict:
@@ -68,22 +79,26 @@ def _criteria() -> dict:
 class PriceBook:
     """ticker 별 close 시계열 lazy 캐시 — 순열 1,000회의 가격 조회를 메모리에서.
 
-    tracker 와 동일 SQL 의미론: 정확일 close / on-or-after 첫 close.
+    tracker 와 동일 SQL 의미론: 진입일 이전(포함) 마지막 close / 청산일 이후(포함) 첫 close.
     """
 
-    def __init__(self, db_path: Optional[Path] = None):
+    def __init__(self, db_path: Optional[Path] = None, *, as_of: Optional[str] = None):
         self._db_path = db_path
-        self._series: dict[str, tuple[list[str], list[float]]] = {}
+        self.as_of = as_of or today_kst()
+        self._series: dict[str, tuple[list[str], list[float | None]]] = {}
 
-    def _load(self, ticker: str) -> tuple[list[str], list[float]]:
+    def _load(self, ticker: str) -> tuple[list[str], list[float | None]]:
         if ticker not in self._series:
             rows = query(
-                "SELECT date, close FROM prices WHERE ticker = ? AND close IS NOT NULL ORDER BY date",
-                (ticker,),
+                "SELECT date, close FROM prices WHERE ticker = ? AND date <= ? AND close IS NOT NULL ORDER BY date",
+                (ticker, self.as_of),
                 db_path=self._db_path,
             )
             dates = [r["date"] for r in rows]
-            closes = [float(r["close"]) for r in rows]
+            closes = [
+                float(r["close"]) if isinstance(r["close"], (float, int)) and math.isfinite(r["close"]) else None
+                for r in rows
+            ]
             self._series[ticker] = (dates, closes)
         return self._series[ticker]
 
@@ -93,6 +108,11 @@ class PriceBook:
         if i < len(dates) and dates[i] == date_str:
             return closes[i]
         return None
+
+    def close_on_or_before(self, ticker: str, date_str: str) -> Optional[float]:
+        dates, closes = self._load(ticker)
+        i = bisect.bisect_right(dates, date_str)
+        return closes[i - 1] if i else None
 
     def close_on_or_after(self, ticker: str, date_str: str) -> Optional[float]:
         dates, closes = self._load(ticker)
@@ -110,6 +130,7 @@ class Sample:
     n_missing_closed: int = 0  # 창이 정산됐는데 alpha 미기록 (결측 편향 공시 대상)
     settled_through: Optional[str] = None  # 벤치마크 마지막 종가일 = 측정 프런티어
     as_of: Optional[str] = None  # 표본을 뜬 기준일 (프런티어 지연 계산용)
+    n_ambiguous_publications: int = 0  # 정산된 창에서 원래 BUY의 표본 소속을 복원할 수 없는 추천 ID 수
 
     @property
     def n(self) -> int:
@@ -149,8 +170,8 @@ def _benchmark_settled_through(benchmark: str, as_of: str, db_path: Optional[Pat
     미래 bar 가 정산 판정에 새어 들어가지 않게 하기 위함 (PIT).
     """
     rows = query(
-        "SELECT MAX(date) AS d FROM prices WHERE ticker = ? AND close IS NOT NULL AND date <= ?",
-        (benchmark, as_of),
+        "SELECT MAX(date) AS d FROM prices WHERE ticker = ? AND close > 0 AND close < ? AND date <= ?",
+        (benchmark, math.inf, as_of),
         db_path=db_path,
     )
     return dict(rows[0])["d"] if rows else None
@@ -171,8 +192,8 @@ def fetch_sample(db_path: Optional[Path] = None, as_of: Optional[str] = None) ->
     분자(n)는 이 변경에 영향받지 않는다 — `decision_outcomes.decision_id` 가
     `agent_decisions` 를 FK 로 참조하므로 미러 없는 결정은 alpha 행을 가질 수 없다
     (`db_migrations.py`). 즉 INNER JOIN 이 숨길 수 있었던 행은 전부 결측이었다.
-    미러의 `action` 은 `recommendations.action` 의 복사본이고 프로덕션 실측(2026-08-18)
-    상 미러된 525건 전부 일치했으나, 그건 현재 백필 구현의 성질이지 스키마 제약이 아니다.
+    원래 발행 ID(rec_{id})의 BUY와 당시 출처로 표본을 고정한다. 재발행 판본은
+    표본 수를 늘리지 않는다. 최초 소속을 확인할 수 없는 BUY는 별도로 집계한다.
 
     **모집단은 `source IS NULL` — 합의 파이프라인 산출물만이다** (#1078). 사전등록 시점에
     `recommendations` 를 쓰는 주체는 합의 하나뿐이었고 그 행들은 전부 NULL 이다.
@@ -191,41 +212,56 @@ def fetch_sample(db_path: Optional[Path] = None, as_of: Optional[str] = None) ->
     settled_through = _benchmark_settled_through(str(mm["benchmark"]), today, db_path=db_path)
 
     rows = query(
-        """
-        SELECT r.id AS rec_id, r.ticker AS ticker, r.date AS emit_date, o.alpha AS alpha
-        FROM recommendations r
+        f"""
+        SELECT r.id, r.revision, r.decision_id, r.ticker, r.date AS emit_date, r.source_known,
+               o.alpha, o.realized_return, o.benchmark_return, o.benchmark_ticker
+        FROM ({RECOMMENDATION_PUBLICATIONS}) r
+        LEFT JOIN agent_decisions d ON d.decision_id = r.decision_id AND d.action = r.action
+                                   AND d.ticker = r.ticker AND d.as_of_date = r.date AND d.status IN ('emitted','superseded')
         LEFT JOIN decision_outcomes o
-               ON o.decision_id = 'rec_' || r.id AND o.observation_window = ?
+               ON o.decision_id = d.decision_id AND o.observation_window = ?
+              AND o.tracked_as_of_date BETWEEN date(r.date, ?) AND ?
         WHERE r.action = 'BUY'
           AND r.source IS NULL
           AND r.date >= ? AND r.date <= ?
         ORDER BY r.date, r.id
         """,
-        (window, mm["declared_date"], mm["emit_cutoff_date"]),
+        (window, f"+{window} days", today, mm["declared_date"], min(today, mm["emit_cutoff_date"])),
         db_path=db_path,
     )
 
     sample = Sample(settled_through=settled_through, as_of=today)
+    original_buys = set()
+    unresolved = set()
     for raw in rows:
         r = dict(raw)
         # §3.11 판정은 US-only 고정 — KR(.KS + .KQ) 은 별도 사전등록 전까지 진단 전용.
         # SQL `NOT LIKE '%.KS'` 는 .KQ 를 통과시켰다 (#925). 판별은 canonical helper 로만.
         if is_kr_ticker(r["ticker"]):
             continue
-        if r["alpha"] is not None:
+        target = (date.fromisoformat(r["emit_date"]) + timedelta(days=window)).isoformat()
+        settled = settled_through is not None and target <= settled_through
+        if r["revision"] != 1 or not r["source_known"]:
+            if settled:
+                unresolved.add(r["id"])
+            continue
+        original_buys.add(r["id"])
+        alpha = r["alpha"]
+        observed = excess_return(r["realized_return"], r["benchmark_return"])
+        if r["benchmark_ticker"] == mm["benchmark"] and observed is not None and alpha == observed:
             sample.decisions.append(
                 {
-                    "decision_id": f"rec_{r['rec_id']}",
+                    "decision_id": r["decision_id"],
                     "ticker": r["ticker"],
                     "emit_date": r["emit_date"],
-                    "alpha": float(r["alpha"]),
+                    "alpha": float(alpha),
                 }
             )
             continue
         # 창이 정산됐는데 미기록 → 결측 (미도래분·미정산분은 결측 아님)
-        target = (date.fromisoformat(r["emit_date"]) + timedelta(days=window)).isoformat()
-        if settled_through is not None and target <= settled_through:
+        if settled:
             sample.n_missing_closed += 1
+    sample.n_ambiguous_publications = len(unresolved - original_buys)
     return sample
 
 
@@ -239,8 +275,12 @@ def sample_membership(rec: Optional[dict]) -> dict:
     """
     if rec is None:
         return {"sample": "untracked", "reasons": ["no recommendation emitted for this decision"]}
+    if rec["action"] == "UNKNOWN":
+        return {"sample": "untracked", "reasons": ["consensus unavailable"]}
     mm = _criteria()
     reasons = []
+    if rec.get("revision", 1) != 1:
+        reasons.append("reissued recommendation (original decision ID only)")
     if rec["action"] != "BUY":
         reasons.append(f"action {rec['action']} (BUY only)")
     if rec.get("source") is not None:
@@ -264,18 +304,12 @@ def _blocks(decisions: list[dict]) -> dict[str, list[str]]:
 
 def _placebo_alpha(book: PriceBook, ticker: str, emit_date: str, window: int, benchmark: str) -> Optional[float]:
     """치환 ticker 의 (emit, window) alpha — tracker 공식 미러 (BUY 전용)."""
-    entry = book.close(ticker, emit_date)
+    entry = book.close_on_or_before(ticker, emit_date)
     target = (date.fromisoformat(emit_date) + timedelta(days=window)).isoformat()
     exit_p = book.close_on_or_after(ticker, target)
-    b_entry = book.close(benchmark, emit_date)
+    b_entry = book.close_on_or_before(benchmark, emit_date)
     b_exit = book.close_on_or_after(benchmark, target)
-    # `None in (...)` 는 타입을 좁히지 못한다 — 아래 산술이 `float | None` 으로 남아
-    # 미래의 실수를 타입 체커가 못 잡는다. 명시 비교로 좁힌다 (동작 동일).
-    if entry is None or exit_p is None or b_entry is None or b_exit is None:
-        return None
-    if entry <= 0 or b_entry <= 0:
-        return None
-    return (exit_p - entry) / entry - (b_exit - b_entry) / b_entry
+    return excess_return(price_return(entry, exit_p), price_return(b_entry, b_exit))
 
 
 def _eligible_substitutes(
@@ -288,7 +322,8 @@ def _eligible_substitutes(
     """블록별 치환 후보 — 해당 블록의 모든 emit 일자에서 placebo alpha 계산 가능한
     US ticker (원 ticker·benchmark·pseudo 제외). 결정론 보장 위해 정렬 유지."""
     rows = query(
-        "SELECT DISTINCT ticker FROM prices ORDER BY ticker",
+        "SELECT DISTINCT ticker FROM prices WHERE date <= ? ORDER BY ticker",
+        (book.as_of,),
         db_path=db_path,
     )
     universe = [dict(r)["ticker"] for r in rows]
@@ -328,27 +363,22 @@ def ticker_block_placebo(
     window = int(mm["primary_window_days"])
     benchmark = str(mm["benchmark"])
 
-    observed = float(np.mean([d["alpha"] for d in sample.decisions]))
+    observed = math.fsum(d["alpha"] for d in sample.decisions) / sample.n
     blocks = _blocks(sample.decisions)
-    book = PriceBook(db_path=db_path)
+    book = PriceBook(db_path=db_path, as_of=sample.as_of)
     eligible = _eligible_substitutes(book, blocks, window, benchmark, db_path=db_path)
     skipped = sorted([t for t, c in eligible.items() if not c])
 
     rng = np.random.default_rng(seed)
     tickers = sorted(blocks.keys())  # 결정론 — dict 순회 아닌 정렬 순서
     null_means: list[float] = []
+    fixed_alphas = [d["alpha"] for d in sample.decisions if not eligible[d["ticker"]]]
     for _ in range(n_perm):
-        total, count = 0.0, 0
+        alphas = fixed_alphas.copy()
         for t in tickers:
             dates = blocks[t]
             cands = eligible[t]
             if not cands:
-                # 치환 불가 블록 — 실측 alpha 유지 (null 을 실측 쪽으로 끌어
-                # p 를 보수적으로 만든다; skipped_blocks 로 공시)
-                for d in sample.decisions:
-                    if d["ticker"] == t:
-                        total += d["alpha"]
-                        count += 1
                 continue
             sub = cands[int(rng.integers(len(cands)))]
             for dt in dates:
@@ -358,9 +388,8 @@ def ticker_block_placebo(
                     # ticker 만 남기므로 도달 불가. 건너뛰면 count 만 줄어 null 평균이
                     # 조용히 편향되므로, 계약이 깨지면 조용히 가지 말고 터뜨린다.
                     raise RuntimeError(f"placebo alpha 미해소: {sub} @ {dt} — eligible 계약 위반")
-                total += a
-                count += 1
-        null_means.append(total / count)
+                alphas.append(a)
+        null_means.append(math.fsum(alphas) / sample.n)
 
     ge = sum(1 for m in null_means if m >= observed)
     p = (1 + ge) / (n_perm + 1)
@@ -395,20 +424,55 @@ def adjudicate(
 ) -> dict:
     """3조건 통합 판정 리포트 (JSON-직렬화 가능 dict).
 
-    evaluation_date 이전 실행은 verdict='PROGRESS_REPORT' — §3.11 조기 승격 금지.
+    운영 원장·등록 설정의 기본 실행만 공식 판정을 낸다. 재생 및 설정 변경은 DIAGNOSTIC이다.
     """
     mm = _criteria()
-    today = as_of or today_kst()
-    n_perm = int(n_perm if n_perm is not None else mm["permutation_n"])
+    live_day = today_kst()
+    evaluation_date = str(mm["evaluation_date"])
+    cutoff = as_of or min(live_day, evaluation_date)
+    permutations = int(n_perm if n_perm is not None else mm["permutation_n"])
+    official_inputs = (
+        is_production()
+        and Path(os.path.realpath(db_path or db.DB_PATH)) == PRODUCTION_DB
+        and as_of is None
+        and permutations == int(mm["permutation_n"])
+        and seed == DEFAULT_SEED
+    )
+    sample = fetch_sample(db_path=db_path, as_of=cutoff)
+    report = _evaluate_sample(sample, mm, permutations, seed, db_path=db_path)
+    pre_evaluation = min(live_day, cutoff) < evaluation_date
+    verdict = report["verdict"]
+    if sample.n_ambiguous_publications:
+        verdict = "NOT_MEASURABLE"
+        report["reason"] = (
+            f"정산된 후보 {sample.n_ambiguous_publications}건의 최초 US BUY 발행 ID와 출처를 확인할 수 없어 판정을 보류한다."
+        )
+    report.update(
+        as_of=cutoff,
+        evaluation_date=evaluation_date,
+        pre_evaluation=pre_evaluation,
+        report_scope="production" if official_inputs else "diagnostic",
+        n_ambiguous_publications=sample.n_ambiguous_publications,
+        criteria_verdict_if_final=verdict,
+    )
+    if not official_inputs:
+        report["verdict"] = "DIAGNOSTIC"
+    elif pre_evaluation and verdict not in {"INVALID_STALE_BENCHMARK", "NO_SAMPLE"}:
+        report["verdict"] = "PROGRESS_REPORT"
+    else:
+        report["verdict"] = verdict
+    return report
 
-    sample = fetch_sample(db_path=db_path, as_of=today)
+
+def _evaluate_sample(sample: Sample, mm: dict, n_perm: int, seed: int, db_path: Optional[Path]) -> dict:
     missing_pct = sample.missing_rate_pct
     report: dict = {
-        "as_of": today,
+        "data_basis": "지정 원장의 발행일·만기·측정일·거래일 기준. 당시 데이터 판본의 재현에는 당시 스냅샷이 필요하다.",
         "criteria_source": "config/rules.yaml measurement_mode (§3.11 사전 고정)",
         "window_days": int(mm["primary_window_days"]),
         "benchmark": mm["benchmark"],
         "n": sample.n,
+        "n_missing_closed": sample.n_missing_closed,
         "min_n_required": int(mm["min_n_us_buy_decisions"]),
         "missing_rate_pct": None if missing_pct is None else round(missing_pct, 1),
         # 측정 프런티어 — 결측률이 "정산된 것만" 세므로, 프런티어가 멈추면 결측률이
@@ -417,8 +481,6 @@ def adjudicate(
         "settlement_lag_days": sample.settlement_lag_days,
         "max_settlement_lag_days": int(mm["max_settlement_lag_days"]),
         "missing_max_pct": int(mm["missing_outcome_max_pct"]),
-        "pre_evaluation": today < str(mm["evaluation_date"]),
-        "evaluation_date": mm["evaluation_date"],
     }
 
     # 정산 정지는 **표본 유무보다 앞**이다. 뒤에 두면 벤치마크가 얼어 확정 alpha 가 하나도
@@ -432,7 +494,6 @@ def adjudicate(
         report.update(
             {
                 "verdict": "INVALID_STALE_BENCHMARK",
-                "criteria_verdict_if_final": "INVALID_STALE_BENCHMARK",
                 # `None` 을 문자열에 그대로 흘리면 브리핑에 "프런티어 None" 이 찍힌다.
                 # 종가가 아예 없는 상태와 뒤처진 상태는 문장 자체를 나눈다.
                 "reason": (
@@ -440,7 +501,7 @@ def adjudicate(
                     if lag is None
                     else (
                         f"벤치마크 정산 프런티어 {sample.settled_through} — "
-                        f"기준일 {today} 대비 {lag}일 뒤처짐 (한도 {max_lag}일). 측정 중단."
+                        f"기준일 {sample.as_of} 대비 {lag}일 뒤처짐 (한도 {max_lag}일). 측정 중단."
                     )
                 ),
             }
@@ -448,7 +509,13 @@ def adjudicate(
         return report
 
     if sample.n == 0:
-        report.update({"verdict": "NO_SAMPLE", "reason": "표본 0건 (declared_date 이후 확정 alpha 없음)"})
+        if missing_pct is not None and missing_pct > float(mm["missing_outcome_max_pct"]):
+            report.update(
+                verdict="INVALID_MISSING",
+                reason=f"정산된 {sample.n_missing_closed}건 전체의 초과수익이 결측",
+            )
+        else:
+            report.update(verdict="NO_SAMPLE", reason="정산된 평가 표본 없음")
         return report
 
     perm = ticker_block_placebo(sample, n_perm=n_perm, seed=seed, db_path=db_path)
@@ -495,20 +562,21 @@ def adjudicate(
         verdict = "CRITERIA_MET"
     else:
         verdict = "CRITERIA_NOT_MET"
-    # 조기 승격 금지 — 판정일 이전엔 어떤 결과도 progress report 로만.
-    report["verdict"] = "PROGRESS_REPORT" if report["pre_evaluation"] else verdict
-    report["criteria_verdict_if_final"] = verdict
+    report["verdict"] = verdict
     return report
 
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="§3.11 decision-level alpha 판정 리포트 (#831)")
     parser.add_argument("--db", type=Path, default=None, help="DB 경로 (기본: production 원장 규약 — §3.11)")
+    parser.add_argument("--as-of", type=date.fromisoformat, help="포함할 마지막 날짜 (YYYY-MM-DD, 기본: KST 오늘)")
     parser.add_argument("--n-perm", type=int, default=None, help="순열 수 override (기본: config permutation_n)")
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED, help=f"순열 seed (기본 {DEFAULT_SEED}, 사전 고정)")
     args = parser.parse_args(argv)
 
-    report = adjudicate(db_path=args.db, n_perm=args.n_perm, seed=args.seed)
+    report = adjudicate(
+        db_path=args.db, n_perm=args.n_perm, seed=args.seed, as_of=args.as_of.isoformat() if args.as_of else None
+    )
     report.pop("null_means", None)
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

@@ -153,10 +153,15 @@ def _seed(db_path, ticker="ZZZZ"):
 class TestDealerRowsDoNotReachConvictionSignals:
     def test_smart_money_counts_only_conviction_holders(self, db_path):
         """`min(2, 보유 수)` 항이 딜러로 채워지면 거의 모든 티커에서 상수가 된다."""
+        from datetime import datetime
+        from unittest.mock import patch
+
+        from nuri.core.timezone import KST
         from nuri.trading.agents.smart_money import SmartMoneyAgent
 
         _seed(db_path)
-        verdict = SmartMoneyAgent().analyze("ZZZZ", db_path=db_path)
+        with patch("nuri.trading.agents.smart_money.kst_now", return_value=datetime(2026, 5, 20, tzinfo=KST)):
+            verdict = SmartMoneyAgent().analyze("ZZZZ", db_path=db_path)
 
         assert verdict.data_points["n_superinvestors"] == 1, "딜러 4곳이 확신 보유로 세어졌다"
 

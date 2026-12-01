@@ -250,7 +250,7 @@ class DecisionCompiler(Actor):
             status="emitted",
             run_id=ctx.run_id,
         )
-        self._publish_brief(decision_id, ticker, action, conviction, rationale, ctx.run_id)
+        self._publish_brief(decision_id, ticker, action, conviction, rationale, ctx.run_id, as_of_date)
         return ActorResult(
             output={
                 "decision_id": decision_id,
@@ -460,6 +460,7 @@ class DecisionCompiler(Actor):
         conviction: float,
         rationale: dict,
         run_id: str,
+        as_of_date: str,
     ) -> None:
         """emit 된 decision → #brief outbox stage (Codex Round 6, 2026-05-02).
 
@@ -471,6 +472,7 @@ class DecisionCompiler(Actor):
 
             payload = {
                 "kind": action,
+                "date": as_of_date,
                 "ticker": ticker,
                 "conviction": conviction,
                 "regime": f"top {rationale.get('regime_top_prob', 0):.2f}",

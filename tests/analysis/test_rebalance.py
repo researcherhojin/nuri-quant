@@ -327,3 +327,105 @@ class TestAnalyzeRebalanceEmpty:
         monkeypatch.setattr(mod, "query", lambda sql, *a, **kw: [])
         result = mod.analyze_rebalance()
         assert result.empty
+
+
+def test_optimizer_values_returns_and_shares_share_one_currency(db_path, monkeypatch):
+    from datetime import date, timedelta
+
+    from nuri.analysis import rebalance, risk
+    from nuri.core.db import get_db
+
+    # 원화 100,000원과 달러 100달러를 보유한다. 첫날 이후 환율만 2,000에서 1,000으로 변한다.
+    korean = "000001.KQ"
+    with get_db(db_path) as conn:
+        conn.executemany(
+            "INSERT INTO portfolio(account,ticker,quantity,currency,avg_price) VALUES('Alpha',?,1,?,?)",
+            [(korean, "KRW", 100_000), ("SYN", "USD", 100)],
+        )
+        for i in range(12):
+            day = (date(2025, 1, 1) + timedelta(days=i)).isoformat()
+            conn.executemany(
+                "INSERT INTO prices(ticker,date,close) VALUES(?,?,?)", [(korean, day, 100_000), ("SYN", day, 100)]
+            )
+    # 환율이 없으면 USD 분모와 거래 제안을 계산할 수 없다.
+    assert rebalance.analyze_rebalance(db_path=db_path).empty
+    assert risk.analyze_risk(db_path=db_path)["status"] == "NOT_MEASURABLE"
+    with get_db(db_path) as conn:
+        conn.executemany(
+            "INSERT INTO macro(indicator,date,value) VALUES('usd_krw',?,?)",
+            [
+                ("2025-01-01", 2000),
+                ("2025-01-02", 1000),
+            ],
+        )
+
+    class FixedOptimizer:
+        def __init__(self, returns):
+            assert returns[korean].iloc[0] == 1
+            assert returns["SYN"].eq(0).all()
+
+        def assets_stats(self, **kwargs):
+            pass
+
+        def rp_optimization(self, **kwargs):
+            return pd.DataFrame({"weights": [0.25, 0.75]}, index=[korean, "SYN"])
+
+    monkeypatch.setattr(rebalance.rp, "Portfolio", FixedOptimizer)
+    result = rebalance.analyze_rebalance(method="rp", db_path=db_path).set_index("ticker")
+    assert result.loc[korean, "current_weight"] == result.loc["SYN", "current_weight"] == 50
+    assert result.loc[korean, "trade_value_usd"] == -50
+    assert result.loc[korean, "trade_shares"] == -0.5
+    assert result.value_usd.sum() == 200
+
+
+@pytest.mark.parametrize("problem", ["no_prices", "missing_symbol", "invalid_close", "missing_fx"])
+def test_unpriced_held_asset_prevents_a_partial_return_panel(db_path, problem):
+    from nuri.analysis.portfolio_returns import daily_usd_returns
+
+    symbols = {"SYN", "SYN_KR"}
+    rows = [(ticker, f"2025-01-{day:02d}", 100 + day) for ticker in sorted(symbols) for day in (1, 2, 3)]
+    prices = pd.DataFrame(rows, columns=["ticker", "date", "close"])
+    if problem == "no_prices":
+        prices = prices.iloc[:0]
+    elif problem == "missing_symbol":
+        prices = prices[prices.ticker == "SYN"]
+    elif problem == "invalid_close":
+        prices.loc[(prices.ticker == "SYN") & (prices.date == "2025-01-02"), "close"] = 0
+    krw = {"SYN_KR"} if problem == "missing_fx" else set()
+    assert daily_usd_returns(prices, symbols, krw, db_path=db_path).empty
+
+
+def test_conflicting_account_currencies_block_risk_and_optimizer(db_path, caplog):
+    from nuri.analysis.rebalance import analyze_rebalance
+    from nuri.analysis.risk import analyze_risk
+    from nuri.core.db import get_db
+
+    with get_db(db_path) as conn:
+        conn.executemany(
+            "INSERT INTO portfolio(account,ticker,quantity,currency,avg_price) VALUES (?,'SYN',1,?,100)",
+            [("Alpha", "KRW"), ("Beta", "USD")],
+        )
+        conn.execute("INSERT INTO macro(indicator,date,value) VALUES ('usd_krw','2025-01-01',1000)")
+        conn.executemany(
+            "INSERT INTO prices(ticker,date,close) VALUES ('SYN',?,?)",
+            [(f"2025-01-{day:02d}", 100 + day) for day in range(1, 14)],
+        )
+    assert analyze_rebalance(db_path=db_path).empty
+    assert "가격 통화 불일치" in caplog.text
+    risk = analyze_risk(db_path=db_path)
+    assert risk["status"] == "NOT_MEASURABLE"
+    assert risk["portfolio_stop_triggered"] is None
+
+
+def test_short_history_produces_no_optimal_weights(db_path, caplog):
+    from nuri.analysis.rebalance import analyze_rebalance
+    from nuri.core.db import get_db
+
+    with get_db(db_path) as conn:
+        conn.execute("INSERT INTO portfolio(account,ticker,quantity,currency) VALUES ('Alpha','SYN',1,'USD')")
+        conn.executemany(
+            "INSERT INTO prices(ticker,date,close) VALUES ('SYN',?,?)",
+            [(f"2025-01-{day:02d}", 100 + day) for day in range(1, 11)],
+        )
+    assert analyze_rebalance(db_path=db_path).empty
+    assert "수익률 데이터 부족" in caplog.text

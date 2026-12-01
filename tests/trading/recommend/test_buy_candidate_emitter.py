@@ -693,6 +693,8 @@ def test_emit_above_threshold(db, cfg_path):
     assert len(res.candidates) == 1
     c = res.candidates[0]
     assert c.ticker == "STRONG"
+    with get_db(db) as conn:
+        assert c.close_date == conn.execute("SELECT MAX(date) FROM prices WHERE ticker=?", (c.ticker,)).fetchone()[0]
     assert c.score >= 70
     # entry≈135, stop=-7%, tp1=+21%, tp2=+42%
     assert c.stop == pytest.approx(c.entry * 0.93, abs=0.5)
@@ -755,6 +757,23 @@ def test_render_with_candidates():
     assert "Entry $400.0" in md
     assert "Stop $372.0" in md
     assert "Multi-factor 상위" in md
+
+
+@pytest.mark.parametrize(
+    ("ticker", "entry", "expected"),
+    [("000001.KS", 12500, "₩12,500"), ("000002.KQ", 930.93, "₩930.93"), ("SYN", 12500.25, "$12,500.25")],
+)
+def test_candidate_currency_in_all_price_displays(ticker, entry, expected):
+    from nuri.alerts.premarket_brief import format_brief_embed, format_brief_markdown
+
+    candidate = BuyCandidate(ticker, 80, 0, entry, entry, entry, entry, "test", {}, close_date="2026-07-10")
+    result = EmitResult(candidates=[candidate])
+    context = {"buy_candidates": result}
+    preview = format_brief_embed(context)
+    embed_text = next(field["value"] for field in preview["fields"] if "BUY Candidates" in field["name"])
+    for text, count in ((render_markdown(result), 4), (format_brief_markdown(context), 4), (embed_text, 3)):
+        assert text.count(expected) == count
+        assert "기준 종가 2026-07-10" in text
 
 
 def test_render_markdown_tp_label_derived_from_price():

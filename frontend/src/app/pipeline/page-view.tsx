@@ -25,6 +25,7 @@ import {
 import { ERRORS, PIPELINE as PL } from "@/lib/strings";
 import type { JsonValue } from "@/lib/types";
 import { summarizePayload } from "./helpers";
+import { DeliveryHistory } from "./delivery-history";
 import { isKeyOf } from "@/lib/utils";
 
 // design-review F-005: 6노드 선형 DAG 가 피치 300(행폭 ~1,680px)로 캔버스에 fit 되며
@@ -477,6 +478,8 @@ export default function PipelinePage() {
           <span>{PL.LEGEND_RUNNING}</span>
         </div>
       </div>
+
+      <DeliveryHistory />
 
       {/* ── Event Timeline + Gate Conditions ── */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">

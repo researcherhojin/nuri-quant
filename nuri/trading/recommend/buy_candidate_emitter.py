@@ -29,11 +29,12 @@ import logging
 import math
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import yaml
 
 from nuri.core.db import DatabaseError, OperationalError, query_df
+from nuri.core.fx import format_quote_price
 from nuri.core.rules import VIX_BLOCK_ABOVE, VIX_CAUTION_ABOVE
 from nuri.core.timezone import kst_now
 from nuri.quant.factors.relative_strength import leadership_snapshot
@@ -47,6 +48,15 @@ CONFIG_PATH = Path(__file__).parent.parent.parent.parent / "config" / "buy_signa
 # 레버리지/인버스 ETF (스윙 전용 — BUY 후보에서 제외)는 config/buy_signals.yaml 의
 # exclude_etfs 가 source of truth (#761). SIEGE hard-ban(rules.yaml banned_etfs)과는
 # 목적이 다르다(BUY 제외 ≠ 인증 차단).
+
+
+class PriceSnapshot(TypedDict):
+    close: float
+    close_date: str
+    ret_5d: float
+    high_30d: float
+    low_30d: float
+    breakout_pct: float
 
 
 @dataclass
@@ -66,6 +76,7 @@ class BuyCandidate:
     # 논지 원장 Surface (#1165): active thesis 가 있으면 "v{n} {stance}", 없으면 None.
     # Surface 등급만 — 논지 없는 후보를 막지 않는다 (hard 승격은 STRATEGY PR, §2.6).
     thesis: str | None = None
+    close_date: str | None = None
 
 
 @dataclass
@@ -210,10 +221,10 @@ def _get_factor_scores(db_path=None) -> dict[str, dict[str, float]]:
     }
 
 
-def _get_price_signals(db_path=None) -> dict[str, dict[str, float]]:
+def _get_price_signals(db_path=None) -> dict[str, PriceSnapshot]:
     """Compute 5d return + 30d high/low + current close from prices table.
 
-    Returns ticker → {close, ret_5d, high_30d, low_30d, breakout_pct}.
+    The cutoff date is the date of each ticker's latest closing price.
     """
     df = query_df(
         """SELECT ticker, date, close
@@ -224,7 +235,7 @@ def _get_price_signals(db_path=None) -> dict[str, dict[str, float]]:
     )
     if df.empty:
         return {}
-    out: dict[str, dict[str, float]] = {}
+    out: dict[str, PriceSnapshot] = {}
     for ticker_raw, grp in df.groupby("ticker"):
         ticker = str(ticker_raw)
         if len(grp) < 6:
@@ -245,6 +256,7 @@ def _get_price_signals(db_path=None) -> dict[str, dict[str, float]]:
         breakout_pct = (last / prior_high - 1.0) * 100.0 if prior_high else 0.0
         out[ticker] = {
             "close": last,
+            "close_date": str(grp["date"].iloc[-1]),
             "ret_5d": ret_5d,
             "high_30d": high_30d,
             "low_30d": low_30d,
@@ -326,7 +338,7 @@ def _get_regime(db_path=None) -> tuple[str, float | None]:
 def _score_ticker(
     ticker: str,
     factor: dict[str, float],
-    price: dict[str, float],
+    price: PriceSnapshot | dict[str, float],
     rsi: float | None,
     weights: dict[str, float],
     rs_rank: float | None = None,
@@ -402,7 +414,7 @@ def _score_ticker(
     }
 
 
-def _build_why_now(sources: dict[str, float], price: dict[str, float], rsi: float | None) -> str:
+def _build_why_now(sources: dict[str, float], price: PriceSnapshot | dict[str, float], rsi: float | None) -> str:
     """Single-sentence catalyst from strongest source.
 
     P2 leadership shadow 채널(rs_rank/dollar_volume)은 weight=0 이므로 why_now 후보에서
@@ -457,7 +469,7 @@ class TickerEvaluation:
     # emit 의 `skipped` 사유 문자열 (held/cooldown/leverage_etf 만 — no_price 는 emit 이 조용히 건너뛴다)
     skip_reason: str | None = None
     # emit 이 entry·why-now 를 만드는 데 쓰는 원재료 (채점된 종목만)
-    price: dict[str, float] | None = None
+    price: PriceSnapshot | dict[str, float] | None = None
     rsi: float | None = None
 
 
@@ -604,7 +616,7 @@ def emit_buy_candidates(
     threshold = ev.threshold
     assert threshold is not None  # 차단되지 않은 평가는 항상 임계를 갖는다 (evaluate_universe)
 
-    scored: list[tuple[str, float, dict[str, float], dict[str, float], float | None]] = []
+    scored: list[tuple[str, float, dict[str, float], PriceSnapshot | dict[str, float], float | None]] = []
     for ticker, t in ev.tickers.items():
         if t.skip_reason:
             result.skipped[ticker] = t.skip_reason
@@ -657,12 +669,14 @@ def emit_buy_candidates(
     for ticker, score, sources, price, _rsi in top:
         per_pct = total_pct * (score / sum_score) if sum_score > 0 else 0
         entry = price["close"]
+        close_date = price.get("close_date")
         candidates.append(
             BuyCandidate(
                 ticker=ticker,
                 score=round(score, 1),
                 deploy_pct=round(per_pct * 100.0, 2),
                 entry=round(entry, 2),
+                close_date=close_date if isinstance(close_date, str) else None,
                 stop=round(entry * (1 + risk.get("stop_pct", -7.0) / 100.0), 2),
                 tp1=round(entry * (1 + risk.get("tp1_pct", 20.0) / 100.0), 2),
                 tp2=round(entry * (1 + risk.get("tp2_pct", 40.0) / 100.0), 2),
@@ -675,6 +689,20 @@ def emit_buy_candidates(
     result.candidates = candidates
     result.total_deploy_pct = round(total_pct * 100.0, 1)
     return result
+
+
+def format_candidate_levels(candidate: BuyCandidate, *, percentages: bool = False, include_tp2: bool = True) -> str:
+    levels = [("Entry", candidate.entry), ("Stop", candidate.stop), ("TP1", candidate.tp1)]
+    if include_tp2:
+        levels.append(("TP2", candidate.tp2))
+    rendered = []
+    for label, price in levels:
+        level = f"{label} {format_quote_price(price, candidate.ticker, theoretical=True)}"
+        if percentages and label != "Entry" and candidate.entry > 0:
+            level += f" ({(price / candidate.entry - 1) * 100:+.0f}%)"
+        rendered.append(level)
+    date = getattr(candidate, "close_date", None) or "날짜 미상"
+    return f"기준 종가 {date} · 이론 가격 · " + " / ".join(rendered)
 
 
 def render_markdown(result: EmitResult) -> str:
@@ -693,14 +721,7 @@ def render_markdown(result: EmitResult) -> str:
         lines.append("")
         lines.append(f"{i}. **{c.ticker}** — score {c.score}/100, deploy {c.deploy_pct}%")
         lines.append(f"   - Why now: {c.why_now}")
-        if c.entry > 0:
-            lines.append(
-                f"   - Entry ${c.entry} / Stop ${c.stop} ({(c.stop / c.entry - 1) * 100:+.0f}%) / "
-                f"TP1 ${c.tp1} ({(c.tp1 / c.entry - 1) * 100:+.0f}%) / "
-                f"TP2 ${c.tp2} ({(c.tp2 / c.entry - 1) * 100:+.0f}%)"
-            )
-        else:
-            lines.append(f"   - Entry ${c.entry} / Stop ${c.stop} / TP1 ${c.tp1} / TP2 ${c.tp2}")
+        lines.append(f"   - {format_candidate_levels(c, percentages=True)}")
         src = " · ".join(f"{k}={v:.0f}" for k, v in c.sources.items())
         lines.append(f"   - Sources: {src}")
         # 논지 Surface (#1165) — 정보 노출만, 매수를 막지 않는다

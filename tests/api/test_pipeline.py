@@ -665,3 +665,86 @@ class TestPipelineHeartbeatPath:
         path = pipe_mod._get_heartbeat_path()
         assert "data" in str(path)
         assert ".scheduler_heartbeat" in str(path)
+
+
+class TestDeliveryHistory:
+    path = "/api/pipeline/deliveries"
+
+    def test_lookup_is_filtered_private_and_shows_attempts_in_kst(self, client, db_path):
+        from urllib.parse import quote
+
+        key = "decision:합성-표본"
+        with get_db(db_path) as conn:
+            row = conn.execute(
+                """INSERT INTO discord_outbox
+                   (channel, payload_json, dedupe_key, last_error, attempt_count, status, created_at, scheduled_for)
+                   VALUES ('brief', '{"private":"payload-marker"}', ?, 'error-marker', 2, 'delivery_unknown',
+                           '2026-11-30 16:15:00', 'invalid-private-value')""",
+                (key,),
+            ).lastrowid
+            assert row is not None
+            conn.executemany(
+                """INSERT INTO discord_outbox_attempts(outbox_id, attempt, claimed_at, started_at, finished_at, outcome)
+                   VALUES (?, ?, '2026-11-30 16:16:00', ?, '2026-11-30 16:18:00', ?)""",
+                [(row, 1, None, "released"), (row, 2, "2026-11-30 16:17:00", "delivery_unknown")],
+            )
+            conn.execute("INSERT INTO discord_outbox(channel, payload_json) VALUES ('ops', '{}')")
+
+        params = {"outbox_id": row, "channel": "brief", "status": "delivery_unknown", "limit": 1}
+        response = client.get(self.path, params=params, headers={"X-Outbox-Key": quote(key)})
+        assert response.status_code == 200
+        assert "no-store" in response.headers["Cache-Control"]
+        data = response.json()
+        assert data["count"] == 1
+        item = data["deliveries"][0]
+        assert set(item) == {
+            "id",
+            "channel",
+            "status",
+            "priority",
+            "created_at",
+            "scheduled_for",
+            "expires_at",
+            "sent_at",
+            "attempt_count",
+            "attempts",
+        }
+        assert (item["id"], item["created_at"], item["scheduled_for"], item["sent_at"]) == (
+            row,
+            "2026-12-01T01:15:00+09:00",
+            None,
+            None,
+        )
+        assert [(a["attempt"], a["outcome"], a["started_at"]) for a in item["attempts"]] == [
+            (1, "released", None),
+            (2, "delivery_unknown", "2026-12-01T01:17:00+09:00"),
+        ]
+        assert all(
+            set(a) == {"attempt", "outcome", "claimed_at", "started_at", "finished_at"} for a in item["attempts"]
+        )
+        for marker in ("payload-marker", "error-marker", "invalid-private-value", key):
+            assert marker not in response.text
+        for changed in ({"channel": "ops"}, {"status": "sent"}, {"outbox_id": row + 1}):
+            assert (
+                client.get(self.path, params=params | changed, headers={"X-Outbox-Key": quote(key)}).json()["count"]
+                == 0
+            )
+        assert client.get(self.path, headers={"X-Outbox-Key": "different-key"}).json() == {"count": 0, "deliveries": []}
+        assert client.get(self.path, params={"limit": 1}).json()["deliveries"][0]["channel"] == "ops"
+
+    def test_invalid_lookup_and_unavailable_ledger(self, client, monkeypatch):
+        from nuri.core.db import DatabaseError, discord_outbox_ops
+
+        for bad in ({"limit": 101}, {"status": "ok"}, {"channel": "somewhere"}, {"outbox_id": 2**63}):
+            assert client.get(self.path, params=bad).status_code == 422
+        response = client.get(self.path, headers={"X-Outbox-Key": "s" * 4097})
+        assert response.status_code == 400
+        assert "sss" not in response.text
+
+        def unavailable(**kwargs):
+            raise DatabaseError("private-diagnostic")
+
+        monkeypatch.setattr(discord_outbox_ops, "list_outbox_deliveries", unavailable)
+        response = client.get(self.path)
+        assert response.status_code == 503
+        assert "private-diagnostic" not in response.text

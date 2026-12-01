@@ -261,12 +261,14 @@ describe("DecisionsPage", () => {
           pnl_60d: null, pnl_90d: null, outcome: "success", reasoning: null },
       ],
       count: 2,
-      summary: { total: 3, pending: 1, success: 1, failure: 1, neutral: 0 },
+      summary: { total: 6, pending: 1, success: 1, failure: 1, neutral: 0, untracked: 3 },
     });
     const { default: DecisionsPage } = await import("@/app/decisions/page-view");
     await act(async () => { render(await DecisionsPage()); });
     // 1 success / 2 completed = 50%
     expect(screen.getByText("50%")).toBeInTheDocument();
+    expect(screen.getByTestId("rate")).toHaveTextContent("2 / 6");
+    expect(screen.getByTestId("rate")).toHaveTextContent("성과 추적 제외 3");
     // #1216: outcome 은 intent 태그 (성공/실패) + 판정 기준일 — BUY/SELL 배지 오매핑 폐지.
     // 필터 칩에도 "성공" 텍스트가 있으므로 행 범위로 단정한다.
     const rows = screen.getAllByTestId("decisions-row");

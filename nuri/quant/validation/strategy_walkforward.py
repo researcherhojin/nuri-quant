@@ -62,7 +62,7 @@ def _max_drawdown(returns: np.ndarray) -> float:
     if r.size == 0:
         return 0.0
     cum = np.cumprod(1.0 + r)
-    peak = np.maximum.accumulate(cum)
+    peak = np.maximum(np.maximum.accumulate(cum), 1.0)
     return float((cum / peak - 1.0).min())
 
 

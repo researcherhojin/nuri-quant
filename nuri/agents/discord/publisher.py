@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 import httpx
 from dotenv import load_dotenv
@@ -62,6 +63,14 @@ class PublishResult:
     http_status: Optional[int]
     retry_count: int
     error: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class OutboxDelivery:
+    state: Literal["sent", "failed", "delivery_unknown"]
+    http_status: int | None = None
+    error: str | None = None
+    message_id: str | None = None
 
 
 class DiscordPublisher:
@@ -119,6 +128,61 @@ class DiscordPublisher:
             run_id=run_id,
             decision_id=decision_id,
         )
+
+    def publish_outbox_embed(
+        self, channel: Channel, embed: dict[str, Any], *, actor_name: str, run_id: str, db_path: Path | None = None
+    ) -> OutboxDelivery:
+        """원장에 기록된 시도당 한 번만 전송하고 Discord 메시지 ID로 수신을 확인한다."""
+        url = self._resolve_url(channel)
+        if url:
+            payload = self._enrich_embed_payload({"embeds": [embed]}, actor_name)
+            delivery = self._send_outbox_once(url, payload)
+        else:
+            delivery = OutboxDelivery("failed", error="webhook missing")
+
+        log_agent_message(
+            channel=channel.value,
+            content_preview=embed.get("title", "") + " | " + (embed.get("description") or ""),
+            actor_name=actor_name,
+            run_id=run_id,
+            http_status=delivery.http_status,
+            error_message=delivery.error,
+            db_path=db_path,
+        )
+        return delivery
+
+    def _send_outbox_once(self, url: str, payload: dict[str, Any]) -> OutboxDelivery:
+        try:
+            target = httpx.URL(url).copy_set_param("wait", "true")
+            with httpx.Client(timeout=self.timeout) as client:
+                response = client.post(target, json=payload)
+        except (
+            httpx.InvalidURL,
+            httpx.UnsupportedProtocol,
+            httpx.ConnectError,
+            httpx.ConnectTimeout,
+            httpx.PoolTimeout,
+        ) as exc:
+            return OutboxDelivery("failed", error=type(exc).__name__)
+        except httpx.HTTPError as exc:
+            return OutboxDelivery("delivery_unknown", error=type(exc).__name__)
+
+        status = response.status_code
+        if status in (400, 401, 403, 404, 405, 413, 415, 429):
+            return OutboxDelivery("failed", status, f"HTTP {status}")
+        if status == 200:
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            message_id = body.get("id") if isinstance(body, dict) else None
+            if (
+                isinstance(message_id, str)
+                and re.fullmatch(r"[1-9][0-9]{0,19}", message_id)
+                and int(message_id) < 2**64
+            ):
+                return OutboxDelivery("sent", status, message_id=message_id)
+        return OutboxDelivery("delivery_unknown", status, f"unconfirmed delivery (HTTP {status})")
 
     # ─── public async API ───
     async def apublish_text(

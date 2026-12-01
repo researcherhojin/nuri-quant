@@ -67,6 +67,10 @@ def patched_db(db_path):
             side_effect=make_redirect(db_module.log_decision_outcome),
         ),
         patch(
+            "nuri.agents.actors.forward_outcome_tracker.settle_pending_benchmarks",
+            side_effect=make_redirect(db_module.settle_pending_benchmarks),
+        ),
+        patch(
             "nuri.agents.actors.forward_outcome_tracker.query",
             side_effect=make_redirect(db_module.query),
         ),
@@ -79,8 +83,8 @@ def patched_db(db_path):
             side_effect=make_redirect(db_module.reject_hypothesis),
         ),
         patch(
-            "nuri.agents.actors.forward_outcome_tracker.log_decision",
-            side_effect=make_redirect(db_module.log_decision),
+            "nuri.agents.actors.forward_outcome_tracker.backfill_agent_decisions_from_recommendations",
+            side_effect=make_redirect(db_module.backfill_agent_decisions_from_recommendations),
         ),
     ]
     for p in patches:
@@ -752,6 +756,101 @@ class TestInputValidation:
 
 
 class TestActionScan:
+    @pytest.mark.parametrize(("side", "mode", "sign"), [("BUY", "scan", 1), ("SELL", "track_one", -1)])
+    def test_late_benchmark_settles_original_return_once(self, patched_db, monkeypatch, side, mode, sign):
+        import json
+
+        from nuri.agents.actors import forward_outcome_tracker as tracker
+        from nuri.core.db import get_db
+
+        day = "2026-04-27"
+        monkeypatch.setattr(tracker, "today_kst", lambda: day)
+        _seed_decision(patched_db, decision_id="dc-late", ticker="SYN", action=side)
+        _seed_prices(
+            patched_db,
+            [("SYN", "2026-04-20", 100), ("SYN", day, 110), ("SPY", "2026-04-20", 100), ("SPY", "2026-04-28", 103)],
+        )
+        payload = (
+            {"action": "scan", "windows": [7]}
+            if mode == "scan"
+            else {
+                "action": "track_one",
+                "decision_id": "dc-late",
+                "observation_window": 7,
+            }
+        )
+
+        def stored():
+            return query("SELECT * FROM decision_outcomes WHERE decision_id='dc-late'", db_path=patched_db)[0]
+
+        ForwardOutcomeTracker().run(payload)
+        initial = stored()
+        assert initial["realized_return"] == pytest.approx(sign * 0.10)
+        assert initial["alpha"] is None and initial["benchmark_return"] is None
+        ForwardOutcomeTracker().run(payload)
+        assert stored() == initial
+
+        with get_db(patched_db) as conn:
+            conn.execute("UPDATE prices SET close=50 WHERE ticker='SYN' AND date=?", (day,))
+        day = "2026-04-28"
+        if mode == "scan":
+            # 최근 추천 한 건만 스캔해도 이전 판본의 미정산 벤치마크는 회복된다.
+            _seed_decision(patched_db, decision_id="dc-newer", ticker="SYN_NEW", as_of_date=day)
+            with get_db(patched_db) as conn:
+                conn.execute("UPDATE agent_decisions SET created_at='2026-04-20' WHERE decision_id='dc-late'")
+            payload["max_decisions"] = 1
+        with patch.object(ForwardOutcomeTracker, "_trigger_hypothesis_update") as trigger:
+            ForwardOutcomeTracker().run(payload)
+        trigger.assert_not_called()
+        final = stored()
+        for key in (
+            "decision_id",
+            "observation_window",
+            "entry_price",
+            "exit_price",
+            "realized_return",
+            "hit_threshold",
+            "hypothesis_validation",
+            "created_at",
+        ):
+            assert final[key] == initial[key]
+        assert final["benchmark_return"] == pytest.approx(sign * 0.03)
+        assert final["alpha"] == pytest.approx(sign * 0.07)
+        assert final["tracked_as_of_date"] == day
+        assert json.loads(final["notes"].splitlines()[-1])["realized_tracked_as_of_date"] == "2026-04-27"
+        ForwardOutcomeTracker().run(payload)
+        assert stored() == final
+
+    def test_future_asset_close_and_invalid_benchmark_do_not_settle(self, patched_db, monkeypatch):
+        from nuri.agents.actors import forward_outcome_tracker as tracker
+        from nuri.core.db import get_db
+
+        day = "2026-04-27"
+        monkeypatch.setattr(tracker, "today_kst", lambda: day)
+        _seed_decision(patched_db, decision_id="dc-future", ticker="SYN")
+        _seed_prices(
+            patched_db,
+            [("SYN", "2026-04-20", 100), ("SYN", "2026-04-28", 110), ("SPY", "2026-04-20", 100), ("SPY", day, 0)],
+        )
+        actor = ForwardOutcomeTracker()
+        payload = {"action": "scan", "windows": [7]}
+        actor.run(payload)
+
+        def stored():
+            return query("SELECT * FROM decision_outcomes WHERE decision_id='dc-future'", db_path=patched_db)[0]
+
+        assert stored()["realized_return"] is None
+        day = "2026-04-28"
+        actor.run(payload)
+        original = stored()
+        assert original["alpha"] is None and original["realized_return"] == pytest.approx(0.1)
+        assert actor.run(payload).output["n_benchmarks_completed"] == 0
+        assert original == stored()
+        with get_db(patched_db) as conn:
+            conn.execute("UPDATE prices SET close=102 WHERE ticker='SPY' AND date='2026-04-27'")
+        assert actor.run(payload).output["n_benchmarks_completed"] == 1
+        assert stored()["alpha"] == pytest.approx(0.08)
+
     def test_scan_empty_db(self, patched_db):
         result = ForwardOutcomeTracker().run({"action": "scan"})
         assert result.outcome == Outcome.PASS

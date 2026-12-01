@@ -32,7 +32,9 @@ from nuri.agents.discord.outbox import (
     stage_brief,
     stage_incident,
 )
+from nuri.agents.discord.publisher import OutboxDelivery
 from nuri.core.db import (
+    begin_outbox_delivery,
     claim_pending_outbox,
     init_db,
     mark_outbox_failed,
@@ -203,6 +205,8 @@ def test_mark_sent_only_with_correct_token(db_path):
     stage_outbox("ops", {"x": 1}, db_path=db_path)
     token1, rows = claim_pending_outbox("ops", db_path=db_path)
     assert mark_outbox_sent([rows[0]["id"]], "wrong-token", db_path=db_path) == 0
+    assert mark_outbox_sent([rows[0]["id"]], token1, db_path=db_path) == 0
+    assert begin_outbox_delivery([rows[0]["id"]], token1, db_path=db_path)
     assert mark_outbox_sent([rows[0]["id"]], token1, db_path=db_path) == 1
 
 
@@ -461,7 +465,7 @@ def test_dispatcher_brief_high_priority_bypasses_quiet_period(patched_db):
         db_path=patched_db,
     )
     mock_pub = MagicMock()
-    mock_pub.publish_embed.return_value = MagicMock(ok=True, http_status=204, error=None)
+    mock_pub.publish_outbox_embed.return_value = OutboxDelivery("sent", 200, message_id="12345")
     with patch("nuri.agents.discord.publisher.DiscordPublisher", return_value=mock_pub):
         result = ChannelDispatcher().run({"channel": "brief", "db_path": patched_db})
     assert result.outcome == Outcome.PASS
@@ -471,7 +475,7 @@ def test_dispatcher_brief_high_priority_bypasses_quiet_period(patched_db):
 def test_dispatcher_force_bypass(patched_db):
     stage_brief({"kind": "BUY", "ticker": "TST_A", "conviction": 0.8}, db_path=patched_db)
     mock_pub = MagicMock()
-    mock_pub.publish_embed.return_value = MagicMock(ok=True, http_status=204, error=None)
+    mock_pub.publish_outbox_embed.return_value = OutboxDelivery("sent", 200, message_id="12345")
     with patch("nuri.agents.discord.publisher.DiscordPublisher", return_value=mock_pub):
         result = ChannelDispatcher().run({"channel": "brief", "force": True, "db_path": patched_db})
     assert result.output.get("marked_sent_n") == 1
@@ -486,7 +490,7 @@ def test_dispatcher_no_pending_passes(patched_db):
 def test_dispatcher_ops_does_not_quiet_period(patched_db):
     stage_outbox("ops", {"kind": "freshness_warn", "summary": "x"}, db_path=patched_db)
     mock_pub = MagicMock()
-    mock_pub.publish_embed.return_value = MagicMock(ok=True, http_status=204, error=None)
+    mock_pub.publish_outbox_embed.return_value = OutboxDelivery("sent", 200, message_id="12345")
     with patch("nuri.agents.discord.publisher.DiscordPublisher", return_value=mock_pub):
         result = ChannelDispatcher().run({"channel": "ops", "db_path": patched_db})
     assert result.output.get("marked_sent_n") == 1
@@ -495,7 +499,7 @@ def test_dispatcher_ops_does_not_quiet_period(patched_db):
 def test_dispatcher_publish_failure_marks_failed(patched_db):
     stage_outbox("ops", {"kind": "x", "summary": "y"}, db_path=patched_db)
     mock_pub = MagicMock()
-    mock_pub.publish_embed.return_value = MagicMock(ok=False, http_status=500, error="server error")
+    mock_pub.publish_outbox_embed.return_value = OutboxDelivery("failed", 429, "HTTP 429")
     with patch("nuri.agents.discord.publisher.DiscordPublisher", return_value=mock_pub):
         result = ChannelDispatcher().run({"channel": "ops", "db_path": patched_db})
     assert result.outcome == Outcome.WARN
@@ -511,7 +515,7 @@ def test_dispatcher_quiet_period_dispatches_after_age(patched_db):
     with get_db(patched_db) as conn:
         conn.execute("UPDATE discord_outbox SET created_at = datetime('now','-2 minutes')")
     mock_pub = MagicMock()
-    mock_pub.publish_embed.return_value = MagicMock(ok=True, http_status=204, error=None)
+    mock_pub.publish_outbox_embed.return_value = OutboxDelivery("sent", 200, message_id="12345")
     with patch("nuri.agents.discord.publisher.DiscordPublisher", return_value=mock_pub):
         result = ChannelDispatcher().run({"channel": "brief", "db_path": patched_db})
     assert result.output.get("marked_sent_n") == 1

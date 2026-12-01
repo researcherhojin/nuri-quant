@@ -161,8 +161,9 @@ class TestNoBehaviourChange:
 
     def test_all_abstained_does_not_divide_by_zero(self):
         r = _build_consensus(
-            "TEST", [v("crypto", "HOLD", 0, abstained=True), v("retail", "HOLD", 0, abstained=True)], WEIGHTS
+            "TEST", [v("crypto", "HOLD", 30, abstained=True), v("retail", "HOLD", 0, abstained=True)], WEIGHTS
         )
+        assert r.final_action == "UNKNOWN"
         assert r.agreement_rate == 0
         assert r.scoring_detail is not None
         assert r.scoring_detail["panel_coverage"] == 0.0

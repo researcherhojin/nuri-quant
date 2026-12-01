@@ -441,3 +441,58 @@ class TestCli:
         with pytest.raises(SystemExit) as exc:
             runpy.run_module("nuri.agents.discord.publisher", run_name="__main__")
         assert exc.value.code == 2
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        (httpx.Response(200, json={"id": "12345"}), "sent"),
+        (httpx.Response(429), "failed"),
+        (httpx.ConnectTimeout("private endpoint"), "failed"),
+        (httpx.ConnectError("private endpoint"), "failed"),
+        (httpx.PoolTimeout("private endpoint"), "failed"),
+        (httpx.WriteTimeout("private endpoint"), "delivery_unknown"),
+        (httpx.ReadError("private endpoint"), "delivery_unknown"),
+        (httpx.RemoteProtocolError("private endpoint"), "delivery_unknown"),
+        (httpx.Response(502, text="private upstream body"), "delivery_unknown"),
+        (httpx.Response(302), "delivery_unknown"),
+        (httpx.Response(204), "delivery_unknown"),
+        (httpx.Response(200, content=b"invalid"), "delivery_unknown"),
+        (httpx.Response(200, json=[]), "delivery_unknown"),
+        (httpx.Response(200, json={}), "delivery_unknown"),
+        (httpx.Response(200, json={"id": "private id"}), "delivery_unknown"),
+        (httpx.Response(200, json={"id": "0"}), "delivery_unknown"),
+        (httpx.Response(200, json={"id": str(2**64)}), "delivery_unknown"),
+    ],
+)
+def test_outbox_classifies_receipt_without_replay_or_sensitive_diagnostics(monkeypatch, db_path, response, expected):
+    monkeypatch.setenv(Channel.OPS.env_var, "https://example.invalid/")
+    with patch("httpx.Client") as mock_client:
+        post = mock_client.return_value.__enter__.return_value.post
+        if isinstance(response, Exception):
+            post.side_effect = response
+        else:
+            post.return_value = response
+        result = DiscordPublisher().publish_outbox_embed(
+            Channel.OPS, {"title": "fixture"}, actor_name="fixture", run_id="fixture", db_path=db_path
+        )
+
+    post.assert_called_once()
+    assert result.state == expected
+    assert "private" not in (result.error or "")
+    assert result.message_id == ("12345" if expected == "sent" else None)
+    audit = query("SELECT retry_count, error_message FROM agent_messages", db_path=db_path)
+    assert len(audit) == 1
+    assert audit[0]["retry_count"] == 0
+    assert audit[0]["error_message"] == result.error
+
+
+def test_outbox_without_endpoint_definitely_did_not_send(monkeypatch, db_path):
+    monkeypatch.delenv(Channel.OPS.env_var, raising=False)
+    with patch("httpx.Client") as client:
+        result = DiscordPublisher().publish_outbox_embed(
+            Channel.OPS, {}, actor_name="fixture", run_id="fixture", db_path=db_path
+        )
+    assert result.state == "failed"
+    assert result.http_status is None
+    client.assert_not_called()

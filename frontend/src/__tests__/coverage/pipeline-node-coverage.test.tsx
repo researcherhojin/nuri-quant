@@ -10,7 +10,7 @@
  * intercepts at ReactFlow level).
  */
 import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from "vitest";
-import { render, screen, act, waitFor, within } from "@testing-library/react";
+import { render, screen, act, fireEvent, waitFor, within } from "@testing-library/react";
 import { PIPELINE as PL } from "@/lib/strings";
 import type { ComponentType, ReactNode } from "react";
 
@@ -176,7 +176,12 @@ describe("Pipeline — PipelineNode rendering", () => {
 
     // 노드가 실제로 렌더된 뒤에 본다 — 렌더 전이면 "버튼 0개" 가 공허하게 참이다
     await waitFor(() => expect(screen.getByText("timeout: consensus failed after 60s")).toBeInTheDocument());
-    expect(screen.queryAllByRole("button")).toHaveLength(0);
+    expect(within(screen.getByTestId("react-flow")).queryAllByRole("button")).toHaveLength(0);
+    const search = screen.getByRole("button", { name: PL.DELIVERY.SEARCH });
+
+    expect(screen.getAllByRole("button")).toEqual([search]);
+    await act(async () => { fireEvent.click(search); });
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/api/pipeline/deliveries"), expect.anything());
 
     await act(async () => { await vi.advanceTimersByTimeAsync(10_500); });
     const postCalls = fetchMock.mock.calls.filter((c: unknown[]) => (c[1] as RequestInit | undefined)?.method === "POST");

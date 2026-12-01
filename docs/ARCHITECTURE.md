@@ -80,14 +80,22 @@ The diagram shows the main path. The table lists each step's inputs and outputs;
 
 **BUY candidates.** Candidates outside the portfolio come from a different job: the pre-market brief, scheduled in `US/Eastern`, scores the latest `factors` snapshot under the gates in `config/buy_signals.yaml` and `config/rules.yaml` (`vix_gate`), writes the emitted candidates to `recommendations` with `source='buy_candidate_emitter'`, records the run in `candidate_runs` and `candidate_ledger` (one `candidate_runs` row per day, also when the run is blocked), and posts the brief to Discord.
 
-**Deliver.** The pre-market brief, the daily report and the holdings monitor post straight to the `DISCORD_WEBHOOK_URL` webhook. The post-market briefs, the monthly alpha report and collector-failure alerts are staged in `discord_outbox` and posted by the channel dispatcher jobs to per-channel webhooks. The dashboard reads the API (see [Dashboard API](#dashboard-api-projection-based-5s)); AI clients read the MCP server (see [MCP Integration](#mcp-integration)).
+**Deliver.** The pre-market brief, the daily report and the holdings monitor post directly using `DISCORD_WEBHOOK_BRIEF` with `DISCORD_WEBHOOK_URL` as fallback. The post-market briefs, the monthly alpha report and collector-failure alerts are staged in `discord_outbox` and posted by the channel dispatcher jobs to per-channel webhooks. The dashboard reads the API (see [Dashboard API](#dashboard-api-projection-based-5s)); AI clients read the MCP server (see [MCP Integration](#mcp-integration)).
+
+**Delivery history.** Look up the outbox number in a Discord digest footer under **Pipeline → Discord delivery history** to see each attempt and its timestamps. The dispatcher records `sent` after Discord returns a message ID. If the response or local acknowledgement is lost after the send starts, `delivery_unknown` stops automatic replay. Check the Discord channel for the outbox number. The migration preserves previously claimed or failed rows as unknown because their remote outcome cannot be recovered. Historical attempt timestamps are unavailable.
+
+Daily investment and risk cards and post-market briefs expire at the next Korean midnight after their issue date. Replaying an old decision retains its original issue date. This deadline controls notification delivery. Monthly research reports keep their separate publication policy. Direct webhook messages are outside this history.
+
+For the v80 rollout, stop existing dispatchers and take a consistent snapshot with `make backup` before migration. Restoring a snapshot can requeue messages Discord received after the backup. Reconcile the queue with channel history before restarting dispatch.
 
 **Track.** Outcome jobs grade what was recommended:
 
 - `recommendation_outcomes` fills `recommendations.outcome_{7,14,21,30,60,90}d` with raw returns for every row with an entry price, and sets the hit flags from the 30-day outcome.
 - `decision_pnl` fills `decisions.pnl_{7,30,60,90}d` and sets `decisions.outcome` at 90 days.
-- `alpha_tracking` mirrors BUY and SELL recommendations into `agent_decisions` (`decision_id = 'rec_{id}'`) and writes `decision_outcomes`: the 7-, 14- and 30-day return against a benchmark where the asset class has one (`measurement_mode.benchmark_by_asset_class` in `config/rules.yaml`), and the alpha.
+- `alpha_tracking` mirrors current BUY and SELL publications and eligible original §3.11 BUYs into `agent_decisions` and records direction-adjusted returns as decimals in `decision_outcomes`. Alpha is the asset return minus the benchmark return in the same direction over the same window. If benchmark prices arrive later, the tracker can fill the missing benchmark return and alpha using the asset return already recorded.
 - `alpha_report` runs daily on every host and records a run event; only where `NURI_ROLE=production` does it seal closed recommendation days into the `recommendation_seals` hash chain and stage the monthly [`docs/STRATEGY.md`](STRATEGY.md) §3.11 progress report.
+
+**Measurement.** The §3.11 report counts an original US consensus BUY once under `rec_{id}`. The tracker can still settle its 30-day outcome after a same-day reissue. Outcome rows must match the original ID, action, ticker and issue date, with a recorded SPY return. A settled BUY whose original sample membership cannot be established is reported under `n_ambiguous_publications` and prevents an official verdict. The report date bounds outcome records and placebo prices. Reproducing a past data vintage requires the corresponding snapshot. The production ledger supplies the adjudication sample on 2027-06-30. Earlier official reports describe progress. [Pre-registered criteria, Korean original](ko/STRATEGY.md)
 
 **Learn.** There is exactly one feedback edge. When the consensus job computes agent weights, learning memory (`nuri/trading/agents/consensus/learning_memory.py`) reads recommendations that carry `agent_verdicts` and a 30-day outcome within the look-back window, falls back to the provisional 21-day outcome, and moves each agent's default weight within a capped range by its hit rate (`config/agents.yaml` `consensus.learning_memory`). The weights are then normalized to sum to one. `decision_outcomes`, `decisions.pnl_*` and `strategy_memory` do not feed the weights.
 
@@ -120,7 +128,7 @@ flowchart TB
         JO["operate<br/>briefs · dispatchers · watchdogs · backup"]
     end
 
-    DB[("SQLite WAL · 70 tables")]
+    DB[("SQLite WAL · 72 tables")]
     RD["record_decisions()<br/>inside the consensus job"]
     OUT["Discord · dashboard · MCP"]
 
@@ -233,12 +241,12 @@ The risk veto reads `alpha_action` (it falls back to a SELL action only for a ve
 
 ## Scoring Model
 
-- **Consensus** (`nuri/trading/agents/consensus/scoring.py`): each agent's vote counts as its weight × confidence. The **risk veto** overrides the vote: when the risk agent's `alpha_action` is `FLAT` (or, on a verdict without an alpha action, its action is SELL) with a confidence at or above `consensus.risk_veto_threshold`, the result is SELL. A degraded or abstaining risk verdict cannot veto, and `scoring_detail` records that the veto was unavailable. The **divergence penalty** downgrades a BUY or SELL to HOLD when the technical agent opposes it with a confidence at or above `consensus.divergence_technical_threshold` (both in `config/agents.yaml`). `scoring_detail.final_action_source` records which rule decided: `weighted_sum`, `risk_veto` or `divergence_penalty`.
+- **Consensus** (`nuri/trading/agents/consensus/scoring.py`): each agent's vote counts as its weight × confidence. The **risk veto** overrides the vote: when the risk agent's `alpha_action` is `FLAT` (or, on a verdict without an alpha action, its action is SELL) with a confidence at or above `consensus.risk_veto_threshold`, the result is SELL. A degraded or abstaining risk verdict cannot veto, and `scoring_detail` records that the veto was unavailable. The **divergence penalty** downgrades a BUY or SELL to HOLD when the technical agent opposes it with a confidence at or above `consensus.divergence_technical_threshold` (both in `config/agents.yaml`). `scoring_detail.final_action_source` records `weighted_sum`, `risk_veto`, `divergence_penalty` or `no_valid_votes`. An unavailable panel produces `UNKNOWN` when every agent failed or abstained, or when directional votes have zero total weight. A participating panel with only zero-weight HOLD votes can still produce HOLD. Confidence expresses voting strength.
 - **Factor composite** (`nuri/quant/factors/composite.py`): momentum 0.30, value 0.25, quality 0.25, sentiment 0.20. Sentiment is the market-wide Fear & Greed value, so it shifts the score level rather than the ranking. The `factors` job computes and stores it daily at 08:10.
 - **BUY-candidate score** (`config/buy_signals.yaml`): combines the factor composite with 5-day momentum, RSI and 30-day breakout. Cross-sectional relative strength and dollar-volume surge are computed and shown as evidence but carry a weight of 0 until validated by a walk-forward test. A VIX above the `vix_gate` block level stops the run; an unknown or stale VIX, or one in the caution band, halves the allocation.
 - **Signals** (`config/signals.yaml`): 19 per-ticker, actionable signals used by the backtest detectors, plus 3 shadow signals marked `actionable: false`: 2 market-wide ones surfaced as warnings only (yield-curve inversion and HY-OAS widening) and the per-ticker `short_squeeze`, which is scored but never becomes a candidate (#1911).
 
-The registry keeps 10 specialist slots, but `retail` is a retired compatibility slot (#1979). Its verdict is always HOLD/0 with `abstained=True`, even if historical Reddit rows exist. The Reddit collector and scheduled/manual collection paths were removed; historical rows and configured weights were retained. An abstention is not a contributing HOLD vote.
+The registry keeps 10 specialist slots, but `retail` is a retired compatibility slot (#1979). Its verdict is always HOLD/0 with `abstained=True`, even if historical Reddit rows exist. The Reddit collector and scheduled/manual collection paths were removed; historical rows and configured weights were retained. Agreement and panel coverage count only live, non-abstaining opinions. When the panel has a live opinion, a positive-confidence abstaining vote can still add to the weighted HOLD score.
 
 ## Database Access
 
@@ -294,6 +302,7 @@ Confidence scoring on the [manual research path](#manual-research-path) lives in
 Pipeline control APIs (`nuri/api/routes/pipeline.py` and `nuri/api/routes/pipeline_refresh.py`):
 
 - `GET /api/pipeline/status`: 5-stage lifecycle status and record counts; Decide also carries `execution_mode` and a separate latest-ledger `artifact` (date/count/status)
+- `GET /api/pipeline/deliveries` returns publication metadata and attempts by outbox ID, channel, status or exact key. Send the UTF-8 percent-encoded exact key in the `X-Outbox-Key` header.
 - `GET /api/pipeline/timeline`: event log; `?step=` takes any `pipeline_events.step` value (the five stages and domain steps such as `recommend` and `alpha_report`), and an unknown value returns no events
 - `GET /api/freshness`: data freshness report
 - `GET /api/pipeline/refresh`: supported data-refresh jobs and process-local request state
@@ -313,6 +322,8 @@ Trade execution API (`nuri/api/routes/trades.py`):
 
 `/` is Overview (`frontend/src/app/(overview)/`). It began as the `/dashboard-next` preview (#1658) and replaced the original dashboard in #1698; the old address redirects to `/`. It combines market context, holding reviews, portfolio composition, freshness and pipeline observations. The portfolio donut includes every group, uses API-provided Korean names and preserves unknown valuation inputs. Its viewport-based layout is scoped to Overview; every other page keeps the 1,600px container cap. See [Overview implementation and operations](OVERVIEW.md) for data contracts, refresh behavior, responsive thresholds, tests and limitations.
 
+The decision detail page (`/decisions/{id}`) displays the recorded benchmark, tracking date and measured returns for each window. A stored decision whose action disagrees with the current recommendation has no linked outcome rows in this view. A single outcome threshold describes that decision only. Strategy adjudication uses the full §3.11 sample.
+
 ### Ticker research preview
 
 `/ticker-next/[symbol]` separates public research from stored system judgments. Company, fund and
@@ -322,9 +333,9 @@ and generated reports in `external_analysis`, and source registration in `config
 See [Ticker research and public briefings](RESEARCH_BRIEFING.md) for the v9 prompt, evidence checks,
 cache states and known limitations.
 
-## API (70 endpoints)
+## API (71 endpoints)
 
-`nuri/api/routes/` — 70 REST endpoints on port 8001, counted from `@router.get/post/put/delete/patch` decorators across the route modules; `nuri/api/main.py` declares three more (`GET /`, `GET /api/health`, `POST /api/auth/token`). FastAPI's `/docs`, `/redoc`, `/openapi.json` and `/docs/oauth2-redirect` are excluded. Swagger UI is at `http://localhost:8001/docs`. Server-sent events are served at `/api/stream` (30s interval). Several read routes compute live rather than project stored results: the regime, the macro score, `/api/opportunities` (it re-runs the BUY-candidate evaluation read-only) and the candidate screen.
+`nuri/api/routes/` — 71 REST endpoints on port 8001, counted from `@router.get/post/put/delete/patch` decorators across the route modules; `nuri/api/main.py` declares three more (`GET /`, `GET /api/health`, `POST /api/auth/token`). FastAPI's `/docs`, `/redoc`, `/openapi.json` and `/docs/oauth2-redirect` are excluded. Swagger UI is at `http://localhost:8001/docs`. Server-sent events are served at `/api/stream` (30s interval). Several read routes compute live rather than project stored results: the regime, the macro score, `/api/opportunities` (it re-runs the BUY-candidate evaluation read-only) and the candidate screen.
 
 ### Endpoints the Overview reads
 
@@ -383,11 +394,11 @@ Configured in `.env` (see `.env.example`) unless noted otherwise. Every key is o
 - `NURI_ROLE`: the value `production` gates two things: §3.11 ledger-backed surfacing (the monthly alpha progress report is staged to `#brief` only when set) and the off-box dead-man heartbeat push (`nuri/alerts/offbox_heartbeat.py`, #1191 option C; a no-op on dev machines). Adjudication runs on the Mac mini DB; the MBP is a read replica, so dev numbers must not reach the brief. Set it in `scripts/launchd/com.nuri-quant.scheduler.plist` under `EnvironmentVariables`, not in `.env`: `make deploy-mini` copies the MBP `.env` over the mini's, so a value kept in `.env` is overwritten by the next deploy (the same applies to `DEV2_HOST`).
 - `NURI_SCHEDULER_LOG_DIR` / `NURI_SCHEDULER_LOG_DISABLE_FILE`, `NURI_DISCORD_INBOUND_DIR`: log and inbound-message locations
 - `MACMINI_HOST` / `MACMINI_USER` / `MACMINI_PATH`, `DEV2_HOST`: deploy and replication targets
-- `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` / `ALPACA_BASE_URL`: the broker smoke-test CLI only (paper endpoint by default; DryRun fallback)
+- `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` / `ALPACA_BASE_URL` are used by the broker adapter. Its HTTP requests are restricted to the [Alpaca paper endpoint](https://docs.alpaca.markets/us/docs/paper-trading). The offline CLI is the default. `--paper` checks the paper account and positions and accepts `--live` as a legacy alias. Invalid configuration falls back to DryRun in the broker factory.
 
 ## DB Schema (SQLite, WAL mode)
 
-The total table count appears once, in the [Runtime Topology](#runtime-topology) diagram, where `make verify-doc-counts` checks it (78 migrations as of 2026-10-12). Key tables:
+The total table count appears once, in the [Runtime Topology](#runtime-topology) diagram, where `make verify-doc-counts` checks it (80 migrations as of 2026-12-01). Key tables:
 
 | Table | Purpose |
 |-------|---------|
@@ -402,7 +413,8 @@ The total table count appears once, in the [Runtime Topology](#runtime-topology)
 | `recommendations` | One row per (date, ticker): the consensus verdict for each holding (`source` NULL) and the emitted BUY candidates (`source='buy_candidate_emitter'`), with `outcome_{7,14,21,30,60,90}d` filled by the tracker |
 | `recommendation_seals` | #1718 per-day hash chain over closed `recommendations` dates (frozen field list v1, excludes `outcome_*` / `hit*` / `tracked_at` / `regime`). Sealed daily by the production `alpha_report` job; `python -m nuri.core.db.ledger_seal` verifies (read-only); the monthly alpha line carries the chain head off-machine |
 | `decisions` | #178 Decision Intelligence — rich record (regime/macro/event/agent_verdicts/scoring_detail/dissent/pnl_7/30/60/90d) |
-| `agent_decisions` | In production, a mirror of each BUY/SELL recommendation (`decision_id = 'rec_{id}'`) written by the `alpha_tracking` job so `decision_outcomes` has a foreign-key target. The DecisionCompiler state machine (pending/emitted/blocked/superseded with run_id lineage) runs only from the manual `make phase2-chain` |
+| `recommendation_history` | Append-only snapshots of superseded recommendation revisions. The view `current_recommendation_publications` exposes the current revision and its decision ID. |
+| `agent_decisions` | The forward tracker mirrors current BUY/SELL publications here. The manual DecisionCompiler uses the same table for its own decision lifecycle. |
 | `decision_evidence` | #178 lineage — per-decision evidence rows for audit reproducibility |
 | `decision_outcomes` | Forward-outcome ledger: realized return, benchmark return, alpha and hit threshold at 7/14/30 days |
 | `positions` | Long/Short strategy positions |
@@ -415,7 +427,7 @@ The total table count appears once, in the [Runtime Topology](#runtime-topology)
 | `pipeline_events` | Append-only event journal |
 | `trades` | Trade execution records, written through `POST` / `PUT /api/trades` and `make trade-log` |
 
-Additional: `agent_audit_ledger`, `agent_messages`, `agent_run_ledger`, `ark`, `ark_source_dates`, `audit_log`, `backtests`, `candidate_ledger`, `candidate_runs`, `causal_audits`, `certifications`, `challenger_attempts`, `collector_runs`, `discord_outbox`, `dr_replicas`, `drift_alerts`, `etf_flows`, `events`, `execution_blocks`, `external_analysis`, `external_llm_calls`, `factors`, `feature_flags`, `foundation_benchmarks`, `held_add_shadow`, `held_add_would_fire`, `hypotheses`, `incidents`, `institutional_flows`, `macro_events`, `maintenance_candidates`, `market_postmortem`, `news`, `regime_posteriors`, `regime_transitions`, `theses`, `thesis_batches`, `thesis_criteria`, `thesis_criteria_checks`, `thesis_evidence`, `thesis_pilot_nights`, `thesis_pilot_samples`, `thesis_reflections`, `thesis_returns`, `thesis_run_seals`, `thesis_runs`, `walkforward_runs`.
+Additional: `agent_audit_ledger`, `agent_messages`, `agent_run_ledger`, `ark`, `ark_source_dates`, `audit_log`, `backtests`, `candidate_ledger`, `candidate_runs`, `causal_audits`, `certifications`, `challenger_attempts`, `collector_runs`, `discord_outbox`, `discord_outbox_attempts`, `dr_replicas`, `drift_alerts`, `etf_flows`, `events`, `execution_blocks`, `external_analysis`, `external_llm_calls`, `factors`, `feature_flags`, `foundation_benchmarks`, `held_add_shadow`, `held_add_would_fire`, `hypotheses`, `incidents`, `institutional_flows`, `macro_events`, `maintenance_candidates`, `market_postmortem`, `news`, `regime_posteriors`, `regime_transitions`, `theses`, `thesis_batches`, `thesis_criteria`, `thesis_criteria_checks`, `thesis_evidence`, `thesis_pilot_nights`, `thesis_pilot_samples`, `thesis_reflections`, `thesis_returns`, `thesis_run_seals`, `thesis_runs`, `walkforward_runs`.
 
 ### Three decision-related tables — intentional, not duplicate
 
@@ -423,9 +435,11 @@ The `recommendations`, `decisions` and `agent_decisions` tables look redundant b
 
 | Table | Era | Role | Cardinality | Lifecycle |
 |---|---|---|---|---|
-| `recommendations` | Pre-#178 | User-facing emit + outcome backfill. Source of truth for "what we told the user." | 1 row per (date, ticker) emit; the STRATEGY §3.11 adjudication population (`source IS NULL`); `code_rev` · `execution_config_sha_v1` stamped by all three writers (#1716) | `outcome_{7,14,21,30,60,90}d` filled by `tracker.py` |
+| `recommendations` | Pre-#178 | Current recommendation and outcome backfill. Discord delivery has its own ledger. | 1 row per (date, ticker) emit; the original publication supplies §3.11 membership (`source IS NULL`); `code_rev` · `execution_config_sha_v1` stamped by all three writers (#1716) | `outcome_{7,14,21,30,60,90}d` filled by `tracker.py` |
 | `decisions` | #178 Decision Intelligence (2026) | Analytical record with rich features (regime, macro_score, event_score, scoring_detail, dissent, agent_verdicts) for backtest/learning. | 1 row per (date, ticker) decision computation; `code_rev` · `execution_config_sha_v1` self-measured by the writer (#1714, same frozen closure as `decision_outcomes`) | `outcome` enum + `pnl_7/30/60/90d` |
-| `agent_decisions` | #33 + #529 Phase 2 actor #8 | The foreign-key target of `decision_outcomes`. In production it holds `rec_{id}` mirrors of BUY/SELL recommendations; the DecisionCompiler state machine with run_id lineage runs only from `make phase2-chain`. | 1 mirror row per graded recommendation; N rows per (ticker, date) under DecisionCompiler | Each `alpha_tracking` scan inserts the missing mirrors and leaves existing ones unchanged; DecisionCompiler rows move through `status ∈ {pending, emitted, blocked, superseded}` |
+| `agent_decisions` | #33 + #529 Phase 2 actor #8 | Foreign-key target for forward outcomes, also used by the manual `make phase2-chain` | One mirror per tracked publication revision | `alpha_tracking` inserts missing current mirrors and original §3.11 BUY mirrors. Archived mirrors carry superseded status. Earlier outcomes retain their original decision IDs. |
+
+Migration 79 keeps the original ID `rec_{id}` for revision 1 and assigns `rec_{id}_v2`, `_v3` and later suffixes when publication fields change. If a pre-upgrade mirror conflicts with today’s row, the migration archives the surviving mirror fields with origin `legacy_mirror`. Details overwritten before the upgrade can remain unknown.
 
 Why all three coexist:
 
@@ -502,7 +516,7 @@ data/
 
 ## Testing
 
-9,898 backend tests across 464 files (collection) + frontend vitest (117 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-11-23, main CI ran 1,460 Vitest tests across 117 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551429) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
+10,005 backend tests across 466 files (collection) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-11-23, main CI ran 1,460 Vitest tests across 117 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551429) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
 
 Tests run with `pytest-xdist`. The fast CI shards use `-n 8 --dist worksteal` because the suite is wait-bound (2x oversubscription on 4-core runners, #1414); the slow shards and local runs keep `-n auto`. In CI, tests marked `@pytest.mark.slow` run only in the slow shards of `main` runs, push or the catch-up's dispatch (#1812) (PR CI and `make test-fast` use `-m "not slow and not integration"`; locally `make test` includes them and `make test-slow` selects them), and tests marked `integration` are deselected by default (`addopts`) because they call real services.
 
@@ -564,11 +578,13 @@ Scheduled (`heartbeat-watch.yml`, #1191 option C): on a 20-minute cron (`7,27,47
 
 ## Investment Rules
 
-All investment rules (stop-loss, take-profit, account strategy profiles, VIX gate, execution priority, buy checklist) live in `config/rules.yaml` and are documented canonically in [`docs/STRATEGY.md` §3.4 / §3.5](STRATEGY.md). Source code executes the YAML via `nuri/core/rules.py` (§2.2 mechanical execution, no hardcoded thresholds).
+Investment thresholds are defined in `config/rules.yaml`, `config/agents.yaml` and `config/buy_signals.yaml`. Runtime enforcement depends on the consumer. For example, the candidate emitter uses the VIX caution and block thresholds, while `entry_rules.vix_gate.normal_below` has no runtime reader. Changes that activate an unused threshold and affect decisions require a STRATEGY PR. [Strategy §§3.4–3.5](STRATEGY.md)
 
 ## Currency Handling
 
-The multi-account portfolio mixes USD and KRW. Exchange-rate fallback order: DB `macro` table → yfinance `KRW=X` → `StaleExchangeRateError` when no rate is found at all (no hardcoded fallback). A rate more than 7 days old is still used, with a warning. `.KS` and `.KQ` tickers are always KRW.
+USD/KRW is quoted in won per dollar. Portfolio weights use quantity × local share price, divided by USD/KRW for positions marked KRW or listed with a `.KS` or `.KQ` suffix. The portfolio summary’s `get_exchange_rate()` warns on a database rate over seven days old and can query yfinance `KRW=X` when the rate is missing.
+
+Risk analysis and portfolio optimization use daily USD returns from `nuri/analysis/portfolio_returns.py`. For each price date they use the last recorded rate on or before that date. With holdings present and insufficient prices or FX, `analyze_risk()` reports `NOT_MEASURABLE`. Its historical portfolio metrics apply current holding weights across the return series. Account stop-loss alerts use the account threshold and the local price change from cost.
 
 ## MCP Integration
 

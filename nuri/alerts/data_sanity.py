@@ -218,6 +218,7 @@ def stage_findings(db_path: Optional[Path] = None) -> int:
             payload={"kind": "data_sanity", "summary": summary, "ticker": f["ticker"], "check": f["kind"]},
             dedupe_key=dedupe_key,
             actor_name="data-sanity",
+            dedupe_window_days=window,
             db_path=db_path,
         )
         if outbox_id is not None:

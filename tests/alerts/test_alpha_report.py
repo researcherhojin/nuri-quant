@@ -21,6 +21,7 @@ def _report(**over):
         "as_of": "2026-08-01",
         "window_days": 30,
         "benchmark": "SPY",
+        "report_scope": "production",
         "n": 42,
         "min_n_required": 200,
         "missing_rate_pct": 3.5,
@@ -238,11 +239,8 @@ class TestMonthlyOnce:
         built.assert_not_called()
         staged.assert_not_called()
 
-    def test_already_emitted_counts_sent_rows_not_just_pending(self, tmp_path):
-        """stage_outbox 의 dedupe 는 pending 만 본다 — sent 까지 세야 진짜 월 1회.
-
-        이 assert 가 없으면 발송 직후부터 매일 재발화한다.
-        """
+    @pytest.mark.parametrize("status", ["sent", "sending", "delivery_unknown"])
+    def test_already_emitted_counts_potentially_delivered_rows(self, tmp_path, status):
         from nuri.core.db import get_db, init_db
 
         db = tmp_path / "t.db"
@@ -250,7 +248,7 @@ class TestMonthlyOnce:
         with get_db(db) as conn:
             conn.execute(
                 "INSERT INTO discord_outbox (channel, payload_json, dedupe_key, status) VALUES (?,?,?,?)",
-                ("brief", "{}", "alpha-progress:2026-08", "sent"),
+                ("brief", "{}", "alpha-progress:2026-08", status),
             )
         assert alpha_report.already_emitted("2026-08", db_path=db) is True
         assert alpha_report.already_emitted("2026-09", db_path=db) is False
@@ -618,3 +616,23 @@ class TestCli:
 def test_role_accepted_forms(monkeypatch, role):
     monkeypatch.setenv("NURI_ROLE", role)
     assert alpha_report.is_production() is True
+
+
+def test_diagnostic_cli_and_direct_call_do_not_stage(tmp_path, monkeypatch, capsys):
+    from nuri.core import db
+
+    db_path = tmp_path / "diagnostic.db"
+    db.init_db(db_path)
+    monkeypatch.setenv("NURI_ROLE", "production")
+    args = ["--db", str(db_path), "--as-of", "2027-06-30", "--n-perm", "20"]
+    assert alpha_report.main(args) == 0
+    assert "DIAGNOSTIC" in capsys.readouterr().out
+    assert alpha_report.stage_alpha_progress_brief(db_path=db_path, as_of="2027-06-30", n_perm=20) is None
+    assert db.query("SELECT id FROM discord_outbox", db_path=db_path) == []
+
+
+def test_progress_reason_discloses_ambiguous_publications():
+    report = _report(n_ambiguous_publications=2, pre_evaluation=False, verdict="NOT_MEASURABLE")
+    payload = alpha_report._build_payload(report)
+    assert "판본 미확정 2건" in payload["reason"]
+    assert payload["note"] == "NOT_MEASURABLE — 발행 판본 확인까지 판정 보류"

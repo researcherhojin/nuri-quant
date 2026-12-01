@@ -7,11 +7,13 @@ recommendations·decisions 행을 덮어쓴다.
 """
 
 import logging
+from datetime import datetime
+from urllib.parse import unquote
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Header, HTTPException, Query, Response
 
 from nuri.core.db import DatabaseError, query
-from nuri.core.timezone import sqlite_utc_to_kst_iso
+from nuri.core.timezone import sqlite_utc_to_kst_iso, to_kst
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["pipeline"])
@@ -68,8 +70,6 @@ def get_scheduler_health():
     heartbeat_path = _get_heartbeat_path()
     if not heartbeat_path.exists():
         return {"status": "unknown", "detail": "heartbeat 파일 없음 (스케줄러 미실행?)"}
-
-    from datetime import datetime
 
     from nuri.core.timezone import kst_now
 
@@ -143,6 +143,54 @@ def _decision_artifact():
     except DatabaseError:
         logger.exception("decision artifact lookup failed")
         return {"status": "unavailable", "date": None, "count": None, "recorded_at": None}
+
+
+def _delivery_time(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    try:
+        return to_kst(datetime.fromisoformat(raw)).isoformat(timespec="seconds")
+    except (ValueError, TypeError, OverflowError):
+        # 구버전 scheduled_for 에 자유 텍스트가 들어 있어도 원문을 응답에 싣지 않는다.
+        return None
+
+
+@router.get("/pipeline/deliveries")
+def get_pipeline_deliveries(
+    response: Response,
+    outbox_id: int | None = Query(default=None, ge=1, le=2**63 - 1),
+    channel: str | None = Query(default=None, pattern="^(brief|ops|incidents|rollout|agent_control|agent_dev_log)$"),
+    status: str | None = Query(
+        default=None,
+        pattern="^(pending|claimed|sending|sent|failed|dropped|expired|delivery_unknown)$",
+    ),
+    limit: int = Query(default=50, ge=1, le=100),
+    event_key: str | None = Header(default=None, alias="X-Outbox-Key"),
+):
+    """최근 발행 및 전체 시도 이력. 계좌명이 있을 수 있는 키는 URL 밖에서 UTF-8 percent encoding으로 받는다."""
+    from nuri.core.db.discord_outbox_ops import list_outbox_deliveries
+
+    response.headers["Cache-Control"] = "private, no-store"
+    if event_key is not None and not 1 <= len(event_key) <= 4096:
+        raise HTTPException(400, "Invalid outbox key")
+    try:
+        rows = list_outbox_deliveries(
+            outbox_id=outbox_id,
+            dedupe_key=unquote(event_key) if event_key else None,
+            channel=channel,
+            status=status,
+            limit=limit,
+        )
+    except DatabaseError:
+        logger.exception("outbox history unavailable")
+        raise HTTPException(503, "Outbox history unavailable") from None
+    for row in rows:
+        for key in ("created_at", "scheduled_for", "expires_at", "sent_at"):
+            row[key] = _delivery_time(row[key])
+        for attempt in row["attempts"]:
+            for key in ("claimed_at", "started_at", "finished_at"):
+                attempt[key] = _delivery_time(attempt[key])
+    return {"count": len(rows), "deliveries": rows}
 
 
 @router.get("/pipeline/timeline")

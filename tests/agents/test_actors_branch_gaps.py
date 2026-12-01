@@ -295,7 +295,7 @@ class TestForwardOutcomeTrackerBranches:
         monkeypatch.setattr(
             fot.ForwardOutcomeTracker,
             "_fetch_close_on_or_after",
-            lambda self, t, d: prices.get(t, {}).get(d),
+            lambda self, t, d, as_of: prices.get(t, {}).get(d),
         )
 
         ctx = RunContext()

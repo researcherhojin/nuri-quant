@@ -54,6 +54,7 @@ interface DecisionSummary {
   success: number;
   failure: number;
   neutral: number;
+  untracked?: number;
 }
 
 interface DecisionResponse {
@@ -118,6 +119,7 @@ function HitRate({ summary }: { summary: DecisionSummary }) {
           excluded={[
             { label: DECISIONS.OUTCOME_NEUTRAL, value: summary.neutral },
             { label: DECISIONS.OUTCOME_PENDING, value: summary.pending },
+            ...(summary.untracked ? [{ label: DECISIONS.OUTCOME_UNTRACKED, value: summary.untracked }] : []),
           ]}
         />
       </CardContent>
@@ -186,7 +188,7 @@ function OutcomeCell({ date, outcome, today }: { date: string; outcome: string; 
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
       <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-sm ${tag.cls}`}>{tag.label}</span>
-      <span className="text-[10px] text-muted-foreground font-mono tabular-nums" title={`${DECISIONS.ADJ_DONE} ${adj.adjudicationDate}`}>
+      <span className="text-[10px] text-muted-foreground font-mono tabular-nums" title={adj.adjudicationDate && `${DECISIONS.ADJ_DONE} ${adj.adjudicationDate}`}>
         {adj.kind === "adjudicated" && adj.adjudicationDate}
         {adj.kind === "waiting" && `${DECISIONS.ADJ_DUE_PREFIX}${adj.daysLeft}`}
         {adj.kind === "due" && DECISIONS.ADJ_DUE}

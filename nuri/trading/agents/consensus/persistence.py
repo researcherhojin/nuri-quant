@@ -119,7 +119,7 @@ def save_to_recommendations(results: list[ConsensusResult], db_path=None) -> int
                         "reasoning": r.reasoning,
                     }
                 ),
-                "entry_price": entry_price,
+                "entry_price": None if r.final_action == "UNKNOWN" else entry_price,
                 "agent_verdicts": verdicts_json,
                 "scoring_detail": scoring_detail_json,
                 "alpha_action": alpha_action,

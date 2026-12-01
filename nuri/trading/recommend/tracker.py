@@ -386,16 +386,16 @@ def track_outcomes(db_path=None, recompute: bool = False) -> int:
     # recompute=True 면 모든 row scan (immutability 무시 후 덮어쓰기).
     if recompute:
         recs = query(
-            "SELECT id, date, ticker, action, entry_price, "
+            "SELECT id, decision_id, date, ticker, action, entry_price, "
             "outcome_7d, outcome_14d, outcome_21d, outcome_30d, outcome_60d, outcome_90d "
-            "FROM recommendations WHERE entry_price > 0",
+            "FROM current_recommendation_publications WHERE entry_price > 0",
             db_path=db_path,
         )
     else:
         recs = query(
-            "SELECT id, date, ticker, action, entry_price, "
+            "SELECT id, decision_id, date, ticker, action, entry_price, "
             "outcome_7d, outcome_14d, outcome_21d, outcome_30d, outcome_60d, outcome_90d "
-            "FROM recommendations "
+            "FROM current_recommendation_publications "
             "WHERE entry_price > 0 AND ("
             "  outcome_7d IS NULL OR outcome_14d IS NULL OR outcome_21d IS NULL"
             "  OR outcome_30d IS NULL OR outcome_60d IS NULL OR outcome_90d IS NULL"
@@ -447,9 +447,14 @@ def track_outcomes(db_path=None, recompute: bool = False) -> int:
             updates["tracked_at"] = now.strftime("%Y-%m-%d %H:%M")
             set_clause = ", ".join(f"{k} = :{k}" for k in updates)
             updates["id"] = rec["id"]
+            updates["decision_id"] = rec["decision_id"]
             with get_db(db_path) as conn:
-                conn.execute(f"UPDATE recommendations SET {set_clause} WHERE id = :id", updates)
-            updated += 1
+                updated += conn.execute(
+                    f"UPDATE recommendations SET {set_clause} WHERE id = :id "
+                    "AND EXISTS (SELECT 1 FROM current_recommendation_publications "
+                    "WHERE id = :id AND decision_id = :decision_id)",
+                    updates,
+                ).rowcount
 
     return updated
 

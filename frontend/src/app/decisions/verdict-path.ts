@@ -23,9 +23,9 @@ export type ScoringDetail = z.infer<typeof ScoringDetailSchema>;
 // scoring_detail 이 없는 과거 행의 유일한 판정 소스 신호.
 export const VETO_REASONING_PREFIX = "리스크 에이전트 거부권 발동";
 
-// "unknown" — 백엔드가 미래에 4번째 메커니즘을 추가했을 때 weighted_sum 으로
+// "unknown" — 백엔드가 새 메커니즘을 추가했을 때 weighted_sum 으로
 // 조용히 오표기하지 않기 위한 정직한 fallback (codex ship review P2).
-export type ActionSource = "risk_veto" | "divergence_penalty" | "weighted_sum" | "unknown";
+export type ActionSource = "risk_veto" | "divergence_penalty" | "weighted_sum" | "no_valid_votes" | "unknown";
 
 // scoring_detail 은 SELECT * 경유라 JSON 문자열로 도착한다 — 안전 파싱.
 export function parseScoringDetail(raw: JsonValue): ScoringDetail | null {
@@ -50,7 +50,7 @@ export function parseScoringDetail(raw: JsonValue): ScoringDetail | null {
 export function deriveActionSource(sd: ScoringDetail | null, reasoning: string | null): ActionSource {
   const src = sd?.final_action_source;
 
-  if (src === "risk_veto" || src === "divergence_penalty" || src === "weighted_sum") return src;
+  if (src === "risk_veto" || src === "divergence_penalty" || src === "weighted_sum" || src === "no_valid_votes") return src;
 
   if (isString(src) && src.length > 0) return "unknown";
 

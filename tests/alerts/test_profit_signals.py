@@ -200,7 +200,7 @@ def test_staging_writes_to_brief_outbox(db_path, monkeypatch):
     _core(monkeypatch)
     _seed(db_path, ticker="TST_WIN", account="Brokerage Alpha", avg=100.0, peak=150.0, current=120.0)
 
-    staged = ps.stage_trailing_briefs(date="2026-08-02", db_path=db_path)
+    staged = ps.stage_trailing_briefs(date=today_kst(), db_path=db_path)
 
     from nuri.core.db import claim_pending_outbox
 
@@ -377,8 +377,8 @@ def test_take_profit_staging_writes_and_dedupes(db_path, monkeypatch):
     monkeypatch.setattr(ps, "get_account_strategy_name", lambda a: "core")
     _seed_winner(db_path, ticker="TST_TP", account="Brokerage Alpha", avg=100.0, current=125.0)
 
-    first = ps.stage_take_profit_briefs(date="2026-08-02", db_path=db_path)
-    second = ps.stage_take_profit_briefs(date="2026-08-02", db_path=db_path)
+    first = ps.stage_take_profit_briefs(date=today_kst(), db_path=db_path)
+    second = ps.stage_take_profit_briefs(date=today_kst(), db_path=db_path)
 
     from nuri.core.db import claim_pending_outbox
 

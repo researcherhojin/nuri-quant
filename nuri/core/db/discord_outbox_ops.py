@@ -1,42 +1,22 @@
-"""Discord outbox writes — single-writer outbox for channel digests (Codex Round 6, 2026-05-02).
-
-Why this exists (사용자 통증 2026-05-02):
-#brief 채널에 NVDA BUY/BUY/SELL 같은 conviction 으로 따로 발송 → 노이즈 폭발.
-Codex 권고: per-event publish 패턴 폐기, outbox stage → cron/quiet-period dispatcher
-가 종합 1 embed 발송. 본 모듈은 outbox 의 storage layer.
-
-State machine:
-    pending → claim_pending() → claimed (claim_token + claimed_at)
-                              → mark_sent() → sent
-                              → mark_failed() → failed (재시도 또는 dropped)
-
-Lease semantics:
-    dispatcher crash 시 claimed_at 이 stale (> CLAIM_LEASE_SECONDS) 이면 다른
-    dispatcher 가 다시 claim 가능 → at-least-once 발송. 멱등성은 caller (digest
-    dedupe_key) 책임.
-
-Layer: 데이터 레이어 (액터 호출 X). caller = `nuri/agents/discord/outbox.py` (stage)
-+ `nuri/agents/actors/channel_dispatcher.py` (claim/mark).
-"""
+"""Discord outbox 저장소. claimed는 네트워크 진입 전, sending은 발송 여부 미확정이다."""
 
 from __future__ import annotations
 
 import json
+import logging
 import secrets
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Optional
 
 from .connection import get_db
 
+logger = logging.getLogger(__name__)
+
 _CHANNELS = ("brief", "ops", "incidents", "rollout", "agent_control", "agent_dev_log")
 _PRIORITIES = ("high", "normal", "low")
-_STATUSES = ("pending", "claimed", "sent", "failed", "dropped")
-
-# Lease 만료 — claimed 상태에서 이 시간 지나면 다른 dispatcher 가 재claim
-CLAIM_LEASE_SECONDS = 300  # 5분
-
-# 일시 장애 재시도 상한 — attempt_count < MAX_OUTBOX_ATTEMPTS 인 failed row 만 자동 재claim.
-# 상한 도달 시 status='failed' 로 남아 OutboxWatchdog 이 #ops 에 경고한다.
+_STATUSES = ("pending", "claimed", "sending", "sent", "failed", "dropped", "expired", "delivery_unknown")
+CLAIM_LEASE_SECONDS = 300
 MAX_OUTBOX_ATTEMPTS = 5
 
 
@@ -50,19 +30,16 @@ def stage_outbox(
     run_id: Optional[str] = None,
     dedupe_strategy: str = "skip",
     db_path: Optional[Path] = None,
+    *,
+    expires_at: Optional[str] = None,
+    dedupe_window_days: Optional[int] = None,
+    retry_rejected: bool = False,
 ) -> Optional[int]:
-    """Stage one Discord embed/text payload for later digest dispatch.
+    """Stage a digest item. SQLite timestamps without an offset denote UTC.
 
-    payload: dict — Discord embed dict or {"content": "..."}. JSON-serialized 저장.
-    priority:
-        high   — scheduled_for=now (즉시 dispatcher 픽업)
-        normal — 다음 cron 주기
-        low    — 후순위
-    dedupe_key: caller 의 멱등성 키. 같은 key 의 pending row 가 있으면:
-        dedupe_strategy='skip'    — return None (이미 stage 됨)
-        dedupe_strategy='replace' — 기존 pending payload 를 새 것으로 덮음
-    scheduled_for: 'YYYY-MM-DD HH:MM:SS' or None (now). future timestamp 면 그
-        시점 이후 dispatcher 가 픽업.
+    Brief keys identify a dated event or decision across producer runs. Operational
+    keys identify an occurrence within a run, or across runs when no run ID is set.
+    A repeating incident may set its explicit cooldown; pending keys still coalesce.
     """
     if channel not in _CHANNELS:
         raise ValueError(f"channel must be {_CHANNELS}, got {channel!r}")
@@ -70,48 +47,53 @@ def stage_outbox(
         raise ValueError(f"priority must be {_PRIORITIES}, got {priority!r}")
     if dedupe_strategy not in ("skip", "replace"):
         raise ValueError(f"dedupe_strategy must be skip|replace, got {dedupe_strategy!r}")
+    if dedupe_window_days is not None and dedupe_window_days < 0:
+        raise ValueError("dedupe_window_days must be non-negative")
+    if expires_at is not None:
+        instant = datetime.fromisoformat(expires_at)
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=UTC)
+        expires_at = instant.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
 
     payload_json = json.dumps(payload, default=str)
-    sched = scheduled_for  # None → DB default datetime('now')
-
     with get_db(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
         if dedupe_key:
+            window = None if dedupe_window_days is None else f"-{dedupe_window_days} days"
             existing = conn.execute(
-                """SELECT id FROM discord_outbox
-                    WHERE channel = ? AND dedupe_key = ? AND status = 'pending'
-                    LIMIT 1""",
-                (channel, dedupe_key),
+                """SELECT id, status, attempt_count FROM discord_outbox
+                    WHERE channel = ? AND dedupe_key = ?
+                      AND (status = 'pending' OR ((channel = 'brief' OR run_id IS ?)
+                           AND (? IS NULL OR created_at >= datetime('now', ?))))
+                    ORDER BY CASE WHEN status IN ('delivery_unknown','sent','sending','claimed')
+                                  THEN 0 ELSE 1 END, id DESC LIMIT 1""",
+                (channel, dedupe_key, run_id, window, window),
             ).fetchone()
             if existing is not None:
-                if dedupe_strategy == "skip":
+                if retry_rejected and existing["status"] in ("failed", "dropped"):
+                    conn.execute(
+                        """UPDATE discord_outbox SET status='pending', payload_json=?, priority=?,
+                                  scheduled_for=COALESCE(?, datetime('now')), expires_at=COALESCE(?, expires_at),
+                                  last_error=NULL WHERE id=?""",
+                        (payload_json, priority, scheduled_for, expires_at, existing["id"]),
+                    )
+                    return int(existing["id"])
+                if dedupe_strategy == "skip" or existing["status"] != "pending" or existing["attempt_count"]:
                     return None
                 conn.execute(
-                    """UPDATE discord_outbox
-                          SET payload_json = ?, priority = ?,
-                              scheduled_for = COALESCE(?, scheduled_for),
-                              actor_name = COALESCE(?, actor_name),
-                              run_id = COALESCE(?, run_id)
+                    """UPDATE discord_outbox SET payload_json = ?, priority = ?,
+                              scheduled_for = COALESCE(?, scheduled_for), expires_at = COALESCE(?, expires_at),
+                              actor_name = COALESCE(?, actor_name), run_id = COALESCE(?, run_id)
                         WHERE id = ?""",
-                    (payload_json, priority, sched, actor_name, run_id, existing["id"]),
+                    (payload_json, priority, scheduled_for, expires_at, actor_name, run_id, existing["id"]),
                 )
                 return int(existing["id"])
-
-        if sched is None:
-            cursor = conn.execute(
-                """INSERT INTO discord_outbox
-                       (channel, payload_json, priority, dedupe_key,
-                        actor_name, run_id)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (channel, payload_json, priority, dedupe_key, actor_name, run_id),
-            )
-        else:
-            cursor = conn.execute(
-                """INSERT INTO discord_outbox
-                       (channel, payload_json, priority, dedupe_key,
-                        scheduled_for, actor_name, run_id)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (channel, payload_json, priority, dedupe_key, sched, actor_name, run_id),
-            )
+        cursor = conn.execute(
+            """INSERT INTO discord_outbox (channel, payload_json, priority, dedupe_key,
+                       scheduled_for, actor_name, run_id, expires_at)
+               VALUES (?, ?, ?, ?, COALESCE(?, datetime('now')), ?, ?, ?)""",
+            (channel, payload_json, priority, dedupe_key, scheduled_for, actor_name, run_id, expires_at),
+        )
         return int(cursor.lastrowid or 0)
 
 
@@ -120,130 +102,157 @@ def claim_pending_outbox(
     limit: int = 100,
     db_path: Optional[Path] = None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Atomically claim up to `limit` ready pending rows for `channel`.
-
-    Returns (claim_token, rows). 빈 배열 = 처리할 것 없음.
-
-    "Ready" = status='pending' AND scheduled_for <= now()
-        OR  status='failed' AND attempt_count < MAX_OUTBOX_ATTEMPTS AND scheduled_for <= now()
-        OR  status='claimed' AND claimed_at < now() - CLAIM_LEASE_SECONDS
-                                                    (lease 만료 → 재claim).
-    Priority order: high > normal > low, scheduled_for 오름차순 (오래된 것 먼저).
-    Same claim_token 으로 mark_sent / mark_failed 호출 → 다른 dispatcher 침범 방지.
-    """
+    """Expire overdue work, recover interrupted claims and claim one ordered batch."""
     if channel not in _CHANNELS:
         raise ValueError(f"channel must be {_CHANNELS}, got {channel!r}")
-    claim_token = secrets.token_hex(8)
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    token = secrets.token_hex(16)
     lease_cutoff = f"-{CLAIM_LEASE_SECONDS} seconds"
-
     with get_db(db_path) as conn:
-        rows = conn.execute(
-            """SELECT id FROM discord_outbox
-                WHERE channel = ?
-                  AND (
-                       (status = 'pending' AND scheduled_for <= datetime('now'))
-                    OR (status = 'failed' AND attempt_count < ? AND scheduled_for <= datetime('now'))
-                    OR (status = 'claimed' AND claimed_at < datetime('now', ?))
-                  )
-                ORDER BY
-                    CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
-                    scheduled_for ASC,
-                    id ASC
-                LIMIT ?""",
-            (channel, MAX_OUTBOX_ATTEMPTS, lease_cutoff, limit),
-        ).fetchall()
-        if not rows:
-            return claim_token, []
-
-        ids = [r["id"] for r in rows]
-        placeholders = ",".join("?" for _ in ids)
-        # 동시 claim 레이스(TOCTOU) 방지: UPDATE 에 ready 조건을 다시 걸고,
-        # 실제로 내 claim_token 을 획득한 행만 반환한다.
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute(
-            f"""UPDATE discord_outbox
-                   SET status = 'claimed',
-                       claim_token = ?,
-                       claimed_at = datetime('now'),
-                       attempt_count = attempt_count + 1
-                 WHERE id IN ({placeholders})
-                   AND channel = ?
-                   AND (
-                        (status = 'pending' AND scheduled_for <= datetime('now'))
-                     OR (status = 'failed' AND attempt_count < ? AND scheduled_for <= datetime('now'))
-                     OR (status = 'claimed' AND claimed_at < datetime('now', ?))
-                   )""",
-            (claim_token, *ids, channel, MAX_OUTBOX_ATTEMPTS, lease_cutoff),
+            """UPDATE discord_outbox SET status = 'expired', claim_token = NULL, claimed_at = NULL
+                WHERE channel = ? AND status IN ('pending','failed','claimed') AND expires_at <= datetime('now')""",
+            (channel,),
         )
-
+        recovered = conn.execute(
+            """UPDATE discord_outbox SET status='delivery_unknown', claim_token=NULL, claimed_at=NULL
+                WHERE channel=? AND status='sending' AND claimed_at <= datetime('now', ?)""",
+            (channel, lease_cutoff),
+        ).rowcount
+        conn.execute(
+            """UPDATE discord_outbox SET status='pending', claim_token=NULL, claimed_at=NULL
+                WHERE channel=? AND status='claimed' AND claimed_at <= datetime('now', ?)""",
+            (channel, lease_cutoff),
+        )
+        conn.execute(
+            """UPDATE discord_outbox SET status='claimed', claim_token=?, claimed_at=datetime('now'),
+                       attempt_count=attempt_count+1
+                 WHERE id IN (SELECT id FROM discord_outbox AS candidate
+                               WHERE channel=? AND scheduled_for <= datetime('now')
+                                 AND (status='pending' OR (status='failed' AND
+                                      (SELECT COUNT(*) FROM discord_outbox_attempts
+                                        WHERE outbox_id=candidate.id AND outcome='failed') < ?))
+                               ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
+                                        scheduled_for, id LIMIT ?)""",
+            (token, channel, MAX_OUTBOX_ATTEMPTS, limit),
+        )
         claimed = conn.execute(
-            f"""SELECT id, channel, payload_json, priority, dedupe_key,
-                       scheduled_for, attempt_count, actor_name, run_id, created_at
-                  FROM discord_outbox
-                 WHERE id IN ({placeholders}) AND claim_token = ?
-                 ORDER BY
-                     CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END,
-                     scheduled_for ASC,
-                     id ASC""",
-            (*ids, claim_token),
+            """SELECT id, channel, payload_json, priority, dedupe_key, scheduled_for, expires_at,
+                      attempt_count, actor_name, run_id, created_at FROM discord_outbox
+                WHERE channel=? AND status='claimed' AND claim_token=?
+                ORDER BY CASE priority WHEN 'high' THEN 0 WHEN 'normal' THEN 1 ELSE 2 END, scheduled_for, id""",
+            (channel, token),
         ).fetchall()
-
+    if recovered:
+        logger.warning("outbox delivery_unknown after lease expiry: channel=%s count=%d", channel, recovered)
     result = []
-    for r in claimed:
-        d = dict(r)
+    for row in claimed:
+        item = dict(row)
         try:
-            d["payload"] = json.loads(d.pop("payload_json"))
+            item["payload"] = json.loads(item.pop("payload_json"))
         except json.JSONDecodeError:
-            d["payload"] = {}
-        result.append(d)
-    return claim_token, result
+            item["payload"] = {}
+        result.append(item)
+    return token, result
 
 
-def mark_outbox_sent(
-    ids: list[int],
-    claim_token: str,
-    db_path: Optional[Path] = None,
-) -> int:
-    """Mark claimed rows as sent. claim_token 일치하는 row 만 업데이트 (lease 보호).
+def begin_outbox_delivery(ids: list[int], claim_token: str, db_path: Optional[Path] = None) -> bool:
+    """Acquire the network boundary once for every member of the rendered digest."""
+    if not ids:
+        return False
+    marks = ",".join("?" for _ in ids)
+    with get_db(db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        now = conn.execute("SELECT datetime('now')").fetchone()[0]
+        eligible = conn.execute(
+            f"""SELECT COUNT(*) FROM discord_outbox WHERE id IN ({marks}) AND status='claimed' AND claim_token=?
+                   AND claimed_at > datetime(?, ?) AND (expires_at IS NULL OR expires_at > ?)""",
+            (*ids, claim_token, now, f"-{CLAIM_LEASE_SECONDS} seconds", now),
+        ).fetchone()[0]
+        if eligible != len(ids):
+            conn.execute(
+                f"""UPDATE discord_outbox SET status=CASE WHEN expires_at <= ? THEN 'expired' ELSE 'pending' END,
+                           claim_token=NULL, claimed_at=NULL WHERE id IN ({marks}) AND status='claimed' AND claim_token=?""",
+                (now, *ids, claim_token),
+            )
+            return False
+        conn.execute(
+            f"UPDATE discord_outbox SET status='sending', claimed_at=? WHERE id IN ({marks}) AND claim_token=?",
+            (now, *ids, claim_token),
+        )
+        return True
 
-    Returns updated row count.
-    """
+
+def _finish_outbox(ids: list[int], claim_token: str, status: str, db_path: Optional[Path]) -> int:
     if not ids:
         return 0
-    placeholders = ",".join("?" for _ in ids)
+    marks = ",".join("?" for _ in ids)
     with get_db(db_path) as conn:
         cursor = conn.execute(
-            f"""UPDATE discord_outbox
-                   SET status = 'sent', sent_at = datetime('now'), last_error = NULL
-                 WHERE id IN ({placeholders}) AND claim_token = ?""",
-            (*ids, claim_token),
+            f"""UPDATE discord_outbox SET status=?, claim_token=NULL, claimed_at=NULL,
+                       sent_at=CASE WHEN ?='sent' THEN datetime('now') ELSE sent_at END,
+                       last_error=CASE WHEN ?='sent' THEN NULL ELSE ? END
+                WHERE id IN ({marks}) AND claim_token=? AND
+                      (status='sending' OR (status='claimed' AND ? IN ('failed','dropped')))""",
+            (status, status, status, status, *ids, claim_token, status),
         )
-        return int(cursor.rowcount or 0)
+        return cursor.rowcount
+
+
+def mark_outbox_sent(ids: list[int], claim_token: str, db_path: Optional[Path] = None) -> int:
+    return _finish_outbox(ids, claim_token, "sent", db_path=db_path)
 
 
 def mark_outbox_failed(
-    ids: list[int],
-    claim_token: str,
-    error: str,
-    drop: bool = False,
-    db_path: Optional[Path] = None,
+    ids: list[int], claim_token: str, error: str, drop: bool = False, db_path: Optional[Path] = None
 ) -> int:
-    """Mark claimed rows as failed (or dropped if drop=True).
+    """Publisher established non-acceptance. Free-form transport errors can contain webhook credentials."""
+    return _finish_outbox(ids, claim_token, "dropped" if drop else "failed", db_path=db_path)
 
-    failed → 후속 claim 가능 (재시도). dropped → terminal.
-    claim_token 일치하는 row 만 업데이트.
-    """
-    if not ids:
-        return 0
-    new_status = "dropped" if drop else "failed"
-    placeholders = ",".join("?" for _ in ids)
-    with get_db(db_path) as conn:
-        cursor = conn.execute(
-            f"""UPDATE discord_outbox
-                   SET status = ?, last_error = ?, claim_token = NULL, claimed_at = NULL
-                 WHERE id IN ({placeholders}) AND claim_token = ?""",
-            (new_status, error[:500], *ids, claim_token),
-        )
-        return int(cursor.rowcount or 0)
+
+def mark_outbox_uncertain(ids: list[int], claim_token: str, error: str, db_path: Optional[Path] = None) -> int:
+    return _finish_outbox(ids, claim_token, "delivery_unknown", db_path=db_path)
+
+
+def list_outbox_deliveries(
+    *,
+    outbox_id: Optional[int] = None,
+    dedupe_key: Optional[str] = None,
+    channel: Optional[str] = None,
+    status: Optional[str] = None,
+    limit: int = 50,
+    db_path: Optional[Path] = None,
+) -> list[dict[str, Any]]:
+    """Read scalar delivery metadata and recorded attempts from the same SQLite snapshot."""
+    if not 1 <= limit <= 100:
+        raise ValueError("limit must be between 1 and 100")
+    if channel is not None and channel not in _CHANNELS:
+        raise ValueError("invalid channel")
+    if status is not None and status not in _STATUSES:
+        raise ValueError("invalid status")
+    filters = {"id": outbox_id, "dedupe_key": dedupe_key, "channel": channel, "status": status}
+    active = {key: value for key, value in filters.items() if value is not None}
+    where = " AND ".join(f"{key} = ?" for key in active) or "1"
+    with get_db(db_path, readonly=True) as conn:
+        conn.execute("BEGIN")
+        rows = conn.execute(
+            f"""SELECT id, channel, status, priority, created_at, scheduled_for, expires_at, sent_at, attempt_count
+                  FROM discord_outbox WHERE {where} ORDER BY id DESC LIMIT ?""",
+            (*active.values(), limit),
+        ).fetchall()
+        deliveries = {row["id"]: {**dict(row), "attempts": []} for row in rows}
+        if deliveries:
+            marks = ",".join("?" for _ in deliveries)
+            for row in conn.execute(
+                f"""SELECT outbox_id, attempt, claimed_at, started_at, finished_at, outcome FROM discord_outbox_attempts
+                     WHERE outbox_id IN ({marks}) ORDER BY outbox_id, attempt""",
+                tuple(deliveries),
+            ):
+                item = dict(row)
+                deliveries[item.pop("outbox_id")]["attempts"].append(item)
+    return list(deliveries.values())
 
 
 def outbox_health(db_path: Optional[Path] = None) -> dict[str, Any]:

@@ -21,42 +21,62 @@ import logging
 import pandas as pd
 import riskfolio as rp
 
+from nuri.analysis.portfolio_returns import daily_usd_returns
 from nuri.core.db import query, query_df
+from nuri.core.fx import is_krw_holding, latest_usd_krw_value
+from nuri.core.timezone import today_kst
+from nuri.core.valuation import holding_value_usd
 
 logger = logging.getLogger(__name__)
 
 from nuri.core.rules import LEVERAGE_ETFS, MAX_SECTOR_EXPOSURE, MAX_SINGLE_POSITION
 
 
-def analyze_rebalance(method: str = "mvo") -> pd.DataFrame:
+def analyze_rebalance(method: str = "mvo", db_path=None) -> pd.DataFrame:
     """Riskfolio-Lib 기반 최적 비중 계산 + 현재 비중 비교."""
-    # 수익률 데이터
-    prices = query_df("SELECT ticker, date, close FROM prices ORDER BY date")
-    pivot = prices.pivot_table(index="date", columns="ticker", values="close")
-    returns = pivot.ffill().pct_change(fill_method=None).dropna()
-
-    if returns.empty or len(returns) < 10:
-        logger.warning("수익률 데이터 부족")
+    prices = query_df(
+        "SELECT ticker, date, close FROM prices WHERE date <= ? ORDER BY date", (today_kst(),), db_path=db_path
+    )
+    if prices.empty:
         return pd.DataFrame()
 
-    # 현재 비중 계산
-    holdings = query_df("""
-        SELECT ticker, SUM(quantity) as total_qty, sector
-        FROM portfolio GROUP BY ticker
-    """)
+    holdings = query_df(
+        """SELECT ticker, SUM(quantity) AS total_qty, sector, currency
+           FROM portfolio WHERE quantity > 0 GROUP BY ticker, currency""",
+        db_path=db_path,
+    )
     if holdings.empty:
         return pd.DataFrame()
 
+    krw_tickers = {row.ticker for _, row in holdings.iterrows() if is_krw_holding(row.ticker, row.get("currency"))}
+    usd_krw = latest_usd_krw_value(db_path=db_path) if krw_tickers else None
     current_values = {}
+    prices_usd = {}
     sectors = {}
     for _, row in holdings.iterrows():
+        ticker = row["ticker"]
+        currency = row.get("currency")
+        if (ticker in krw_tickers) != is_krw_holding(ticker, currency):
+            logger.warning("보유 종목의 가격 통화 불일치")
+            return pd.DataFrame()
         latest = query(
-            "SELECT close FROM prices WHERE ticker = ? ORDER BY date DESC LIMIT 1",
-            (row["ticker"],),
+            "SELECT close FROM prices WHERE ticker = ? AND date <= ? ORDER BY date DESC LIMIT 1",
+            (ticker, today_kst()),
+            db_path=db_path,
         )
-        if latest and latest[0]["close"]:
-            current_values[row["ticker"]] = latest[0]["close"] * row["total_qty"]
-            sectors[row["ticker"]] = row["sector"] or "Unknown"
+        quantity = row["total_qty"]
+        value = holding_value_usd(ticker, currency, quantity, latest[0]["close"] if latest else None, usd_krw)
+        if value is None or value == 0:
+            logger.warning("보유 종목의 USD 평가 불가")
+            return pd.DataFrame()
+        current_values[ticker] = current_values.get(ticker, 0) + value
+        prices_usd[ticker] = value / quantity
+        sectors[ticker] = row["sector"] or "Unknown"
+
+    returns = daily_usd_returns(prices, current_values, krw_tickers, db_path=db_path)
+    if len(returns) < 10:
+        logger.warning("수익률 데이터 부족")
+        return pd.DataFrame()
 
     total = sum(current_values.values())
     if total == 0:
@@ -97,12 +117,6 @@ def analyze_rebalance(method: str = "mvo") -> pd.DataFrame:
 
         # 매매 제안
         trade_value = (opt_weight - cur_weight) * total
-        current_price_rows = query(
-            "SELECT close FROM prices WHERE ticker = ? ORDER BY date DESC LIMIT 1",
-            (ticker,),
-        )
-        current_price = current_price_rows[0]["close"] if current_price_rows else 1
-
         action = "HOLD"
         if ticker in LEVERAGE_ETFS:
             action = "SELL (레버리지)"
@@ -118,8 +132,9 @@ def analyze_rebalance(method: str = "mvo") -> pd.DataFrame:
                 "current_weight": round(cur_weight * 100, 2),
                 "optimal_weight": round(opt_weight * 100, 2),
                 "drift": round(drift * 100, 2),
+                "value_usd": current_values[ticker],
                 "trade_value_usd": round(trade_value, 0),
-                "trade_shares": round(trade_value / current_price, 1),
+                "trade_shares": round(trade_value / prices_usd[ticker], 1),
                 "action": action,
             }
         )

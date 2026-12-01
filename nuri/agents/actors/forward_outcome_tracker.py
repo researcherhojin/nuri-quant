@@ -30,20 +30,25 @@ from __future__ import annotations
 
 import json
 import logging
+import math
+from itertools import islice
 from typing import Any, Optional
 
 from nuri.agents.base import REGISTRY, Actor, ActorResult, Layer, Outcome, RunContext
 from nuri.core.asset_class import classify_asset_class
 from nuri.core.db import (
-    log_decision,
+    backfill_agent_decisions_from_recommendations,
     log_decision_outcome,
     query,
     reject_hypothesis,
+    settle_pending_benchmarks,
     validate_hypothesis,
 )
+from nuri.core.db.execution_ops import RECOMMENDATION_PUBLICATIONS
 from nuri.core.rules import OUTCOME_WINDOW_THRESHOLDS, RULES
 from nuri.core.ticker_names import is_kr_ticker
 from nuri.core.timezone import today_kst
+from nuri.core.valuation import excess_return, price_return
 
 logger = logging.getLogger(__name__)
 
@@ -98,56 +103,6 @@ def benchmark_for(ticker: str, sector: str = "") -> Optional[str]:
     return str(value) if value else None
 
 
-def backfill_agent_decisions_from_recommendations() -> int:
-    """Bridge emitted BUY/SELL recommendations into the agent_decisions ledger.
-
-    `decision_outcomes` has FK(decision_id) -> agent_decisions, and this tracker
-    measures rows from agent_decisions. Production recommendations land in the
-    `recommendations` table (not agent_decisions — the DecisionCompiler actor that
-    would fill it is unwired), so the tracker had nothing to measure and
-    decision_outcomes stayed empty. Mirror each BUY/SELL rec into agent_decisions
-    (decision_id='rec_{id}', provenance marked in inputs_json) so the FK + tracker
-    work as designed.
-
-    Idempotent: skips recs already mirrored; log_decision upserts on conflict.
-    Returns the count of newly mirrored decisions.
-    """
-    recs = query("SELECT id, date, ticker, action, confidence FROM recommendations WHERE action IN ('BUY', 'SELL')")
-    if not recs:
-        return 0
-    existing = {
-        dict(r)["decision_id"] for r in query("SELECT decision_id FROM agent_decisions WHERE decision_id LIKE 'rec_%'")
-    }
-    n = 0
-    for row in recs:
-        r = dict(row)
-        decision_id = f"rec_{r['id']}"
-        if decision_id in existing:
-            continue
-        conf = r.get("confidence")
-        conviction = max(0.0, min(1.0, (conf if conf is not None else 50.0) / 100.0))
-        log_decision(
-            decision_id=decision_id,
-            ticker=r["ticker"],
-            as_of_date=r["date"],
-            action=r["action"],
-            conviction=conviction,
-            inputs={
-                # 실제 출처는 recommendations 파이프라인 (DecisionCompiler actor 아님).
-                # audit-traceability 키는 enforcement 충족용 placeholder + 출처 명시.
-                "regime_run_id": "n/a-recommendation",
-                "hypothesis_id": "n/a-recommendation",
-                "causal_audit_id": "n/a-recommendation",
-                "source": "recommendations-backfill",
-                "rec_id": r["id"],
-            },
-            rationale={"source": "recommendations table mirror for alpha tracking"},
-            status="emitted",
-        )
-        n += 1
-    return n
-
-
 @REGISTRY.register
 class ForwardOutcomeTracker(Actor):
     """Closed-loop outcome tracker — emit → measure → validate.
@@ -190,7 +145,7 @@ class ForwardOutcomeTracker(Actor):
         """Emitted decisions 를 cron-style 으로 일괄 측정.
 
         windows: 측정할 observation window list (default: 모든 supported)
-        max_decisions: 한 번에 처리할 최대 개수 (default 100)
+        max_decisions: 한 번에 처리할 최대 개수 (default 100). 만기 §3.11 표본의 별도 보충 배치도 같은 상한을 쓴다.
         """
         windows = input_data.get("windows") or list(SUPPORTED_WINDOWS)
         for w in windows:
@@ -213,8 +168,32 @@ class ForwardOutcomeTracker(Actor):
             (max_decisions,),
         )
 
-        # 이미 확정된 (decision_id, window) 는 재측정·덮어쓰기 금지 (가격 미도착/lookahead 의
-        # realized_return IS NULL + insufficient_data 만 이후 스캔에서 재측정 허용).
+        mm = RULES["measurement_mode"]
+        primary_window = int(mm["primary_window_days"])
+        work = [(row, windows) for row in rows]
+        if primary_window in windows:
+            # 최근 N개 밖으로 밀렸거나 재발행한 원 결정을 원래 ID로 측정한다.
+            due = query(
+                f"""SELECT d.decision_id, d.ticker, d.as_of_date, d.action, d.inputs_json
+                    FROM ({RECOMMENDATION_PUBLICATIONS}) r JOIN agent_decisions d
+                      ON d.decision_id=r.decision_id AND d.ticker=r.ticker AND d.as_of_date=r.date AND d.action=r.action
+                    LEFT JOIN decision_outcomes o ON o.decision_id=d.decision_id AND o.observation_window=?
+                    WHERE r.revision=1 AND r.source_known AND r.source IS NULL AND r.action='BUY'
+                      AND d.status IN ('superseded','emitted') AND r.date BETWEEN ? AND ?
+                      AND date(r.date, ?) <= ? AND o.realized_return IS NULL
+                      AND (o.decision_id IS NULL OR o.hypothesis_validation='insufficient_data')
+                    ORDER BY o.tracked_as_of_date, r.date, r.id""",
+                (primary_window, mm["declared_date"], mm["emit_cutoff_date"], f"+{primary_window} days", today_kst()),
+            )
+            recent = {row["decision_id"] for row in rows}
+            backlog = (row for row in due if row["decision_id"] not in recent and not is_kr_ticker(row["ticker"]))
+            work.extend(
+                (row, [primary_window]) for row in islice(backlog, max_decisions if max_decisions >= 0 else None)
+            )
+
+        # 지연 벤치마크는 최신 decision 목록 밖으로 밀린 행도 원래 종목 수익률로 정산한다.
+        recovered = settle_pending_benchmarks(windows, today_kst(), max_decisions, ctx.run_id)
+        recovered_keys = {(r["decision_id"], r["window"]) for r in recovered}
         finalized_rows = query(
             """SELECT decision_id, observation_window
                FROM decision_outcomes
@@ -223,13 +202,13 @@ class ForwardOutcomeTracker(Actor):
         )
         finalized = {(r["decision_id"], int(r["observation_window"])) for r in finalized_rows}
 
-        results: list[dict[str, Any]] = []
+        results: list[dict[str, Any]] = recovered
         skipped_finalized = 0
-        for row in rows:
+        for row, due_windows in work:
             r = dict(row)
-            for window in windows:
+            for window in due_windows:
                 if (r["decision_id"], window) in finalized:
-                    skipped_finalized += 1
+                    skipped_finalized += (r["decision_id"], window) not in recovered_keys
                     continue
                 outcome = self._measure_one(
                     decision_id=r["decision_id"],
@@ -249,9 +228,10 @@ class ForwardOutcomeTracker(Actor):
         return ActorResult(
             output={
                 "synced_from_recommendations": synced,
-                "scanned": len(rows),
+                "scanned": len(work),
                 "windows": windows,
                 "n_measurements": len(results),
+                "n_benchmarks_completed": len(recovered_keys),
                 "skipped_finalized": skipped_finalized,
                 "n_pass": n_pass,
                 "n_reject": n_reject,
@@ -260,7 +240,7 @@ class ForwardOutcomeTracker(Actor):
             },
             outcome=Outcome.PASS,
             sample_n=len(results),
-            input_summary=f"scan {len(rows)} dec × {len(windows)} win → {n_pass}p/{n_reject}r/{n_insuf}i",
+            input_summary=f"scan {len(work)} dec, {len(windows)} selected windows → {n_pass}p/{n_reject}r/{n_insuf}i",
         )
 
     def _track_one(self, input_data: dict[str, Any], ctx: RunContext) -> ActorResult:
@@ -297,15 +277,32 @@ class ForwardOutcomeTracker(Actor):
                 input_summary=f"track_one {decision_id} HOLD skip",
             )
 
-        result = self._measure_one(
-            decision_id=r["decision_id"],
-            ticker=r["ticker"],
-            as_of_date=r["as_of_date"],
-            action=r["action"],
-            inputs_json=r["inputs_json"],
-            window=window,
-            ctx=ctx,
+        settle_pending_benchmarks([window], today_kst(), 1, ctx.run_id, decision_id=decision_id)
+        measured = query(
+            """SELECT hypothesis_validation AS validation, realized_return, alpha, hit_threshold FROM decision_outcomes
+               WHERE decision_id=? AND observation_window=?
+                 AND (realized_return IS NOT NULL OR hypothesis_validation IN ('pass','reject'))""",
+            (decision_id, window),
         )
+        if measured:
+            result = dict(
+                measured[0],
+                decision_id=decision_id,
+                window=window,
+                ticker=r["ticker"],
+                hit_threshold=bool(measured[0]["hit_threshold"]),
+                hypothesis_id=self._extract_hypothesis_id(r["inputs_json"]),
+            )
+        else:
+            result = self._measure_one(
+                decision_id=r["decision_id"],
+                ticker=r["ticker"],
+                as_of_date=r["as_of_date"],
+                action=r["action"],
+                inputs_json=r["inputs_json"],
+                window=window,
+                ctx=ctx,
+            )
         outcome = Outcome.PASS if result["validation"] in ("pass", "reject") else Outcome.WARN
         return ActorResult(
             output=result,
@@ -369,6 +366,7 @@ class ForwardOutcomeTracker(Actor):
                 hypothesis_validation="insufficient_data",
                 notes=f"target_date {target_date} > today {today} (lookahead guard)",
                 run_id=ctx.run_id,
+                preserve_measured=True,
             )
             return {
                 "decision_id": decision_id,
@@ -379,14 +377,17 @@ class ForwardOutcomeTracker(Actor):
 
         # ─── 가격 조회 ───
         entry = self._fetch_close_on_or_before(ticker, as_of_date)
-        exit_p = self._fetch_close_on_or_after(ticker, target_date)
+        exit_p = self._fetch_close_on_or_after(ticker, target_date, today)
         # 기초자산은 portfolio.sector 에서 — 보유하지 않은 종목은 "" 라 접미사 규칙으로 떨어진다.
         benchmark = benchmark_for(ticker, self._sector_of(ticker))
         bench_entry = self._fetch_close_on_or_before(benchmark, as_of_date) if benchmark else None
-        bench_exit = self._fetch_close_on_or_after(benchmark, target_date) if benchmark else None
+        bench_exit = self._fetch_close_on_or_after(benchmark, target_date, today) if benchmark else None
 
-        if entry is None or exit_p is None or entry <= 0:
-            reason = "invalid entry price (<= 0)" if entry is not None and entry <= 0 else "price data missing"
+        realized = price_return(entry, exit_p, action)
+        if realized is None:
+            reason = (
+                "invalid entry price (<= 0)" if entry is not None and entry <= 0 else "price data missing or invalid"
+            )
             log_decision_outcome(
                 decision_id=decision_id,
                 observation_window=window,
@@ -394,6 +395,7 @@ class ForwardOutcomeTracker(Actor):
                 hypothesis_validation="insufficient_data",
                 notes=f"{reason} — entry={entry}, exit={exit_p}",
                 run_id=ctx.run_id,
+                preserve_measured=True,
             )
             return {
                 "decision_id": decision_id,
@@ -402,18 +404,8 @@ class ForwardOutcomeTracker(Actor):
                 "reason": reason,
             }
 
-        realized = (exit_p - entry) / entry
-        # SELL action → return 의 부호 반전 (short proxy)
-        if action == "SELL":
-            realized = -realized
-
-        bench_return: Optional[float] = None
-        alpha: Optional[float] = None
-        if bench_entry is not None and bench_exit is not None and bench_entry > 0:
-            bench_return = (bench_exit - bench_entry) / bench_entry
-            if action == "SELL":
-                bench_return = -bench_return
-            alpha = realized - bench_return
+        bench_return = price_return(bench_entry, bench_exit, action)
+        alpha = excess_return(realized, bench_return)
 
         # ─── validation rule ───
         up_thresh, down_thresh = WINDOW_THRESHOLDS[window]
@@ -439,6 +431,7 @@ class ForwardOutcomeTracker(Actor):
             hypothesis_validation=validation,
             notes=f"action={action} ticker={ticker}",
             run_id=ctx.run_id,
+            preserve_measured=True,
         )
 
         # ─── auto-trigger HypothesisRegistry validate/reject ───
@@ -498,22 +491,22 @@ class ForwardOutcomeTracker(Actor):
         if not rows:
             return None
         v = dict(rows[0]).get("close")
-        return float(v) if v is not None else None
+        return float(v) if isinstance(v, (float, int)) and math.isfinite(v) else None
 
     @staticmethod
-    def _fetch_close_on_or_after(ticker: str, date_str: str) -> Optional[float]:
+    def _fetch_close_on_or_after(ticker: str, date_str: str, as_of: str) -> Optional[float]:
         """target_date 이후 첫 거래일의 close (주말/휴장 자동 흡수).
 
         `close IS NOT NULL` 로 stale NULL 행이 유효 close 를 가리는 것 방지 (entry 헬퍼와 대칭).
         """
         rows = query(
-            "SELECT close FROM prices WHERE ticker = ? AND date >= ? AND close IS NOT NULL ORDER BY date LIMIT 1",
-            (ticker, date_str),
+            "SELECT close FROM prices WHERE ticker = ? AND date BETWEEN ? AND ? AND close IS NOT NULL ORDER BY date LIMIT 1",
+            (ticker, date_str, as_of),
         )
         if not rows:
             return None
         v = dict(rows[0]).get("close")
-        return float(v) if v is not None else None
+        return float(v) if isinstance(v, (float, int)) and math.isfinite(v) else None
 
     @staticmethod
     def _extract_hypothesis_id(inputs_json: str) -> Optional[str]:

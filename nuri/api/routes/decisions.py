@@ -40,9 +40,11 @@ def get_decision_detail(decision_id: int):
         raise HTTPException(status_code=404, detail="Decision not found")
     ledger = get_decision_ledger(decision["ticker"], decision["date"])
     rec = ledger["recommendation"]
+    if rec is not None and rec["action"] != decision["action"]:
+        rec = None
     mm = RULES["measurement_mode"]
     decision["signals"] = rec["signals"] if rec else None
-    decision["outcomes"] = ledger["outcomes"]
+    decision["outcomes"] = ledger["outcomes"] if rec else []
     decision["measurement"] = {
         **sample_membership(rec),
         "benchmark": mm["benchmark"],

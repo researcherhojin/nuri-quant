@@ -94,6 +94,15 @@ FX_UNAVAILABLE_REASON = (
 )
 
 
+def format_quote_price(price: float, ticker: str = "", *, theoretical: bool = False) -> str:
+    """거래 통화로 주당 가격을 표시한다."""
+    if is_kr_ticker(ticker):
+        if theoretical:
+            return f"₩{price:,.2f}".rstrip("0").rstrip(".")
+        return f"₩{price:,.0f}"
+    return f"${price:,.2f}"
+
+
 def is_krw_holding(ticker, currency) -> bool:
     """이 보유가 원화 표시인가. **레포 정본 술어** (#1283 codex P1).
 

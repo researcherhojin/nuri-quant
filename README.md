@@ -23,11 +23,12 @@
 
 | Output | Where |
 |--------|-------|
-| A dated BUY / SELL / HOLD recommendation per holding, with agent verdicts and price levels | Dashboard `/decisions` |
-| Each recommendation's return at 7, 14, 21, 30, 60 and 90 days, once that horizon has passed | `recommendations` table |
+| A dated BUY / SELL / HOLD decision with its supporting votes, or UNKNOWN when no agent has a usable vote | Dashboard `/decisions` |
+| Forward returns when the required prices are available, with the observed benchmark and settlement date in the decision detail | Dashboard `/decisions`; `recommendations` and `decision_outcomes` tables |
 | BUY candidates outside the portfolio | US pre-market brief on Discord |
 | Market overview: indices, regime, macro score, data freshness | Dashboard `/` |
 | US and Korean post-market briefs | Discord |
+| Delivery attempts for queued Discord digests, searchable by the outbox number in the message footer | Dashboard `/pipeline` |
 | Read-only market data for AI clients, without holdings | MCP server (`nuri/mcp`) |
 
 ## Quick start

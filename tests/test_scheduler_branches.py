@@ -248,7 +248,7 @@ class TestRunChannelDispatcher:
 
         from nuri.scheduler import _run_channel_dispatcher
 
-        result = SimpleNamespace(output={"skipped": "quiet_period"})
+        result = SimpleNamespace(outcome="pass", output={"skipped": "quiet_period"})
         mock_disp_cls = MagicMock()
         mock_disp_cls.return_value.run.return_value = result
 
@@ -271,7 +271,7 @@ class TestRunChannelDispatcher:
 
         from nuri.scheduler import _run_channel_dispatcher
 
-        result = SimpleNamespace(output={"claimed_n": 4, "marked_sent_n": 4, "http_status": 204})
+        result = SimpleNamespace(outcome="pass", output={"claimed_n": 4, "marked_sent_n": 4, "http_status": 200})
         mock_disp_cls = MagicMock()
         mock_disp_cls.return_value.run.return_value = result
 
@@ -285,8 +285,23 @@ class TestRunChannelDispatcher:
             _run_channel_dispatcher("ops")
 
         msgs = " ".join(r.getMessage() for r in caplog.records)
-        # 204 is the Discord webhook success status — used here as a distinguishing int
-        assert "claimed=4" in msgs and "sent=4" in msgs and "http=204" in msgs
+        assert "claimed=4" in msgs and "sent=4" in msgs and "http=200" in msgs
+
+    def test_uncertain_delivery_logs_only_state_and_reference(self, caplog):
+        from nuri.scheduler import _run_channel_dispatcher
+
+        result = SimpleNamespace(
+            outcome="warn",
+            output={
+                "delivery_state": "delivery_unknown",
+                "outbox_ids": [321],
+                "error": "private detail",
+            },
+        )
+        with patch("nuri.agents.actors.channel_dispatcher.ChannelDispatcher.run", return_value=result):
+            _run_channel_dispatcher("brief")
+        assert "state=delivery_unknown outbox_ids=[321]" in caplog.text
+        assert "private detail" not in caplog.text
 
     def test_exception_swallowed(self, caplog):
         """Lines 257-258: exception inside dispatcher must not propagate."""

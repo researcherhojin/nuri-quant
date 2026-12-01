@@ -40,7 +40,9 @@ def format_daily_report(
         },
     ]
 
-    if risk_metrics:
+    if risk_metrics.get("status") == "NOT_MEASURABLE":
+        fields.append({"name": "포트폴리오 위험", "value": risk_metrics["reason"], "inline": False})
+    elif risk_metrics:
         fields.extend(
             [
                 {

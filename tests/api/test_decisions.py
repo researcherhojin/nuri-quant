@@ -122,12 +122,13 @@ class TestDecisionsAPI:
                 conn.execute(
                     """INSERT INTO decision_outcomes
                        (decision_id, observation_window, tracked_as_of_date, realized_return,
-                        benchmark_return, alpha, hit_threshold, hypothesis_validation, notes)
-                       VALUES (?, ?, '2026-08-20', ?, ?, ?, 0, ?, ?)""",
+                        benchmark_ticker, benchmark_return, alpha, hit_threshold, hypothesis_validation, notes)
+                       VALUES (?, ?, '2026-08-20', ?, ?, ?, ?, 0, ?, ?)""",
                     (
                         f"rec_{rec_id}",
                         window,
                         realized,
+                        None if realized is None else "SPY",
                         None if realized is None else 0.01,
                         None if realized is None else realized - 0.01,
                         "insufficient_data" if realized is None else "pass",
@@ -148,6 +149,10 @@ class TestDecisionsAPI:
         assert data["signals"] == "golden_cross"
         assert [(o["observation_window"], o["pending"]) for o in data["outcomes"]] == [(7, False), (30, True)]
         assert data["outcomes"][0]["alpha"] == pytest.approx(0.02)
+        assert [(o["benchmark_ticker"], o["tracked_as_of_date"]) for o in data["outcomes"]] == [
+            ("SPY", "2026-08-20"),
+            (None, "2026-08-20"),
+        ]
         assert data["measurement"] == {
             "sample": "judgment",
             "reasons": [],
@@ -164,6 +169,18 @@ class TestDecisionsAPI:
         self._seed_ledger(8, "2026-07-10", "NVDA", outcomes=[(14, None, "price missing")])
 
         assert _client.get(f"/api/decisions/{dec_id}").json()["outcomes"][0]["pending"] is False
+
+    def test_unavailable_consensus_does_not_display_a_same_day_buy_outcome(self, _client):
+        key = {"date": "2026-07-10", "ticker": "TEST"}
+        dec_id = upsert_decision({**key, "action": "UNKNOWN", "confidence": 0}, self._db)
+        self._seed_ledger(9, key["date"], key["ticker"], outcomes=[(30, 0.03, None)])
+        data = _client.get(f"/api/decisions/{dec_id}").json()
+        assert data["outcome"] == "untracked"
+        assert data["measurement"]["sample"] == "untracked"
+        assert data["outcomes"] == [] and data["signals"] is None
+        assert _client.get("/api/decisions").json()["summary"]["pending"] == 0
+        upsert_decision({**key, "action": "BUY", "confidence": 75}, self._db)
+        assert _client.get(f"/api/decisions/{dec_id}").json()["outcome"] == "pending"
 
     def test_detail_without_a_recommendation_is_untracked(self, _client):
         dec_id = upsert_decision(

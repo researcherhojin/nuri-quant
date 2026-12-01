@@ -22,7 +22,7 @@ def db_path(tmp_path):
     return path
 
 
-def test_a_holding_without_any_price_is_skipped_by_the_stop_loss_scan(db_path):
+def test_a_holding_without_any_price_is_skipped_by_the_stop_loss_scan(db_path, capsys):
     """가격이 한 번도 안 들어온 보유는 손절 판정 대상이 아니다 — 조회가 비었다고 스캔이 죽지 않는다."""
     breach_close = 100.0 * (1 + (STOCK_STOP_LOSS - 5) / 100)  # 손절선보다 5%p 아래
     dates = pd.bdate_range("2026-06-01", periods=30)
@@ -38,7 +38,20 @@ def test_a_holding_without_any_price_is_skipped_by_the_stop_loss_scan(db_path):
 
     metrics = analyze_risk(db_path=db_path)
 
+    assert metrics["status"] == "NOT_MEASURABLE"
+    assert metrics["portfolio_stop_triggered"] is None
     assert [a["ticker"] for a in metrics["stop_loss_alerts"]] == ["TST_A"]
+
+    from nuri.alerts.formatters import format_daily_report
+    from nuri.analysis.risk import print_risk
+
+    print_risk(metrics)
+    cli = capsys.readouterr().out
+    assert "측정 불가" in cli and "TST_A" in cli
+    fields = format_daily_report({}, metrics)["fields"]
+    assert any("측정 불가" in field["value"] for field in fields)
+    assert any("TST_A" in field["value"] for field in fields)
+    assert all("Max Drawdown" not in field["name"] for field in fields)
 
 
 def test_a_fallback_quote_with_only_nan_closes_is_no_rate(db_path, monkeypatch):
