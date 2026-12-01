@@ -780,7 +780,10 @@ jobs:
       # Test: tests/scripts/test_merge_test_durations.py::TestWorkflowWiring::test_shards_record_and_upload_durations_on_push
       - name: Arm duration recording (push to main only)
         if: needs.changes.outputs.run_backend == 'true' && github.event_name == 'push'
-        run: echo "STORE_DURATION_FLAGS=--store-durations --clean-durations" >> "$GITHUB_ENV"
+        run: |
+          cp .test_durations "$RUNNER_TEMP/.test_durations"
+          echo "SHARD_TIMINGS_PATH=$RUNNER_TEMP/.test_durations" >> "$GITHUB_ENV"
+          echo "STORE_DURATION_FLAGS=--store-durations --clean-durations" >> "$GITHUB_ENV"
 
       - name: Run fast tests with coverage
         if: needs.changes.outputs.run_backend == 'true'
@@ -793,7 +796,7 @@ jobs:
         #
         # $STORE_DURATION_FLAGS 는 push-to-main 에서만 채워진다 (아래 arm step).
         # 따옴표 없이 두는 게 의도다 — 빈 값이면 단어가 통째로 사라져야 한다.
-        run: .venv/bin/python -m pytest tests/ -q --tb=short --durations=25 --basetemp=/dev/shm/pytest-tmp -n 8 --dist worksteal -m "not slow and not integration" --splits 8 --group ${{ matrix.shard }} --splitting-algorithm least_duration --cov=nuri --cov-branch --cov-report= --cov-report=term $STORE_DURATION_FLAGS
+        run: .venv/bin/python -m pytest tests/ -q --tb=short --durations=25 --basetemp=/dev/shm/pytest-tmp -n 8 --dist worksteal -m "not slow and not integration" --splits 8 --group ${{ matrix.shard }} --splitting-algorithm least_duration --cov=nuri --cov-branch --cov-report= --cov-report=term --durations-path "${SHARD_TIMINGS_PATH:-.test_durations}" $STORE_DURATION_FLAGS
         # 5분은 **관측된 최악값과 같았다** — 그래서 통과/실패가 동전던지기였다.
         # shard 4 실측 4회: 139s · 302s(timeout) · pass · timeout(82% 에서 절단, #1028).
         # timeout 은 예상 최악값 위에 여유를 둬야 하고, 그러면서도 진짜 hang 은
@@ -818,7 +821,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: durations-fast-${{ matrix.shard }}
-          path: .test_durations
+          path: ${{ runner.temp }}/.test_durations
           if-no-files-found: error
           retention-days: 7
           include-hidden-files: true
