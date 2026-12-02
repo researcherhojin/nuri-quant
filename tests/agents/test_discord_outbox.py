@@ -778,12 +778,14 @@ def test_market_context_precedes_account_stop_breaches():
             {"kind": "SELL", "stop_breach": True, "summary": "계좌 기준 이탈"},
             {"kind": "INFO", "session": "kr", "summary": "시장 데이터"},
             {"kind": "SELL", "ticker": "SYNTH"},
+            {"kind": "REVIEW", "summary": "가격 미확인"},
         ]
     )
     assert [field["name"] for field in digest["fields"]] == [
         "시장 요약 (1)",
         "계좌 손절선 이탈 (1)",
         "Action Now (1)",
+        "Lower Priority (1)",
     ]
     assert "손절선 이탈 1건" in digest["description"]
     assert "SELL 1" in digest["description"]
