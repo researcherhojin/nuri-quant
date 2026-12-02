@@ -572,3 +572,33 @@ def test_missing_historical_fx_cannot_become_zero_return(db_path_mp):
     prices = _panel(30)
     with pytest.raises(InsufficientHistoryError, match="usd_krw"):
         run_strategy_walkforward(prices=prices, fx_series=_flat_fx(prices.index[-1:]), cost_bps=10, config=SMALL_CFG)
+
+
+def test_one_oos_observation_cannot_produce_a_sharpe(db_path_mp):
+    from nuri.quant.validation.strategy_walkforward import InsufficientHistoryError
+
+    prices = _panel(n=30)
+    cfg = {**SMALL_CFG, "fold": {"kind": "rolling", "train_size": 21, "test_size": 1, "step": 1}}
+    with pytest.raises(InsufficientHistoryError, match="got 1"):
+        run_strategy_walkforward(prices=prices, fx_series=_flat_fx(prices.index), cost_bps=10, config=cfg)
+
+
+def test_fold_metric_failure_prevents_publishing_backtest(db_path_mp, monkeypatch):
+    from nuri.agents.actors.walkforward_validator import WalkForwardValidator
+    from nuri.core.db import query
+
+    def fail_metrics(*_):
+        raise ArithmeticError("invalid fold metric")
+
+    monkeypatch.setattr(WalkForwardValidator, "_compute_fold_metrics", staticmethod(fail_metrics))
+    prices = _panel()
+    with pytest.raises(RuntimeError, match="invalid fold metric"):
+        run_strategy_walkforward(
+            prices=prices,
+            fx_series=_flat_fx(prices.index),
+            cost_bps=10,
+            config=SMALL_CFG,
+            db_path=db_path_mp,
+            persist=True,
+        )
+    assert query("SELECT id FROM backtests", db_path=db_path_mp) == []

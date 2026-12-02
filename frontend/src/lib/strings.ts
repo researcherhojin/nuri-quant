@@ -145,6 +145,7 @@ export const PORTFOLIO = {
 
 /* ── Report Page ────────────────────────────────────────────── */
 export const REPORT = {
+  DATA_MISSING: "리포트를 생성할 데이터가 부족합니다.",
   PLACEHOLDER: "Generate Report 버튼을 눌러 AI 투자 리포트를 생성하세요.",
   OLLAMA_REQUIRED: "Ollama가 실행 중이어야 합니다 (ollama serve)",
 } as const;

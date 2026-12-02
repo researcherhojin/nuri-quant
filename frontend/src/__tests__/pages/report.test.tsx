@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import ReportPage from "@/app/report/page";
-import { ERRORS } from "@/lib/strings";
+import { ERRORS, REPORT } from "@/lib/strings";
 
 // Mock @base-ui/react/button
 vi.mock("@base-ui/react/button", () => ({
@@ -31,6 +31,22 @@ vi.mock("@/lib/api", () => ({
 describe("ReportPage", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it.each([
+    [true, "리포트를 생성할 데이터가 부족합니다."],
+    [false, ERRORS.REPORT_FAILED],
+  ] as const)("shows the reason for an empty report (gate blocked: %s)", async (gateBlocked, message) => {
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ context: "ctx" }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ report: null, gate_blocked: gateBlocked }) });
+
+    render(<ReportPage />);
+    fireEvent.click(screen.getByRole("button", { name: "Generate Report" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.queryByText(REPORT.PLACEHOLDER)).not.toBeInTheDocument();
+    expect(screen.queryByText("AI Generated Report (Ollama)")).not.toBeInTheDocument();
   });
 
   it("renders page title", () => {

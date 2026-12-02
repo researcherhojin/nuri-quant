@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 
 from nuri.core.db import get_db, query
 from nuri.core.db.provenance import binding
+from nuri.core.fx import format_quote_price
 from nuri.quant.regime.classifier import canonical_regime_or_none
 
 logger = logging.getLogger(__name__)
@@ -523,9 +524,10 @@ def print_tracking_report(db_path=None) -> None:
         for r in recent:
             outcome = f"{r['outcome_30d']:+.1f}%" if r["outcome_30d"] is not None else "pending"
             hit_mark = "O" if r.get("hit") else ("X" if r.get("hit") is not None else "—")
+            confidence = f"{r['confidence']:.0f}" if r["confidence"] is not None else "—"
+            price = format_quote_price(r["entry_price"], r["ticker"]) if r["entry_price"] is not None else "—"
             print(
-                f"    {r['date']} {r['ticker']:<8} {r['action']:<6} "
-                f"conf={r['confidence']:.0f} ${r['entry_price']:,.2f} → {outcome} [{hit_mark}]"
+                f"    {r['date']} {r['ticker']:<8} {r['action']:<6} conf={confidence} {price} → {outcome} [{hit_mark}]"
             )
 
     print()

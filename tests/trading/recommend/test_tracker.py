@@ -1695,3 +1695,15 @@ class TestRebalanceActionAxisPreservation:
         assert row["action"] == "REDUCE"
         assert row["alpha_action"] is None
         assert row["portfolio_action"] == "TRIM"
+
+
+def test_tracking_report_marks_ungraded_hold_without_a_hit_rate(db_path, capsys):
+    from nuri.trading.recommend.tracker import print_tracking_report
+
+    with get_db(db_path) as conn:
+        conn.execute("INSERT INTO recommendations(date,ticker,action,outcome_30d) VALUES ('2025-01-02','AAA','HOLD',1)")
+    print_tracking_report(db_path=db_path)
+    output = capsys.readouterr().out
+    assert "conf=— — → +1.0% [—]" in output
+    assert "채점된 추천 없음" in output
+    assert "—" in next(line for line in output.splitlines() if line.strip().startswith("HOLD"))

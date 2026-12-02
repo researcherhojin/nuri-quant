@@ -8,11 +8,14 @@ import { ERRORS, REPORT } from "@/lib/strings";
 export default function ReportPage() {
   const [report, setReport] = useState<string | null>(null);
   const [context, setContext] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function generateReport() {
     setLoading(true);
     setReport(null);
+    setError(null);
+    setContext(null);
 
     try {
       // 컨텍스트 먼저 표시
@@ -29,11 +32,13 @@ export default function ReportPage() {
       if (!res.ok) throw new Error(`Report request failed (${res.status})`);
 
       const data = await res.json();
-      setReport(data.report);
+
+      if (data.report) setReport(data.report);
+      else setError(data.gate_blocked ? REPORT.DATA_MISSING : ERRORS.REPORT_FAILED);
     } catch (e) {
       // 원문 에러는 콘솔로 — 리포트 본문에 transport 텍스트를 싣지 않는다 (design-review F-002)
       console.error("report generation failed:", e);
-      setReport(ERRORS.REPORT_FAILED);
+      setError(ERRORS.REPORT_FAILED);
     } finally {
       setLoading(false);
     }
@@ -72,7 +77,9 @@ export default function ReportPage() {
         </Card>
       )}
 
-      {!report && !loading && (
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+
+      {!report && !loading && !error && (
         <Card className="bg-card border-border">
           <CardContent className="py-12 text-center text-muted-foreground">
             <p>{REPORT.PLACEHOLDER}</p>
