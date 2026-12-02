@@ -96,9 +96,10 @@ def verify_risk(report_dir: Path, summary: list[str]) -> None:
         json.dump(serializable, f, indent=2, ensure_ascii=False)
     print_risk(metrics)
 
-    sharpe = metrics.get("sharpe_ratio", 0)
-    mdd = metrics.get("max_drawdown_pct", 0)
-    summary.append(f"[OK] 리스크: Sharpe {sharpe:.2f}, MDD {mdd:+.1f}%")
+    if metrics.get("status") == "NOT_MEASURABLE":
+        summary.append(f"[SKIP] 리스크: {metrics['reason']}")
+    else:
+        summary.append(f"[OK] 리스크: Sharpe {metrics['sharpe_ratio']:.2f}, MDD {metrics['max_drawdown_pct']:+.1f}%")
 
     if metrics.get("stop_loss_alerts"):
         for a in metrics["stop_loss_alerts"]:
@@ -235,11 +236,14 @@ def verify_factors(report_dir: Path, summary: list[str]) -> None:
 def verify_backtest(report_dir: Path, summary: list[str]) -> None:
     """전략 검증 (walk-forward null-safe gate — #701/#702 단일 경로)."""
     logger.info("─── Strategy Walk-Forward 검증 ───")
-    from nuri.quant.validation.strategy_walkforward import run_strategy_validation
+    from nuri.quant.validation.strategy_walkforward import InsufficientHistoryError, run_strategy_validation
 
     try:
         result = run_strategy_validation(cost_bps=10.0, persist=False)  # check-only (DB 미기록)
-    except ValueError as exc:
+    except InsufficientHistoryError as exc:
+        (report_dir / "walkforward.json").write_text(
+            json.dumps({"status": "not_measurable", "reason": str(exc)}, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
         summary.append(f"[SKIP] walk-forward: {exc}")
         return
 
@@ -273,17 +277,14 @@ def verify_performance(report_dir: Path, summary: list[str]) -> None:
     print_performance(port, bench)
 
     # HTML 티어시트를 리포트 디렉토리에도 생성
-    try:
-        import quantstats as qs
+    import quantstats as qs
 
-        qs.reports.html(
-            port,
-            benchmark=bench if not bench.empty else None,
-            output=str(report_dir / "tearsheet.html"),
-            title="Nuri-Quant Portfolio Performance",
-        )
-    except Exception as e:
-        logger.warning(f"HTML 티어시트 생성 실패: {e}")
+    qs.reports.html(
+        port,
+        benchmark=bench if not bench.empty else None,
+        output=str(report_dir / "tearsheet.html"),
+        title="Nuri-Quant Portfolio Performance",
+    )
 
     summary.append("[OK] 성과분석: 티어시트 생성 완료")
 
@@ -291,11 +292,12 @@ def verify_performance(report_dir: Path, summary: list[str]) -> None:
 def verify_signal_backtest(report_dir: Path, summary: list[str]) -> None:
     """Phase C-1: 시그널 백테스트 검증."""
     logger.info("─── 시그널 백테스트 (C-1) ───")
-    from dataclasses import asdict
-
-    import pandas as pd
-
-    from nuri.quant.validation.signal_backtest import backtest_signals, generate_scorecard, print_scorecard
+    from nuri.quant.validation.signal_backtest import (
+        backtest_signals,
+        generate_scorecard,
+        print_scorecard,
+        save_backtest_csvs,
+    )
 
     results = backtest_signals()
     if not results:
@@ -305,8 +307,7 @@ def verify_signal_backtest(report_dir: Path, summary: list[str]) -> None:
     scorecards = generate_scorecard(results)
     print_scorecard(scorecards)
 
-    pd.DataFrame([asdict(r) for r in results]).to_csv(report_dir / "signal_results.csv", index=False)
-    pd.DataFrame([asdict(s) for s in scorecards]).to_csv(report_dir / "signal_scorecard.csv", index=False)
+    save_backtest_csvs(report_dir, results, scorecards)
 
     total_cards = [s for s in scorecards if s.ticker is None]
     best = max(total_cards, key=lambda s: s.profit_factor) if total_cards else None
@@ -329,11 +330,13 @@ def verify_superinvestor_backtest(report_dir: Path, summary: list[str]) -> None:
     )
 
     results = backtest_superinvestor()
+    if not results:
+        summary.append("[SKIP] 슈퍼투자자: 평가 가능한 추종 거래 없음")
+        return
     scorecards = generate_scorecard(results, hold_days=120)
     print_scorecard(scorecards)
 
-    if results:
-        pd.DataFrame([asdict(r) for r in results]).to_csv(report_dir / "superinvestor_results.csv", index=False)
+    pd.DataFrame([asdict(r) for r in results]).to_csv(report_dir / "superinvestor_results.csv", index=False)
     if scorecards:
         pd.DataFrame([asdict(s) for s in scorecards]).to_csv(report_dir / "superinvestor_scorecard.csv", index=False)
 
@@ -398,8 +401,9 @@ def verify_candidates(report_dir: Path, summary: list[str]) -> None:
     candidates = screen_candidates(lookback_days=5)
     print_candidates(candidates)
 
-    buys = [c for c in candidates if c.direction == "BUY" and c.regime_fit]
-    sells = [c for c in candidates if c.direction == "SELL" and c.regime_fit]
+    actionable = [c for c in candidates if c.is_actionable and c.regime_fit]
+    buys = [c for c in actionable if c.direction == "BUY"]
+    sells = [c for c in actionable if c.direction == "SELL"]
     conflicted = set(c.ticker for c in candidates if c.conflict)
     summary.append(f"[OK] 매매 후보: BUY {len(buys)}건, SELL {len(sells)}건, 충돌 {len(conflicted)}종목")
 

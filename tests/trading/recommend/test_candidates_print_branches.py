@@ -127,3 +127,21 @@ class TestPrintTierTables:
         # 514: Avoid table title
         assert "Avoid" in out
         assert "AVD" in out
+
+
+def test_verify_summary_counts_only_actionable_candidates(tmp_path, monkeypatch, capsys):
+    from nuri.trading.recommend import candidates
+    from scripts.verify.verify import verify_candidates
+
+    items = [
+        _make_candidate(ticker="000000.KQ"),
+        _make_candidate(tier=candidates.TIER_AVOID, direction="SELL"),
+        _make_candidate(tier=candidates.TIER_ADVISORY),
+        _make_candidate(regime_fit=False),
+    ]
+    monkeypatch.setattr(candidates, "screen_candidates", lambda **_: items)
+    summary = []
+    verify_candidates(tmp_path, summary)
+    output = capsys.readouterr().out
+    assert "₩100" in output and "$100.00" in output
+    assert "BUY 1건, SELL 0건" in summary[0]

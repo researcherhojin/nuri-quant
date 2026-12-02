@@ -58,11 +58,23 @@ class TestLLMReportMain:
         assert "📄 리포트 저장:" in out
 
         # 파일 실제 저장 확인
-        from datetime import date
+        from nuri.core.timezone import today_kst
 
-        saved = tmp_path / "data" / "reports" / str(date.today()) / "llm_report.md"
+        saved = tmp_path / "data" / "reports" / today_kst() / "llm_report.md"
         assert saved.exists()
         assert saved.read_text(encoding="utf-8") == report_text
+
+    def test_failed_generation_leaves_existing_report_intact(self, monkeypatch, tmp_path):
+        from nuri.core.timezone import today_kst
+
+        monkeypatch.chdir(tmp_path)
+        saved = tmp_path / "data" / "reports" / today_kst() / "llm_report.md"
+        saved.parent.mkdir(parents=True)
+        saved.write_text("previous report")
+        result = {"report": None, "gate_blocked": False, "validation": {"passed": False, "warnings": ["생성 실패"]}}
+        monkeypatch.setattr(report_mod, "generate_llm_report_sync", lambda: result)
+        assert report_mod.main() == 1
+        assert saved.read_text() == "previous report"
 
     def test_main_argv_unused_does_not_raise(self, monkeypatch, tmp_path):
         """argv 인자 받아도 무시 (현재 인자 없음). main(["--anything"]) → SystemExit 없음."""

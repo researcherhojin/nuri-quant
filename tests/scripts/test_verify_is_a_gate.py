@@ -122,3 +122,42 @@ class TestTheWalkForwardVerdictIsThePrefix:
 
     def test_a_passing_gate_is_still_ok(self, monkeypatch, tmp_path):
         assert self._run(monkeypatch, tmp_path, passed=True).startswith("[OK]")
+
+
+def test_unmeasurable_risk_preserves_stop_alert(tmp_path):
+    from nuri.core.db import get_db
+    from scripts.verify.verify import verify_risk
+
+    with get_db() as conn:
+        conn.execute("INSERT INTO portfolio(account,ticker,quantity,avg_price) VALUES ('Alpha','AAA',1,100)")
+        conn.execute("INSERT INTO prices(ticker,date,close) VALUES ('AAA','2025-01-02',70)")
+    summary = []
+    verify_risk(tmp_path, summary)
+    assert summary[0].startswith("[SKIP] 리스크")
+    assert any("AAA" in line and "-30.0%" in line for line in summary)
+
+
+def test_empty_follow_backtest_is_unmeasured(tmp_path):
+    from scripts.verify.verify import verify_superinvestor_backtest
+
+    summary = []
+    verify_superinvestor_backtest(tmp_path, summary)
+    assert summary[0].startswith("[SKIP]")
+
+
+def test_tearsheet_write_failure_reaches_gate(tmp_path, monkeypatch):
+    import pandas as pd
+    import quantstats
+
+    from nuri.analysis import performance
+    from scripts.verify.verify import verify_performance
+
+    monkeypatch.setattr(performance, "get_portfolio_returns", lambda: pd.Series([0.01]))
+    monkeypatch.setattr(performance, "print_performance", lambda *_: None)
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(quantstats.reports, "html", fail_write)
+    with pytest.raises(OSError, match="disk full"):
+        verify_performance(tmp_path, [])

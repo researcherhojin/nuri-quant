@@ -406,7 +406,9 @@ export default function PipelinePage() {
   );
 
   // 게이트 조건 (collect + validate + regime + recommend)
-  const allConditions = Object.entries(gates).flatMap(([, result]) => result.conditions);
+  const allConditions = Object.entries(gates).flatMap(([phase, result]) =>
+    result.conditions.map(condition => ({ ...condition, phase })),
+  );
 
   return (
     <div className="space-y-5">
@@ -546,7 +548,7 @@ export default function PipelinePage() {
           ) : (
             <div className="space-y-1.5 max-h-100 overflow-y-auto">
               {allConditions.map((c) => (
-                <div key={c.id} className="flex items-start gap-2 text-xs py-1.5 border-b border-border/30 last:border-0">
+                <div key={`${c.phase}-${c.id}`} className="flex items-start gap-2 text-xs py-1.5 border-b border-border/30 last:border-0">
                   <span className={`shrink-0 text-sm ${c.passed ? "text-emerald-400" : "text-red-400"}`}>
                     {c.passed ? "\u2713" : "\u2717"}
                   </span>

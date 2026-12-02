@@ -19,6 +19,7 @@ class TestTrackerEmptyByAction:
         fake_report = {
             "total_recommendations": 5,
             "tracked": 3,
+            "scored": 3,
             "hit_count": 2,
             "hit_rate": 0.67,
             "by_action": [],  # 빈 list → 353 False

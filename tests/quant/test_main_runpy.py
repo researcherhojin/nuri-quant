@@ -344,6 +344,7 @@ class TestMainEntrypoints:
 
     def test_signal_backtest_main_writes_csvs(self, monkeypatch, tmp_path):
         """signal_backtest.main: results + scorecards non-empty → 2 CSV files (lines 805, 807)."""
+        import csv
         from dataclasses import dataclass
 
         from nuri.quant.validation import signal_backtest
@@ -376,7 +377,9 @@ class TestMainEntrypoints:
         rc = signal_backtest.main([])
         assert rc == 0
         assert len(list(tmp_path.rglob("signal_results.csv"))) == 1
-        assert len(list(tmp_path.rglob("signal_scorecard.csv"))) == 1
+        (scorecard,) = tmp_path.rglob("signal_scorecard.csv")
+        with scorecard.open() as stream:
+            assert next(csv.DictReader(stream))["return_basis"] == "signal_direction"
 
     def test_superinvestor_backtest_main_writes_csvs(self, monkeypatch, tmp_path):
         """superinvestor_backtest.main: results + scorecards → 2 CSV (lines 260, 262)."""

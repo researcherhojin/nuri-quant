@@ -517,3 +517,17 @@ class TestCLI:
         r = run_variant_validation(cost_bps=10.0, config=SMALL_CFG, persist=False)
         assert r["universe_n"] == 4
         assert "promotion_eligible" in r
+
+
+def test_sealed_holdout_cannot_change_variant_discovery():
+    prices = _panel()
+    vol = _vol_panel(prices)
+    fx = pd.Series(0.0, index=prices.index)
+
+    def evaluate():
+        return _evaluate_variant(prices, vol, fx, SMALL_CFG["variants"][0], SMALL_CFG, 10, 0.05, 3, allow_holdout=False)
+
+    before = evaluate()
+    holdout_n = int((len(prices) - 3) * SMALL_CFG["holdout"]["frac"])
+    prices.iloc[-holdout_n:] *= np.linspace(1, 5, holdout_n)[:, None]
+    assert evaluate() == before

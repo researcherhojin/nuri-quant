@@ -194,8 +194,9 @@ for (const width of [390, 1440]) {
       expect(item.date <= research.dossier.news_check.window_end).toBe(true);
     }
 
-    await expect(panel).toContainText(fund.strategy_text);
-    const font = await panel.locator("p").filter({ hasText: fund.strategy_text }).evaluate(element => parseFloat(getComputedStyle(element).fontSize));
+    const summary = fund.strategy_text || fund.description || T.FUND_DATA_MISSING;
+    await expect(panel).toContainText(summary);
+    const font = await panel.locator("#research-summary").getByText(summary, { exact: true }).evaluate(element => parseFloat(getComputedStyle(element).fontSize));
     expect(font).toBe(width < 520 ? 15 : 13);
     const titleFont = await panel.getByRole("heading", { name: T.FUND_INTRO }).evaluate(element => parseFloat(getComputedStyle(element).fontSize));
     expect(titleFont).toBe(14);

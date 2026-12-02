@@ -78,7 +78,7 @@ export function FundBriefing({ data, symbol = data.research?.ticker || "", news,
       {!fund?.holdings_as_of && <p className={styles.muted}>{T.FUND_UNKNOWN_DATE}</p>}
       {source && <a className={styles.link} href={`${source}#holdings`} target="_blank" rel="noreferrer">{T.SOURCE} · {fund?.source_name}</a>}
     </Panel></div> : <ReportFrame header={<><p className={styles.muted}>{T.COLLECTED} · {displayTime(dossier?.collected_at)}</p><p className={styles.muted}>{T.SOURCE} · {fund?.source_name || T.NOT_PROVIDED}</p><details className={styles.evidenceDetails}><summary>{T.DOCUMENT_BASIS}</summary><p>{T.FUND_NOTE}</p></details></>}>
-      <ReportSection id="summary"><p>{fund?.strategy_text || T.FUND_DATA_MISSING}</p></ReportSection>
+      <ReportSection id="summary"><p>{fund?.strategy_text || fund?.description || T.FUND_DATA_MISSING}</p></ReportSection>
       <ReportSection id="business">{intro}</ReportSection>
       <ReportSection id="changes">{news || <p className={styles.empty}>{T.NEWS_NOT_CHECKED}</p>}</ReportSection>
       <ReportSection id="financials">{valuation}</ReportSection>

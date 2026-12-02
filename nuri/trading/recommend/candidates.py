@@ -12,12 +12,14 @@ E-1: 시그널 기반 후보 스크리너.
 import argparse
 import logging
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
 
 from nuri.core.db import get_tickers, query_df
+from nuri.core.fx import format_quote_price
+from nuri.core.timezone import kst_now
 from nuri.quant.validation.signal_backtest import (
     BUY_SIGNALS,
     SIGNAL_DEFINITIONS,
@@ -83,10 +85,7 @@ def _load_scorecard() -> tuple[dict[str, dict], int | None]:
     Returns:
         (scorecard_dict, age_days): 스코어카드 데이터와 파일 나이(일). 파일 없으면 ({}, None).
 
-    B-2-ext codex P2: 2026-04-17 이전에 생성된 scorecard 는 SELL 시그널을
-    buy-perspective 로 잘못 측정 (B-1 이전). 감지 방법: SELL 시그널이 하나라도
-    PF>1 로 읽히면 pre-B-1 데이터. 이 경우 해당 SELL 들을 drop 해 unscored 로
-    취급 (conservative — 잘못된 stat 으로 confidence 쌓지 않음).
+    수익률 방향이 기록되지 않은 이전 파일에만 기존 SELL 보수 필터를 적용한다.
     """
     from nuri.quant.validation.signal_backtest import SELL_SIGNALS as _SELL_SIGNALS
 
@@ -94,17 +93,14 @@ def _load_scorecard() -> tuple[dict[str, dict], int | None]:
         for d in sorted(REPORT_DIR.iterdir(), reverse=True):
             csv = d / "signal_scorecard.csv"
             if csv.exists():
-                # 디렉토리명에서 날짜 추출 (YYYY-MM-DD 형식)
-                age_days = None
                 try:
-                    from nuri.core.timezone import kst_now
-
-                    dir_date = datetime.strptime(d.name, "%Y-%m-%d")
-                    age_days = (kst_now().replace(tzinfo=None) - dir_date).days
+                    report_date = date.fromisoformat(d.name)
                 except ValueError:
-                    pass
-
-                if age_days is not None and age_days > 7:
+                    continue
+                age_days = (kst_now().date() - report_date).days
+                if report_date.isoformat() != d.name or age_days < 0:
+                    continue
+                if age_days > 7:
                     logger.warning("스코어카드 %d일 경과 (디렉토리: %s). 재검증 필요: make validate", age_days, d.name)
 
                 df = pd.read_csv(csv)
@@ -118,10 +114,11 @@ def _load_scorecard() -> tuple[dict[str, dict], int | None]:
                     }
                     for _, row in total.iterrows()
                 }
-                # Pre-B-1 cache detection: post-fix SELL 는 전부 PF<1 여야 함.
-                # SELL 중 PF>1 가 있으면 옛 측정 → 해당 시그널만 drop (unscored 로 fallback).
-                stale_sells = [sid for sid in _SELL_SIGNALS if sid in data and data[sid]["profit_factor"] > 1.0]
-                if stale_sells:
+                legacy = total if "return_basis" not in total else total[total["return_basis"] != "signal_direction"]
+                stale_sells = legacy.loc[
+                    legacy["signal_id"].isin(_SELL_SIGNALS) & (legacy["profit_factor"] > 1.0), "signal_id"
+                ].unique()
+                if len(stale_sells):
                     logger.warning(
                         "scorecard pre-B-1 (buy-perspective SELL) 데이터 감지: %s. "
                         "`make validate` 재실행 필요. 이 SELL 시그널들은 unscored 로 강제 처리.",
@@ -531,7 +528,7 @@ def print_candidates(candidates: list[Candidate]) -> None:
                 pf_str = f"{c.profit_factor:>5.1f}"
             print(
                 f"  {c.ticker:<8} {c.signal_id:<18} {c.signal_date:<12} "
-                f"{c.confidence:>4.0f} {wr_str:>6} {pf_str:>6} ${c.price:>9,.2f} {flag_str:<12}"
+                f"{c.confidence:>4.0f} {wr_str:>6} {pf_str:>6} {format_quote_price(c.price, c.ticker):>10} {flag_str:<12}"
             )
 
     # B-2-ext: tier 분리 표시 — actionable → advisory → avoid

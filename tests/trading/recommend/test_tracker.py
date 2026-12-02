@@ -195,18 +195,21 @@ class TestGetTrackingReport:
 
         report = get_tracking_report(db_path=db_path_with_dbmod)
         assert report["total_recommendations"] == 0
-        assert report["hit_rate"] == 0
+        assert report["hit_rate"] is None
 
     def test_with_data(self, db_path_with_dbmod):
         _seed_recommendation(db_path_with_dbmod, "2026-01-01", "AAPL", "BUY", 150.0)
+        _seed_recommendation(db_path_with_dbmod, "2026-01-01", "BBB", "HOLD", 100.0)
         with get_db(db_path_with_dbmod) as conn:
             conn.execute("UPDATE recommendations SET outcome_30d = 10.0, hit = 1 WHERE ticker = 'AAPL'")
+            conn.execute("UPDATE recommendations SET outcome_30d = 2.0 WHERE ticker = 'BBB'")
 
         from nuri.trading.recommend.tracker import get_tracking_report
 
         report = get_tracking_report(db_path=db_path_with_dbmod)
-        assert report["total_recommendations"] == 1
-        assert report["tracked"] == 1
+        assert report["total_recommendations"] == 2
+        assert report["tracked"] == 2
+        assert report["scored"] == 1
         assert report["hit_rate"] == 1.0
 
 
@@ -337,7 +340,7 @@ class TestTrackerReport:
 
         report = get_tracking_report(db_path=rich_db)
         assert report["total_recommendations"] == 0
-        assert report["hit_rate"] == 0
+        assert report["hit_rate"] is None
 
     def test_print_report_no_tracked(self, rich_db, capsys):
         from nuri.trading.recommend.tracker import print_tracking_report
@@ -1692,3 +1695,15 @@ class TestRebalanceActionAxisPreservation:
         assert row["action"] == "REDUCE"
         assert row["alpha_action"] is None
         assert row["portfolio_action"] == "TRIM"
+
+
+def test_tracking_report_marks_ungraded_hold_without_a_hit_rate(db_path, capsys):
+    from nuri.trading.recommend.tracker import print_tracking_report
+
+    with get_db(db_path) as conn:
+        conn.execute("INSERT INTO recommendations(date,ticker,action,outcome_30d) VALUES ('2025-01-02','AAA','HOLD',1)")
+    print_tracking_report(db_path=db_path)
+    output = capsys.readouterr().out
+    assert "conf=— — → +1.0% [—]" in output
+    assert "채점된 추천 없음" in output
+    assert "—" in next(line for line in output.splitlines() if line.strip().startswith("HOLD"))

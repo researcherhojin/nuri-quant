@@ -128,6 +128,12 @@ verdict 는 규칙 기반이다. agent, consensus, 결정 기록은 LLM 을 호�
 
 `make validate`, `make regime`, `make strategy`, `make full-scan` 이 리서치 진입점이다. signal backtest(`make validate`)는 `signal_results.csv` 와 `signal_scorecard.csv` 를 `data/reports/YYYY-MM-DD/` 에 쓴다. strategy map(`make regime`)은 backtest 거래마다 진입 시점의 regime 라벨을 붙인다. strategy monitor(`make strategy`)는 `regime_transitions` 를 기록한다. `candidates.py` 는 이 regime 통계로 confidence 를 보정한다. `make full-scan` 은 backtest, strategy map, candidate screen 을 한 번에 실행한다. backtest 를 실행하는 scheduled job 은 없다. 주간 `memory_snapshot` job 은 최신 `signal_results.csv` 를 같은 시그널 × regime 분석을 거쳐 `strategy_memory` 로 읽어 들인다. 따라서 그 입력은 마지막 수동 실행 시점만큼만 최신이다.
 
+매매 후보를 계산할 때는 한국시간 오늘까지의 날짜가 붙은 최신 스코어카드를 읽는다. 시그널 백테스트와 검증 명령은 모두 수익률 방향을 CSV에 기록한다. 검증 요약의 매수·매도 건수에는 근거 등급이 actionable이고 현재 시장 국면에 맞는 후보만 들어간다.
+
+워크포워드 검증은 홀드아웃을 먼저 떼어 둔 뒤 학습·평가 구간을 구성한다. 남은 이력으로 온전한 구간 하나를 만들 수 없거나 평가 시작에 필요한 환율이 없으면 `make verify`는 `walkforward.json`에 `not_measurable`과 사유를 기록한다. 평가가 완료됐지만 사전 등록 기준에 미달하면 실패로 판정한다. 기본 전략과 변형 전략의 순열 검정에는 홀드아웃 이전 가격만 사용한다.
+
+로컬 LLM 보고서 명령은 생성에 실패하면 기존 일자별 보고서를 보존하고 종료 코드 1을 반환한다. 생성에 성공하면 한국시간 날짜 디렉터리에 `llm_report.md`를 저장한다.
+
 ## 런타임 토폴로지
 
 런타임에는 orchestrator 가 없다. `nuri/scheduler.py` 는 서로 독립적인 APScheduler job 을 등록하고, 각 job 은 앞선 job 들이 쓴 테이블에서 입력을 읽는다.
@@ -532,7 +538,7 @@ data/
 
 ## 테스트
 
-10,052 backend tests across 467 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-01 main CI 에서 Vitest 는 파일 118개의 테스트 1,487개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053889) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053549) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,066 backend tests across 467 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-01 main CI 에서 Vitest 는 파일 118개의 테스트 1,487개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053889) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053549) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 

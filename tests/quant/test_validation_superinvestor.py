@@ -233,7 +233,6 @@ class TestSuperinvestorBacktestEdgeCases:
         assert results == []
 
     def test_skip_when_no_exit_price(self, rich_db, monkeypatch):
-        """exit_data is None → continue (line 144). _get_price_on_or_before 만 None 반환."""
         from nuri.quant.validation import superinvestor_backtest as sb
 
         self._seed_two_quarters(rich_db)
@@ -247,18 +246,16 @@ class TestSuperinvestorBacktestEdgeCases:
                 }
             ]
         )
-        # _get_price_on_or_before 만 None
-        original_before = sb._get_price_on_or_before
+        original_after = sb._get_price_on_or_after
         call_count = {"n": 0}
 
-        def stub_before(ticker, date, db_path=None):
+        def stub_after(ticker, date, db_path=None):
             call_count["n"] += 1
-            # AAPL 의 exit 만 차단 (1번째 호출)
-            if call_count["n"] == 1:
+            if call_count["n"] == 2:
                 return None
-            return original_before(ticker, date, db_path=db_path)
+            return original_after(ticker, date, db_path=db_path)
 
-        monkeypatch.setattr(sb, "_get_price_on_or_before", stub_before)
+        monkeypatch.setattr(sb, "_get_price_on_or_after", stub_after)
 
         with (
             patch("nuri.collectors.superinvestors.detect_changes", return_value=mock_changes),
@@ -267,8 +264,7 @@ class TestSuperinvestorBacktestEdgeCases:
             results = sb.backtest_superinvestor(investor="Warren Buffett", hold_days=30, db_path=rich_db)
         assert results == []
 
-    def test_bench_return_zero_when_voo_missing(self, db_path, monkeypatch):
-        """VOO 벤치마크 데이터 없으면 bench_return=0 (line 160)."""
+    def test_missing_benchmark_preserves_only_observed_returns(self, db_path):
         from nuri.core.db import get_db
         from nuri.quant.validation import superinvestor_backtest as sb
 
@@ -283,12 +279,11 @@ class TestSuperinvestorBacktestEdgeCases:
                 ("Warren Buffett", "AAA", "2024-05-15", 120000, 60000000),
             )
             # AAA 의 entry/exit 가격
-            for i, date in enumerate(["2024-05-16", "2024-05-17", "2024-06-15", "2024-06-16"]):
+            for i, date in enumerate(["2024-05-15", "2024-05-16", "2024-06-14", "2024-06-17"]):
                 conn.execute(
                     "INSERT INTO prices (ticker, date, open, high, low, close, volume) VALUES (?, ?, ?, ?, ?, ?, ?)",
                     ("AAA", date, 100, 101, 99, 100 + i, 1000),
                 )
-            # VOO 가격은 없음 → bench_return=0 fallback
 
         mock_changes = pd.DataFrame(
             [
@@ -306,7 +301,19 @@ class TestSuperinvestorBacktestEdgeCases:
         ):
             results = sb.backtest_superinvestor(investor="Warren Buffett", hold_days=30, db_path=db_path)
         assert len(results) == 1
-        assert results[0].benchmark_return_pct == 0.0
+        result = results[0]
+        assert (result.entry_date, result.exit_date) == ("2024-05-16", "2024-06-17")
+        assert result.return_pct > 0
+        assert result.benchmark_return_pct is None
+        assert result.excess_return_pct is None
+        assert sb.generate_scorecard(results, 30)[0].avg_excess_return is None
+
+        with get_db(db_path) as conn:
+            conn.executemany(
+                "INSERT INTO prices(ticker,date,close) VALUES ('VOO',?,?)",
+                [(result.entry_date, 100), (result.exit_date, 110)],
+            )
+        assert sb._benchmark_return(result.entry_date, result.exit_date, db_path=db_path) == pytest.approx(10)
 
     def test_skip_when_entry_price_zero(self, rich_db, monkeypatch):
         """entry_price == 0 → continue (line 150)."""
