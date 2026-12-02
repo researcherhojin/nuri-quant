@@ -216,7 +216,7 @@ def _collect_context(db_path=None) -> dict:
               AND category != 'neutral'
               AND confidence >= 0.5
               AND ABS(sentiment) >= 0.5
-            ORDER BY ABS(sentiment) DESC LIMIT 20
+            ORDER BY ABS(sentiment) DESC LIMIT 30
             """,
             db_path=db_path,
         )
@@ -307,17 +307,25 @@ def _is_duplicate_event(cat: str, tokens: set[str], seen: list[tuple[str, set[st
     return False
 
 
-def _dedup_macro_events(events: list[dict], limit: int) -> list[dict]:
-    """같은 category 안에서 유사 헤드라인(토큰 겹침 ≥ 50%)을 제거하고 상위 limit 건만 남긴다."""
+def _dedup_macro_events(events: list[dict], limit: int, *, max_per_category: int | None = None) -> list[dict]:
+    """같은 category 안에서 유사 헤드라인(토큰 겹침 ≥ 50%)을 제거하고 상위 limit 건만 남긴다.
+
+    `max_per_category` 가 주어지면 같은 category 는 최대 그 수만큼만 유지해 Discord 3줄 요약이
+    단일 사건 카테고리로 도배되지 않게 한다.
+    """
     kept: list[dict] = []
     seen: list[tuple[str, set[str]]] = []
+    cat_counts: dict[str, int] = {}
     for ev in events:
         cat = str(ev.get("category") or "")
+        if max_per_category is not None and cat_counts.get(cat, 0) >= max_per_category:
+            continue
         tokens = _headline_tokens(str(ev.get("headline") or ""))
         if _is_duplicate_event(cat, tokens, seen):
             continue
         kept.append(ev)
         seen.append((cat, tokens))
+        cat_counts[cat] = cat_counts.get(cat, 0) + 1
         if len(kept) >= limit:
             break
     return kept
@@ -532,8 +540,8 @@ def format_brief_embed(ctx: dict) -> dict:
             }
         )
 
-    # Macro events (24h)
-    events = _dedup_macro_events(ctx.get("macro_events") or [], limit=3)
+    # Macro events (24h) — Discord 3줄 요약은 카테고리당 1건으로 제한해 단일 사건 도배를 막는다
+    events = _dedup_macro_events(ctx.get("macro_events") or [], limit=3, max_per_category=1)
     if events:
         ev_lines = [f"{e['category']} (sent {e['sentiment']:+.2f}): {e['headline'][:70]}" for e in events]
         fields.append({"name": "📰 24h Macro Events", "value": "\n".join(ev_lines), "inline": False})

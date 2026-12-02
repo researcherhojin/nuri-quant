@@ -984,8 +984,8 @@ class TestPremarketBriefStatementCoverage:
 
         embed = format_brief_embed({"macro_events": events})
         ev_field = next(f["value"] for f in embed["fields"] if "24h Macro Events" in f["name"])
-        assert ev_field.count("export_surge") == 2
-        assert "rate_cut" in ev_field
+        assert ev_field.count("export_surge") == 1
+        assert ev_field.count("rate_cut") == 1
 
     def test_short_ticker_line_names_the_single_account(self):
         """항목이 계좌 단위라 같은 티커가 두 줄일 수 있다 — 계좌 라벨로 구분돼야 한다 (#1874)."""
