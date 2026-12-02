@@ -82,7 +82,7 @@ flowchart LR
 
 **Deliver.** pre-market brief, daily report, holdings monitor 는 `DISCORD_WEBHOOK_BRIEF`로 바로 보내고 해당 값이 비어 있으면 `DISCORD_WEBHOOK_URL`을 사용한다. post-market brief, 월간 alpha report, collector 실패 알림은 `discord_outbox` 에 적재되고, 채널 dispatcher job 이 채널별 webhook 으로 게시한다. dashboard 는 API 를 읽고([Dashboard API](#dashboard-api-projection-기반-5s) 참조), AI client 는 MCP server 를 읽는다([MCP 연동](#mcp-연동) 참조).
 
-국장 마감 브리프는 기준일이 붙은 SPY와 USD/KRW를 먼저 보여 주고, 계좌 손절선 이탈을 일반 SELL과 별도 집계한다. 보유 종목에 당일 종가가 빠지면 합산 손익을 미확인으로 표시하고 17시 전 확인 항목으로 안내한다.
+국장 마감 브리프는 기준일이 붙은 SPY와 USD/KRW를 먼저 보여 주고, 계좌 손절선 이탈을 일반 SELL과 별도 집계한다. 평일 16:00 KST에 브리프를 생성한다. 집계 대상 종목에 당일 종가가 빠지면 합산 손익을 미확인으로 표시하고 17시 전에 가격 누락·지연을 확인하도록 안내한다. 가격이 갖춰지면 기존 계좌 위험 경보를 확인하도록 안내한다. 17:00 예약 작업은 실현 성과 추적이다.
 
 직송 알림은 `wait=true`로 전송 확인을 요청하고 메시지 ID를 받아야 발송 건수에 포함한다. 요청 한도 초과(HTTP 429)로 거절되면 재시도할 수 있다. 타임아웃이나 서버 오류가 발생하거나 확인 응답에 메시지 ID가 없으면 이미 저장됐을 수 있으므로 전송 여부를 미확인으로 기록한다. 수동 재전송 전에는 해당 채널을 확인한다. 실패 로그와 `agent_messages` 감사 기록에는 HTTP 상태 코드나 예외 유형만 남기며, 웹훅 URL·토큰이 노출될 수 있는 원문 응답 본문이나 예외 문자열은 저장하지 않는다. [Discord 웹훅 전송 확인](https://docs.discord.com/developers/resources/webhook#execute-webhook)
 
