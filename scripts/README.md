@@ -176,7 +176,7 @@ Uninstall: `bash scripts/launchd/uninstall_crons.sh [--only X]`
 | `pre-push` | `scripts/verify/pre_push_check.sh --skip-tests` 실행. 실패 시 push 차단 |
 | `agy_pre_tool_guard.py` | Antigravity의 `PreToolUse` 훅. 일부 파괴적 Git 명령과 보호 파일 열람·편집을 차단하고, 편집 내용의 코드·개인정보 규칙을 검사 |
 
-Git 훅은 `make setup-hooks`로 설치한다. Antigravity 훅의 설정과 검증 방법은 [Antigravity 작업 가이드](../GEMINI.md)에 있다.
+Git 훅은 `make setup-hooks`로 설치한다.
 
 ## 추가 가이드
 

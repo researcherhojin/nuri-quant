@@ -251,7 +251,7 @@ frontend/test-results/
 .project
 .pydevproject
 
-# ─── Local Claude Code and Codex settings ──────────────────────
+# ─── Local coding agent settings ──────────────────────
 .claude/
 CLAUDE.md
 CLAUDE.local.md
@@ -259,6 +259,7 @@ CLAUDE.local.md
 .codex/
 AGENTS.md
 AGENTS.override.md
+GEMINI.md
 **/.agents/skills/
 # 공유 규칙보다 로컬 표시가 우선한다.
 *.local.md
