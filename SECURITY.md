@@ -77,6 +77,9 @@ The Next.js and OpenTelemetry patches were also verified in production.
 
 On 2026-12-02, [PR #2147](https://github.com/researcherhojin/nuri-quant/pull/2147) updated the four affected frontend development paths for `minimatch` to `11.0.7`. A clean install and the installed dependency tree confirmed the versions. [Alert #286](https://github.com/researcherhojin/nuri-quant/security/dependabot/286) still reported `open` at the post-deploy check.
 
+<!-- cspell:ignore hqmv -->
+The follow-up for [#2152](https://github.com/researcherhojin/nuri-quant/issues/2152) raises those four paths to `11.0.8` for [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4) and [GHSA-hqmv-qgp3-jx75](https://github.com/advisories/GHSA-hqmv-qgp3-jx75). A clean locked install and a full frontend npm audit, including development dependencies, reported zero vulnerabilities.
+
 Graph refresh does not by itself prove that alert status has reconciled.
 Alerts #241–#243 and #254 still showed `open` at the post-deploy check despite
 patched versions in main, production and the SBOM; GitHub marked all four
