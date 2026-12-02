@@ -120,7 +120,7 @@ def generate_validation_report(output_dir: Path | None = None) -> Path | None:
     # ── 섹션 3: 슈퍼투자자 (선택) ──
     if has_si:
         si_df = pd.read_csv(si_csv)
-        si_df = si_df.sort_values("avg_excess_return", ascending=True)
+        si_df = si_df.dropna(subset=["avg_excess_return"]).sort_values("avg_excess_return", ascending=True)
         si_colors = ["#26a69a" if r > 0 else "#ef5350" for r in si_df["avg_excess_return"]]
 
         fig.add_trace(

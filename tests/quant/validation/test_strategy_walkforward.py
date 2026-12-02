@@ -525,3 +525,50 @@ class TestCLI:
 
         monkeypatch.setattr(S, "run_strategy_validation", boom)
         assert S.main([]) == 2
+
+
+def test_zero_folds_skip_without_persisting_or_permuting(db_path_mp, monkeypatch, tmp_path):
+    import json
+
+    from nuri.core.db import get_db, query
+    from nuri.quant.validation import strategy_walkforward as wf
+    from scripts.verify.verify import verify_backtest
+
+    prices = _panel(300)
+    with get_db(db_path_mp) as conn:
+        conn.executemany(
+            "INSERT INTO prices(ticker,date,close) VALUES ('AAA',?,?)",
+            list(zip(pd.DatetimeIndex(prices.index).strftime("%Y-%m-%d"), prices["AAA"], strict=True)),
+        )
+        conn.execute("INSERT INTO macro(indicator,date,value) VALUES ('usd_krw','2024-01-01',1300)")
+    monkeypatch.setattr(wf, "_permute_prices", lambda *_: pytest.fail("no OOS sample to permute"))
+    with pytest.raises(wf.InsufficientHistoryError, match="walk-forward=144"):
+        wf.run_strategy_validation(db_path=db_path_mp, persist=True)
+    assert query("SELECT id FROM backtests", db_path=db_path_mp) == []
+    assert query("SELECT run_id FROM walkforward_runs", db_path=db_path_mp) == []
+    (tmp_path / "walkforward.json").write_text('{"oos_sharpe_pooled":0.0}')
+    summary = []
+    verify_backtest(tmp_path, summary)
+    assert summary[0].startswith("[SKIP] walk-forward:")
+    assert "walk-forward=144" in summary[0]
+    report = json.loads((tmp_path / "walkforward.json").read_text())
+    assert report["status"] == "not_measurable" and "gate" not in report
+
+
+def test_discovery_null_is_invariant_to_holdout_prices(db_path_mp):
+    prices = _panel(30)
+    fx = _flat_fx(prices.index)
+    before = run_strategy_walkforward(prices=prices, fx_series=fx, cost_bps=10, config=SMALL_CFG)
+    prices.iloc[-before["holdout_n"] :] *= np.linspace(1, 5, before["holdout_n"])[:, None]
+    after = run_strategy_walkforward(prices=prices, fx_series=fx, cost_bps=10, config=SMALL_CFG)
+    assert after["holdout_sharpe"] != before["holdout_sharpe"]
+    assert after["permutation"] == before["permutation"]
+    assert after["oos_sharpe_pooled"] == before["oos_sharpe_pooled"]
+
+
+def test_missing_historical_fx_cannot_become_zero_return(db_path_mp):
+    from nuri.quant.validation.strategy_walkforward import InsufficientHistoryError
+
+    prices = _panel(30)
+    with pytest.raises(InsufficientHistoryError, match="usd_krw"):
+        run_strategy_walkforward(prices=prices, fx_series=_flat_fx(prices.index[-1:]), cost_bps=10, config=SMALL_CFG)

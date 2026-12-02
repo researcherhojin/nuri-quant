@@ -112,6 +112,22 @@ class TestLatestPricesWithData:
 
 
 class TestTickerSearch:
+    def test_search_holding_outside_universe(self, client):
+        from nuri.core.db import upsert_portfolio
+
+        holding = {
+            "account": "test",
+            "ticker": "AAA",
+            "quantity": 1,
+            "avg_price": 10,
+            "currency": "USD",
+            "sector": "Tech",
+        }
+        upsert_portfolio([holding])
+        response = client.get("/api/tickers/search", params={"q": "aaa"})
+        assert response.status_code == 200
+        assert [row["ticker"] for row in response.json()["results"]].count("AAA") == 1
+
     def test_search_us_ticker_match(self, client):
         """US ticker code가 universe에 있으면 결과 반환."""
         resp = client.get("/api/tickers/search?q=NVDA")

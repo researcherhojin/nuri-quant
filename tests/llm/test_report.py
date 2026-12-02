@@ -2435,6 +2435,8 @@ class TestGenerateLLMReportFallbackChain:
 
         result = generate_llm_report()
         # 외부 LLM 을 켜는 법을 안내하지 않는다 — 예전 안내문이 ZDR 플래그 설정을 가르쳤다
-        assert "OPENAI" not in result["report"] and "ZDR" not in result["report"]
-        assert "LLAMA_MODEL_PATH" in result["report"]
-        assert "OLLAMA_HOST" in result["report"]
+        assert result["report"] is None
+        assert not result["validation"]["passed"]
+        warning = result["validation"]["warnings"][0]
+        assert "OPENAI" not in warning and "ZDR" not in warning
+        assert "LLAMA_MODEL_PATH" in warning and "OLLAMA_HOST" in warning

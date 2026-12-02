@@ -49,6 +49,10 @@ from nuri.core.db import query_df, save_backtest
 _CONFIG_PATH = Path(__file__).parent.parent.parent.parent / "config" / "walkforward.yaml"
 
 
+class InsufficientHistoryError(ValueError):
+    """표본 부족으로 워크포워드 성과를 측정할 수 없다."""
+
+
 def _load_wf_config(path: Optional[Path] = None) -> dict:
     """config/walkforward.yaml 로드 (pre-registered 파라미터)."""
     p = path or _CONFIG_PATH
@@ -138,6 +142,13 @@ def _build_us_panel(db_path: Optional[Path] = None) -> pd.DataFrame:
     return pivot.dropna(axis=1, how="all").ffill()
 
 
+def _aligned_fx_returns(fx_series: pd.Series, dates: pd.Index, warmup: int) -> pd.Series:
+    rates = fx_series.sort_index().reindex(dates, method="ffill")
+    if not (np.isfinite(rates.iloc[warmup - 1 :]) & (rates.iloc[warmup - 1 :] > 0)).all():
+        raise InsufficientHistoryError("usd_krw history missing or invalid in the evaluation window")
+    return rates.pct_change(fill_method=None)
+
+
 def _aligned_net_returns(
     prices: pd.DataFrame,
     fx_ret: pd.Series,
@@ -167,7 +178,9 @@ def _pooled_oos_sharpe(aligned: dict[int, np.ndarray], grid: list[int], fold_spe
     for tr, te in _generate_folds(split, FoldSpec(**fold_spec)):
         best_l = max(grid, key=lambda L: _sharpe_from_returns(aligned[L][tr]))
         pooled.extend(aligned[best_l][te].tolist())
-    return _sharpe_from_returns(np.asarray(pooled)) if len(pooled) > 1 else 0.0
+    if len(pooled) < 2:
+        raise InsufficientHistoryError(f"need at least 2 pooled OOS observations, got {len(pooled)}")
+    return _sharpe_from_returns(np.asarray(pooled))
 
 
 def _permute_prices(prices: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
@@ -226,7 +239,7 @@ def run_strategy_walkforward(
     if prices is None:
         prices = _build_us_panel(db_path)
     if prices.empty or len(prices) < 2:
-        raise ValueError("insufficient price history for walk-forward")
+        raise InsufficientHistoryError("insufficient price history for walk-forward")
 
     grid: list[int] = cfg["strategy"]["lookback_grid"]
     top_n: int = cfg["strategy"]["top_n"]
@@ -235,19 +248,20 @@ def run_strategy_walkforward(
     gate = cfg["gate"]
 
     frozen = list(prices.columns)
-    fx_ret = fx_series.pct_change(fill_method=None).reindex(prices.index).fillna(0.0)
-
-    # lookback 별 net return 시계열 → 공통 warmup(=max lookback) 이후만 사용 (warmup 편향 제거)
-    series = {L: _strategy_net_returns(prices, fx_ret, L, top_n, reb, cost_bps, haircut_daily) for L in grid}
     warmup = max(grid)
-    if len(prices) <= warmup + 2:
-        raise ValueError(f"need > {warmup + 2} rows after warmup={warmup}, got {len(prices)}")
-
-    aligned = {L: series[L].iloc[warmup:].reset_index(drop=True) for L in grid}
     dates = prices.index[warmup:]
-    n = len(dates)
-    holdout_n = int(n * cfg["holdout"]["frac"])
-    split = n - holdout_n  # walk-forward 는 [0, split), holdout 은 [split, n)
+    holdout_n = int(len(dates) * cfg["holdout"]["frac"])
+    split = len(dates) - holdout_n
+    spec = FoldSpec(**cfg["fold"])
+    if split < spec.train_size + spec.test_size or holdout_n < 2:
+        raise InsufficientHistoryError(
+            f"price rows={len(prices)}, warmup={warmup}, holdout={holdout_n}, walk-forward={split}; "
+            f"need train={spec.train_size} + test={spec.test_size} and at least 2 holdout rows"
+        )
+
+    fx_ret = _aligned_fx_returns(fx_series, prices.index, warmup)
+    series = {L: _strategy_net_returns(prices, fx_ret, L, top_n, reb, cost_bps, haircut_daily) for L in grid}
+    aligned = {L: series[L].iloc[warmup:].reset_index(drop=True) for L in grid}
 
     # validator data (non-holdout 만)
     data = pd.DataFrame({"date": pd.DatetimeIndex(dates).strftime("%Y-%m-%d")})
@@ -278,6 +292,9 @@ def run_strategy_walkforward(
             "db_path": db_path,  # walkforward_runs 를 backtests 와 동일 DB 로 (#711)
         }
     )
+    if not result.output.get("n_folds") or result.output.get("n_successful") != result.output["n_folds"]:
+        details = result.output.get("error") or result.output.get("metrics", {}).get("folds")
+        raise RuntimeError(f"walk-forward validator failed: {details}")
     oos_sharpe = result.output.get("metrics", {}).get("aggregate", {}).get("sharpe_mean")
 
     # ── null-safe gate (#701): pooled OOS Sharpe + permutation null ──
@@ -291,9 +308,11 @@ def run_strategy_walkforward(
     alpha = float(perm_cfg.get("alpha", 0.05))
     rng = np.random.default_rng(int(perm_cfg.get("seed", 0)))
     null_pooled = np.empty(n_perm)
+    training_prices = prices.iloc[: warmup + split]
+    training_fx = fx_ret.iloc[: warmup + split]
     for i in range(n_perm):
         pa = _aligned_net_returns(
-            _permute_prices(prices, rng), fx_ret, grid, top_n, reb, cost_bps, haircut_daily, warmup
+            _permute_prices(training_prices, rng), training_fx, grid, top_n, reb, cost_bps, haircut_daily, warmup
         )
         null_pooled[i] = _pooled_oos_sharpe(pa, grid, cfg["fold"], split)
     # 무편향 Monte-Carlo p-value (+1 smoothing → p>0). real 이 null 분포를 이길수록 작다.
@@ -368,21 +387,10 @@ def run_strategy_walkforward(
 
 def _load_fx_series(db_path: Optional[Path] = None) -> pd.Series:
     """macro 의 usd_krw 일별 시계열 (KRW/USD). FX 필수 입력 — 없으면 ValueError."""
-    # ⚠️ **여기만 날짜 상한을 두지 않는다** (#1278, codex 리뷰 P2 에서 되돌림).
-    #
-    # 다른 8곳은 "지금 환율" 을 읽으므로 미래 행이 곧 오염이다. 하지만 이 함수는
-    # **데이터셋을 평가**한다 — 벽시계로 자르면 두 가지가 깨진다:
-    #   1. 재현 불가 — 같은 DB·같은 코드가 **실행 날짜에 따라** 다른 결과를 낸다.
-    #   2. 더 나쁜 조용한 왜곡 — `_build_us_panel` 은 가격에 상한이 없어서, FX 만 자르면
-    #      `fx_ret … .reindex(prices.index).fillna(0.0)` (238행)이 오늘 이후 구간의 FX
-    #      수익률을 **전부 0(환율 불변)** 으로 채운다. 얼어붙은 리서치 DB 나 미래 구간
-    #      fixture 에서 KRW 결과가 조용히 틀어진다.
-    #
-    # 그리고 상한은 **이득도 없다**: 위 reindex 가 가격 인덱스 밖 FX 날짜를 어차피
-    # 버리므로, 떠도는 미래 행은 이 경로에 도달하지 못한다.
+    # 재현성을 위해 벽시계로 자르지 않는다. 가격일별로 당시 알려진 마지막 환율만 사용한다.
     df = query_df("SELECT date, value FROM macro WHERE indicator='usd_krw' ORDER BY date", db_path=db_path)
     if df.empty:
-        raise ValueError("usd_krw not in macro — FX 필수 (make collect 후 재시도)")
+        raise InsufficientHistoryError("usd_krw not in macro — FX 필수 (make collect 후 재시도)")
     return pd.Series(df["value"].to_numpy(), index=pd.to_datetime(df["date"]))
 
 

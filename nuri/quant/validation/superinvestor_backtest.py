@@ -12,7 +12,7 @@ C-2: 슈퍼투자자 추종 백테스트.
 import argparse
 import logging
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import date, timedelta
 from pathlib import Path
 
 import pandas as pd
@@ -40,8 +40,8 @@ class FollowResult:
     exit_date: str
     exit_price: float
     return_pct: float
-    benchmark_return_pct: float  # VOO 동기간
-    excess_return_pct: float
+    benchmark_return_pct: float | None  # VOO 동기간
+    excess_return_pct: float | None
 
 
 @dataclass
@@ -53,7 +53,7 @@ class InvestorScorecard:
     total_follows: int
     win_rate: float
     avg_return: float
-    avg_excess_return: float
+    avg_excess_return: float | None
     best_ticker: str
     best_return: float
     worst_ticker: str
@@ -92,14 +92,16 @@ def _get_price_on_or_after(ticker: str, date: str, db_path=None) -> dict | None:
     return rows[0] if rows else None
 
 
-def _get_price_on_or_before(ticker: str, date: str, db_path=None) -> dict | None:
-    """특정 날짜 이전 가장 가까운 거래일 가격 반환."""
+def _benchmark_return(entry_date: str, exit_date: str, db_path=None) -> float | None:
     rows = query(
-        "SELECT date, close FROM prices WHERE ticker = ? AND date <= ? ORDER BY date DESC LIMIT 1",
-        (ticker, date),
+        "SELECT date, close FROM prices WHERE ticker = ? AND date IN (?, ?) AND close > 0",
+        (BENCHMARK_TICKER, entry_date, exit_date),
         db_path=db_path,
     )
-    return rows[0] if rows else None
+    closes = {row["date"]: row["close"] for row in rows}
+    if entry_date not in closes or exit_date not in closes:
+        return None
+    return (closes[exit_date] / closes[entry_date] - 1) * 100
 
 
 def backtest_superinvestor(
@@ -135,7 +137,8 @@ def backtest_superinvestor(
             filing_date = row["filing_date"]
 
             # 공시일 다음 거래일 가격
-            entry = _get_price_on_or_after(ticker, filing_date, db_path)
+            next_day = (date.fromisoformat(filing_date) + timedelta(days=1)).isoformat()
+            entry = _get_price_on_or_after(ticker, next_day, db_path)
             if not entry:
                 logger.debug(f"{inv_name} {ticker}: prices에 {filing_date} 이후 데이터 없음, 건너뜀")
                 continue
@@ -143,29 +146,20 @@ def backtest_superinvestor(
             entry_date = entry["date"]
             entry_price = entry["close"]
 
-            # hold_days 후 가격 (거래일 기준)
-            from datetime import timedelta
-
-            target_exit = (datetime.strptime(entry_date, "%Y-%m-%d") + timedelta(days=hold_days)).strftime("%Y-%m-%d")
-            exit_data = _get_price_on_or_before(ticker, target_exit, db_path)
-            if not exit_data:
+            target_exit = (date.fromisoformat(entry_date) + timedelta(days=hold_days)).isoformat()
+            exit_data = _get_price_on_or_after(ticker, target_exit, db_path)
+            if not exit_data or exit_data["date"] > today_kst():
                 continue
 
             exit_date = exit_data["date"]
             exit_price = exit_data["close"]
 
-            if not entry_price or not exit_price or entry_price == 0:
+            if not entry_price or not exit_price or entry_price <= 0 or exit_price <= 0:
                 continue
 
             return_pct = (exit_price - entry_price) / entry_price * 100
 
-            # VOO 벤치마크 동기간 수익률
-            bench_entry = _get_price_on_or_after(BENCHMARK_TICKER, entry_date, db_path)
-            bench_exit = _get_price_on_or_before(BENCHMARK_TICKER, exit_date, db_path)
-            if bench_entry and bench_exit and bench_entry["close"] > 0:
-                bench_return = (bench_exit["close"] - bench_entry["close"]) / bench_entry["close"] * 100
-            else:
-                bench_return = 0.0
+            bench_return = _benchmark_return(entry_date, exit_date, db_path=db_path)
 
             results.append(
                 FollowResult(
@@ -178,8 +172,8 @@ def backtest_superinvestor(
                     exit_date=exit_date,
                     exit_price=round(exit_price, 2),
                     return_pct=round(return_pct, 2),
-                    benchmark_return_pct=round(bench_return, 2),
-                    excess_return_pct=round(return_pct - bench_return, 2),
+                    benchmark_return_pct=round(bench_return, 2) if bench_return is not None else None,
+                    excess_return_pct=round(return_pct - bench_return, 2) if bench_return is not None else None,
                 )
             )
 
@@ -201,7 +195,7 @@ def generate_scorecard(results: list[FollowResult], hold_days: int) -> list[Inve
     for inv_name, group in by_investor.items():
         wins = sum(1 for r in group if r.return_pct > 0)
         returns = [r.return_pct for r in group]
-        excess = [r.excess_return_pct for r in group]
+        excess = [r.excess_return_pct for r in group if r.excess_return_pct is not None]
 
         best = max(group, key=lambda r: r.return_pct)
         worst = min(group, key=lambda r: r.return_pct)
@@ -213,7 +207,7 @@ def generate_scorecard(results: list[FollowResult], hold_days: int) -> list[Inve
                 total_follows=len(group),
                 win_rate=wins / len(group),
                 avg_return=round(sum(returns) / len(returns), 2),
-                avg_excess_return=round(sum(excess) / len(excess), 2),
+                avg_excess_return=round(sum(excess) / len(excess), 2) if excess else None,
                 best_ticker=best.ticker,
                 best_return=best.return_pct,
                 worst_ticker=worst.ticker,
@@ -236,7 +230,8 @@ def print_scorecard(scorecards: list[InvestorScorecard]) -> None:
     for s in scorecards:
         print(f"\n  {s.investor} ({s.hold_days}일 보유)")
         print(f"    추종 횟수: {s.total_follows}, 승률: {s.win_rate:.1%}")
-        print(f"    평균 수익: {s.avg_return:+.1f}%, 초과수익: {s.avg_excess_return:+.1f}%")
+        excess = f"{s.avg_excess_return:+.1f}%" if s.avg_excess_return is not None else "측정 불가"
+        print(f"    평균 수익: {s.avg_return:+.1f}%, 초과수익: {excess}")
         print(f"    최고: {s.best_ticker} ({s.best_return:+.1f}%)")
         print(f"    최저: {s.worst_ticker} ({s.worst_return:+.1f}%)")
     print()

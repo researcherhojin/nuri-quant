@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
+import pandas as pd
 import pytest
 
 # ═══════════════════════════════════════════════════════
@@ -35,15 +36,12 @@ class TestLoadScorecardMissingBranches:
         assert data == {}
         assert age is None
 
-    def test_invalid_dir_name_falls_back_to_none_age(self, tmp_path, monkeypatch):
-        """90-91: 디렉토리명이 YYYY-MM-DD 아님 → ValueError → age_days = None 유지.
-
-        그래도 csv 가 있으면 데이터는 정상 로드 (age_days 만 None).
-        """
+    @pytest.mark.parametrize("directory", ["not-a-date", "9999-12-31"])
+    def test_ignores_undated_and_future_scorecards(self, tmp_path, monkeypatch, directory):
         from nuri.trading.recommend import candidates as cand_mod
 
         report_dir = tmp_path / "reports_bad_name"
-        bad_dir = report_dir / "not-a-date-2026"
+        bad_dir = report_dir / directory
         bad_dir.mkdir(parents=True)
 
         csv_content = "ticker,signal_id,win_rate,profit_factor,avg_return,total_trades\n,rsi_oversold,0.65,2.1,3.5,30\n"
@@ -51,9 +49,8 @@ class TestLoadScorecardMissingBranches:
         monkeypatch.setattr(cand_mod, "REPORT_DIR", report_dir)
 
         data, age = cand_mod._load_scorecard()
-        # ValueError 흡수 → age_days 는 None 으로 남되 데이터는 그대로 로드.
         assert age is None
-        assert "rsi_oversold" in data
+        assert data == {}
 
     def test_drops_stale_sell_with_pf_above_one(self, tmp_path, monkeypatch):
         """112-118: SELL 시그널의 PF>1.0 (pre-B-1 buy-perspective 측정) → 해당 시그널 drop.
@@ -86,6 +83,13 @@ class TestLoadScorecardMissingBranches:
         # stale SELL 은 drop 됨, 정상 시그널은 유지.
         assert sell_sig not in data
         assert "rsi_oversold" in data
+
+        csv = day_dir / "signal_scorecard.csv"
+        current = pd.read_csv(csv)
+        current["return_basis"] = "signal_direction"
+        current.to_csv(csv, index=False)
+        data, _ = cand_mod._load_scorecard()
+        assert data[sell_sig]["profit_factor"] == 2.5
 
 
 # ═══════════════════════════════════════════════════════

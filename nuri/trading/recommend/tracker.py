@@ -461,39 +461,28 @@ def track_outcomes(db_path=None, recompute: bool = False) -> int:
 
 def get_tracking_report(db_path=None) -> dict:
     """추적 리포트 데이터 생성."""
-    total = query("SELECT COUNT(*) as c FROM recommendations", db_path=db_path)
-    total_count = total[0]["c"] if total else 0
-
-    tracked = query(
-        "SELECT COUNT(*) as c FROM recommendations WHERE outcome_30d IS NOT NULL",
+    rows = query(
+        """SELECT action, COUNT(*) AS recommendations, COUNT(outcome_30d) AS total,
+                  COUNT(graded_hit) AS scored, COALESCE(SUM(graded_hit), 0) AS hits,
+                  AVG(outcome_30d) AS avg_30d
+           FROM (
+               SELECT action, outcome_30d,
+                      CASE WHEN outcome_30d IS NOT NULL AND action IN ('BUY', 'SELL') THEN hit END AS graded_hit
+               FROM recommendations
+           ) GROUP BY action""",
         db_path=db_path,
     )
-    tracked_count = tracked[0]["c"] if tracked else 0
-
-    hits = query(
-        "SELECT COUNT(*) as c FROM recommendations WHERE hit = 1",
-        db_path=db_path,
-    )
-    hit_count = hits[0]["c"] if hits else 0
-
-    # 액션별 통계
-    by_action = query(
-        """SELECT action,
-                  COUNT(*) as total,
-                  SUM(CASE WHEN hit = 1 THEN 1 ELSE 0 END) as hits,
-                  AVG(outcome_30d) as avg_30d
-           FROM recommendations
-           WHERE outcome_30d IS NOT NULL
-           GROUP BY action""",
-        db_path=db_path,
-    )
-
+    scored = sum(row["scored"] for row in rows)
+    hits = sum(row["hits"] for row in rows)
     return {
-        "total_recommendations": total_count,
-        "tracked": tracked_count,
-        "hit_count": hit_count,
-        "hit_rate": hit_count / tracked_count if tracked_count > 0 else 0,
-        "by_action": by_action,
+        "total_recommendations": sum(row["recommendations"] for row in rows),
+        "tracked": sum(row["total"] for row in rows),
+        "scored": scored,
+        "hit_count": hits,
+        "hit_rate": hits / scored if scored else None,
+        "by_action": [
+            {key: row[key] for key in ("action", "total", "scored", "hits", "avg_30d")} for row in rows if row["total"]
+        ],
     }
 
 
@@ -508,15 +497,18 @@ def print_tracking_report(db_path=None) -> None:
     print(f"  Tracked (30d+):        {report['tracked']}")
 
     if report["tracked"] > 0:
-        print(f"  Hit rate:              {report['hit_rate']:.0%} ({report['hit_count']}/{report['tracked']})")
+        if report["scored"]:
+            print(f"  Hit rate:              {report['hit_rate']:.0%} ({report['hit_count']}/{report['scored']})")
+        else:
+            print("  Hit rate:              — (채점된 추천 없음)")
 
         if report["by_action"]:
             print(f"\n  {'Action':<8} {'Total':>6} {'Hits':>6} {'Rate':>7} {'Avg30d':>8}")
             print(f"  {'-' * 38}")
             for row in report["by_action"]:
-                rate = row["hits"] / row["total"] if row["total"] > 0 else 0
+                rate = f"{row['hits'] / row['scored']:.0%}" if row["scored"] else "—"
                 avg = row["avg_30d"] or 0
-                print(f"  {row['action']:<8} {row['total']:>6} {row['hits']:>6} {rate:>6.0%} {avg:>+7.1f}%")
+                print(f"  {row['action']:<8} {row['total']:>6} {row['hits']:>6} {rate:>6} {avg:>+7.1f}%")
     else:
         print("  아직 추적 가능한 데이터 없음 (30일 대기)")
 

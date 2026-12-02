@@ -787,6 +787,15 @@ def print_scorecard(scorecards: list[SignalScorecard]) -> None:
 # ═══════════════════════════════════════════════════════
 
 
+def save_backtest_csvs(output_dir: Path, results: list[SignalResult], scorecards: list[SignalScorecard]) -> None:
+    if results:
+        pd.DataFrame([asdict(r) for r in results]).to_csv(output_dir / "signal_results.csv", index=False)
+    if scorecards:
+        frame = pd.DataFrame([asdict(s) for s in scorecards])
+        frame["return_basis"] = "signal_direction"
+        frame.to_csv(output_dir / "signal_scorecard.csv", index=False)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI: signal 백테스트 + CSV 저장."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -805,10 +814,7 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = REPORT_DIR / today
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    if results:
-        pd.DataFrame([asdict(r) for r in results]).to_csv(output_dir / "signal_results.csv", index=False)
-    if scorecards:
-        pd.DataFrame([asdict(s) for s in scorecards]).to_csv(output_dir / "signal_scorecard.csv", index=False)
+    save_backtest_csvs(output_dir, results, scorecards)
     return 0
 
 

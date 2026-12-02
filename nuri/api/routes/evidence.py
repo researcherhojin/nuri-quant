@@ -2,7 +2,6 @@
 
 import logging
 import re
-from datetime import date
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -28,6 +27,14 @@ CHART_TYPES = {
 _DATE_DIR_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+def _dated_report_dirs() -> list[Path]:
+    if not REPORT_DIR.is_dir():
+        return []
+    today = today_kst()
+    dated = (d for d in REPORT_DIR.iterdir() if d.is_dir() and _DATE_DIR_RE.fullmatch(d.name) and d.name <= today)
+    return sorted(dated, reverse=True)
+
+
 def _find_latest_report_dir() -> Path | None:
     """가장 최근 리포트 디렉토리 찾기.
 
@@ -38,11 +45,7 @@ def _find_latest_report_dir() -> Path | None:
     화면에는 2027-09-14 자 차트가 뜬다. 이름이 ISO 날짜이고 **오늘 이하**인
     것만 후보로 본다.
     """
-    if not REPORT_DIR.exists():
-        return None
-    today = today_kst()
-    dated = [d for d in REPORT_DIR.iterdir() if d.is_dir() and _DATE_DIR_RE.match(d.name) and d.name <= today]
-    for d in sorted(dated, key=lambda p: p.name, reverse=True):
+    for d in _dated_report_dirs():
         if (d / "evidence").exists():
             return d / "evidence"
     return None
@@ -96,8 +99,6 @@ def _records(df) -> list[dict]:
     return out
 
 
-# literal 세그먼트가 아래 `/evidence/{chart_id}` 와 겹치지 않도록 3-세그먼트 경로
-# (이 파일의 `/evidence/report` 도달 불가 gotcha 참조 — nuri/api/CLAUDE.md).
 @router.get("/evidence/data/{chart_id}")
 def get_evidence_data(chart_id: str):
     """차트별 JSON 시리즈 — 네이티브(recharts) 렌더용 (#1224).
@@ -161,6 +162,17 @@ def get_evidence_data(chart_id: str):
     return {"violations": violations, "count": len(violations)}
 
 
+@router.get("/evidence/report")
+def get_evidence_report():
+    """가장 최근의 근거 리포트를 반환한다."""
+    for directory in _dated_report_dirs():
+        for name in ("portfolio_action_plan.md", "llm_evidence_report.md"):
+            path = directory / name
+            if path.is_file():
+                return {"content": path.read_text(encoding="utf-8"), "file": name}
+    raise HTTPException(status_code=404, detail="저장된 근거 리포트 없음")
+
+
 @router.get("/evidence/{chart_id}")
 def get_evidence_chart(chart_id: str):
     """증거 차트 HTML 반환."""
@@ -182,27 +194,3 @@ def get_evidence_chart(chart_id: str):
             return HTMLResponse(content=html)
 
     raise HTTPException(status_code=404, detail=f"{chart_id} 차트 파일 미생성. make evidence 실행 필요")
-
-
-@router.get("/evidence/report")
-def get_evidence_report():
-    """증거 리포트 (portfolio_action_plan.md) 반환."""
-    today = str(date.today())
-    report_dir = REPORT_DIR / today
-    candidates = [
-        report_dir / "portfolio_action_plan.md",
-        report_dir / "llm_evidence_report.md",
-    ]
-    for path in candidates:
-        if path.exists():
-            return {"content": path.read_text(encoding="utf-8"), "file": path.name}
-
-    # 최신 디렉토리에서 찾기
-    latest = _find_latest_report_dir()
-    if latest:
-        for name in ["portfolio_action_plan.md", "llm_evidence_report.md"]:
-            path = latest.parent / name
-            if path.exists():
-                return {"content": path.read_text(encoding="utf-8"), "file": name}
-
-    raise HTTPException(status_code=404, detail="증거 리포트 없음. make full-scan 실행 필요")

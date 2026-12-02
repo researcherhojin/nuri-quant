@@ -26,6 +26,7 @@ from typing import cast
 from dotenv import load_dotenv
 
 from nuri.core.brief_scope import brief_scope
+from nuri.core.timezone import today_kst
 
 load_dotenv()
 
@@ -722,16 +723,24 @@ def generate_llm_report(db_path=None) -> dict:
     if LLAMA_MODEL_PATH:
         raw_report = _generate_llamacpp(prompt)
 
-    if not raw_report and OLLAMA_HOST:
+    if not raw_report.strip() and OLLAMA_HOST:
         raw_report = _generate_ollama(prompt)
 
-    if not raw_report:
-        raw_report = (
+    if not raw_report.strip():
+        message = (
             "[LLM 생성 실패]\n"
             "로컬 모델이 필요합니다 (포트폴리오 데이터는 외부 LLM 으로 보내지 않습니다):\n"
             "  - LLAMA_MODEL_PATH=모델.gguf  (로컬 llama.cpp)\n"
             "  - OLLAMA_HOST=http://localhost:11434 + OLLAMA_MODEL=<설치된 모델>  (`ollama list` 로 확인)"
         )
+
+        return {
+            "report": None,
+            "context": prompt,
+            "validation": {"passed": False, "hallucinated_tickers": [], "warnings": [message]},
+            "disclaimer": DISCLAIMER,
+            "gate_blocked": False,
+        }
 
     # Output Validation
     validation = validate_output(raw_report, ctx)
@@ -789,15 +798,14 @@ def main(argv: list[str] | None = None) -> int:
     if result["gate_blocked"]:
         print("❌ Gate 차단: 데이터 부족으로 리포트 생성 불가")
         print(result["context"])
-    else:
+    elif result["report"] is not None:
         print("=== LLM 리포트 ===")
         print(result["report"])
 
         # 자동 저장
-        from datetime import date
         from pathlib import Path
 
-        report_dir = Path("data/reports") / str(date.today())
+        report_dir = Path("data/reports") / today_kst()
         report_dir.mkdir(parents=True, exist_ok=True)
         out_path = report_dir / "llm_report.md"
         out_path.write_text(result["report"], encoding="utf-8")
@@ -808,7 +816,7 @@ def main(argv: list[str] | None = None) -> int:
         for w in result["validation"]["warnings"]:
             print(f"  {w}")
 
-    return 0
+    return 0 if result["gate_blocked"] or result["report"] is not None else 1
 
 
 if __name__ == "__main__":  # pragma: no cover

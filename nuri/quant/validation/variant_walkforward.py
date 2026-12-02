@@ -37,6 +37,7 @@ from nuri.agents.actors.walkforward_validator import (
 )
 from nuri.core.db import query_df, save_backtest
 from nuri.quant.validation.strategy_walkforward import (
+    _aligned_fx_returns,
     _max_drawdown,
     _permute_prices,
     _pooled_oos_sharpe,
@@ -289,8 +290,19 @@ def _evaluate_variant(
     rng = np.random.default_rng(int(perm["seed"]))
     n_perm = int(perm["n"])
     null_pooled = np.empty(n_perm)
+    discovery_end = global_warmup + split
+    discovery_close = close.iloc[:discovery_end]
+    discovery_vol = vol.reindex(discovery_close.index) if vol is not None else None
     for j in range(n_perm):
-        pa = _aligned_variant_returns(_permute_prices(close, rng), vol, fx_ret, variant, cfg, cost_bps, global_warmup)
+        pa = _aligned_variant_returns(
+            _permute_prices(discovery_close, rng),
+            discovery_vol,
+            fx_ret.reindex(discovery_close.index),
+            variant,
+            cfg,
+            cost_bps,
+            global_warmup,
+        )
         null_pooled[j] = _pooled_oos_sharpe(pa, keys, cfg["fold"], split)
     p_value = float((np.sum(null_pooled >= real_pooled) + 1) / (n_perm + 1)) if n_perm else 1.0
 
@@ -394,7 +406,7 @@ def run_variant_search(
 
         allow_holdout = not holdout_is_retired(db_path=db_path)
 
-    fx_ret = fx_series.pct_change(fill_method=None).reindex(close.index).fillna(0.0)
+    fx_ret = _aligned_fx_returns(fx_series, close.index, global_warmup)
     results = []
     for v in variants:
         logger.info("evaluating variant %s ...", v["name"])

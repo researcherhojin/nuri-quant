@@ -1028,8 +1028,7 @@ class TestHeldAddEmitFlowSkipped:
 class TestCandidatesScorecardLoading:
     """Lines 90-91 (ValueError swallow), 112-118 (stale SELL drop)."""
 
-    def test_invalid_dirname_swallowed(self, tmp_path, monkeypatch):
-        """Line 87-91: directory name not parseable as YYYY-MM-DD → except ValueError."""
+    def test_undated_scorecard_does_not_shadow_dated_one(self, tmp_path, monkeypatch):
         from nuri.trading.recommend import candidates as cnd
 
         # Create a report dir with an invalid dirname containing scorecard.csv
@@ -1038,13 +1037,16 @@ class TestCandidatesScorecardLoading:
         (bad_dir / "signal_scorecard.csv").write_text(
             "signal_id,ticker,win_rate,profit_factor,avg_return,total_trades\nrsi_30,,0.55,1.2,0.05,100\n"
         )
+        valid_dir = tmp_path / "2025-01-02"
+        valid_dir.mkdir()
+        (valid_dir / "signal_scorecard.csv").write_text(
+            "signal_id,ticker,win_rate,profit_factor,avg_return,total_trades\nrsi_oversold,,0.55,1.2,0.05,100\n"
+        )
         monkeypatch.setattr(cnd, "REPORT_DIR", tmp_path)
 
         scorecard, age = cnd._load_scorecard()
-        # Lock: the function survived the ValueError and returned the parsed scorecard;
-        # age stays None because dirname couldn't be parsed (line 90-91 covered).
-        assert age is None
-        assert "rsi_30" in scorecard
+        assert age is not None
+        assert set(scorecard) == {"rsi_oversold"}
 
     def test_stale_sell_signals_dropped(self, tmp_path, monkeypatch):
         """Line 109-118: SELL signal with PF>1 → flagged stale, dropped from data."""

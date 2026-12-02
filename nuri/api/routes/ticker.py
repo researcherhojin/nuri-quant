@@ -8,7 +8,7 @@ from dataclasses import asdict
 
 from fastapi import APIRouter, Query
 
-from nuri.core.db import query
+from nuri.core.db import get_tickers, query
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +150,7 @@ def _get_signals(ticker: str) -> list:
 
 @router.get("/tickers/search")
 def search_tickers(q: str = Query(..., min_length=1, max_length=20)):
-    """종목 검색 — ticker code 또는 한국 종목명 부분 매칭. universe + DB 가격 기반."""
+    """종목 검색 — ticker code 또는 한국 종목명 부분 매칭. 유니버스와 보유 종목의 최신 가격을 반환한다."""
     from pathlib import Path
 
     import yaml
@@ -166,7 +166,7 @@ def search_tickers(q: str = Query(..., min_length=1, max_length=20)):
 
     # 1) universe.yaml에서 ticker code 매칭
     universe_path = Path(__file__).resolve().parents[3] / "config" / "universe.yaml"
-    all_tickers: list[str] = []
+    all_tickers = get_tickers()
     if universe_path.exists():
         with open(universe_path) as f:
             uni = yaml.safe_load(f) or {}

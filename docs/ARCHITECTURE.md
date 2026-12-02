@@ -128,6 +128,12 @@ Verdicts are rule-based: the agents, the consensus and the decision record call 
 
 `make validate`, `make regime`, `make strategy` and `make full-scan` are the research entry points: the signal backtest (`make validate`) writes `signal_results.csv` and `signal_scorecard.csv` to `data/reports/YYYY-MM-DD/`; the strategy map (`make regime`) labels each backtest trade with its entry regime; the strategy monitor (`make strategy`) records `regime_transitions`; and `candidates.py` calibrates confidence from those regime statistics. `make full-scan` runs the backtest, the strategy map and the candidate screen in one pass. No scheduled job runs the backtest. The weekly `memory_snapshot` job reads the newest `signal_results.csv`, with the same signal-by-regime analysis, into `strategy_memory`, so its input is only as recent as the last manual run.
 
+The candidate screen reads the newest scorecard with a calendar date on or before today in Korea. The signal backtest and verification command both record the return direction in the CSV. The verification summary counts only actionable candidates that fit the current regime.
+
+Walk-forward validation reserves the holdout before building the training and test windows. If the remaining history cannot supply a complete window, or the evaluation period lacks a starting exchange rate, `make verify` records `not_measurable` and the reason in `walkforward.json`. A completed run that misses a registered threshold produces a failed gate. Both the baseline and variant permutation tests use only pre-holdout prices.
+
+The local LLM report command preserves the existing daily report if generation fails and exits with status 1. A successful generation writes `llm_report.md` under the KST report date.
+
 ## Runtime Topology
 
 At runtime there is no orchestrator: `nuri/scheduler.py` registers independent APScheduler jobs, and each job reads its inputs from tables written by earlier jobs.
@@ -532,7 +538,7 @@ data/
 
 ## Testing
 
-10,052 backend tests across 467 files (collection) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-01, main CI ran 1,487 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053889) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053549) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
+10,063 backend tests across 467 files (collection) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-01, main CI ran 1,487 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053889) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053549) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
 
 Tests run with `pytest-xdist`. The fast CI shards use `-n 8 --dist worksteal` because the suite is wait-bound (2x oversubscription on 4-core runners, #1414); the slow shards and local runs keep `-n auto`. In CI, tests marked `@pytest.mark.slow` run only in the slow shards of `main` runs, push or the catch-up's dispatch (#1812) (PR CI and `make test-fast` use `-m "not slow and not integration"`; locally `make test` includes them and `make test-slow` selects them), and tests marked `integration` are deselected by default (`addopts`) because they call real services.
 

@@ -166,24 +166,24 @@ class TestEvidenceAPI_R22:
         assert resp.status_code == 404
 
     def test_get_evidence_report_not_found(self, _client, monkeypatch):
-        """evidence/report — route may be shadowed by /{chart_id} due to definition order."""
         import nuri.api.routes.evidence as ev_mod
 
         monkeypatch.setattr(ev_mod, "REPORT_DIR", Path("/nonexistent"))
         resp = _client.get("/api/evidence/report")
-        assert resp.status_code in (400, 404)
+        assert resp.status_code == 404
 
     def test_get_evidence_report_found(self, _client, tmp_path, monkeypatch):
-        """Test get_evidence_report directly since route may be shadowed."""
         import nuri.api.routes.evidence as ev_mod
 
         report_dir = tmp_path / "reports"
         date_dir = report_dir / "2025-03-31"
-        (date_dir / "evidence").mkdir(parents=True)
+        date_dir.mkdir(parents=True)
+        (report_dir / "2025-04-01" / "evidence").mkdir(parents=True)
         (date_dir / "portfolio_action_plan.md").write_text("# Plan content")
         monkeypatch.setattr(ev_mod, "REPORT_DIR", report_dir)
-        result = ev_mod.get_evidence_report()
-        assert "Plan content" in result["content"]
+        resp = _client.get("/api/evidence/report")
+        assert resp.status_code == 200
+        assert resp.json() == {"content": "# Plan content", "file": "portfolio_action_plan.md"}
 
 
 class TestEvidenceReportLatest:
@@ -210,12 +210,11 @@ class TestEvidenceReportLatest:
 
     def test_report_today_path_hits(self, tmp_path, monkeypatch):
         """오늘자 디렉토리에 plan 파일 → today branch 적중 (line 93)."""
-        from datetime import date as _date
-
         import nuri.api.routes.evidence as ev_mod
+        from nuri.core.timezone import today_kst
 
         report_dir = tmp_path / "reports"
-        today = str(_date.today())
+        today = today_kst()
         today_dir = report_dir / today
         today_dir.mkdir(parents=True)
         (today_dir / "portfolio_action_plan.md").write_text("# Today Plan")
