@@ -768,3 +768,22 @@ def test_generic_digest_stays_under_the_discord_total_limit():
     )
     assert total <= 6000, f"embed 총합 {total} — Discord 상한 초과"
     assert any("groups" in f["name"] for f in embed["fields"]), "생략된 그룹을 알리지 않고 조용히 버렸다"
+
+
+def test_market_context_precedes_account_stop_breaches():
+    from nuri.agents.discord.outbox import bucket_brief_digest
+
+    digest = bucket_brief_digest(
+        [
+            {"kind": "SELL", "stop_breach": True, "summary": "계좌 기준 이탈"},
+            {"kind": "INFO", "session": "kr", "summary": "시장 데이터"},
+            {"kind": "SELL", "ticker": "SYNTH"},
+        ]
+    )
+    assert [field["name"] for field in digest["fields"]] == [
+        "시장 요약 (1)",
+        "계좌 손절선 이탈 (1)",
+        "Action Now (1)",
+    ]
+    assert "손절선 이탈 1건" in digest["description"]
+    assert "SELL 1" in digest["description"]

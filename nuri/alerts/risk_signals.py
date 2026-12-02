@@ -324,19 +324,16 @@ def _build_breach_payload(breach: dict[str, Any], date: str) -> dict[str, Any]:
     if breach.get("drawdown_52w") is not None:
         trend_bits.append(f"52주고 대비 {breach['drawdown_52w']:.0f}%")
     if breach.get("first_breach_date") and first_pnl is not None:
-        trend_bits.append(
-            f"최초 이탈 {breach['first_breach_date'][5:]} 이후 {pnl - first_pnl:+.1f}%p"
-            f"{' (회복 중)' if not worsening else ''}"
-        )
+        trend_bits.append(f"최초 이탈 {breach['first_breach_date'][5:]} 이후 {pnl - first_pnl:+.1f}%p")
     trend = "　추세 " + " · ".join(trend_bits) if trend_bits else None
 
-    # 시장 대비 — "시장이 빠진 건가, 이 종목이 빠진 건가". 손절 판단이 여기서 갈린다.
+    # 벤치마크와의 수익률 차이를 표시한다.
     # 실적 D-day 는 개별주에만 붙는다(ETF 는 실적 이벤트가 없어 대부분 비어 있다).
     market_bits = []
     if breach.get("benchmark") and breach.get("excess_20d") is not None:
         market_bits.append(
             f"20일 시장({breach['benchmark']}) {breach['benchmark_ret_20d']:+.1f}%"
-            f" · 종목 {breach['ret_20d']:+.1f}% → 종목 요인 {breach['excess_20d']:+.1f}%p"
+            f" · 종목 {breach['ret_20d']:+.1f}% → 시장 대비 {breach['excess_20d']:+.1f}%p"
         )
     if breach.get("earnings_in_days") is not None:
         market_bits.append(f"실적 D-{breach['earnings_in_days']}")
@@ -344,13 +341,11 @@ def _build_breach_payload(breach: dict[str, Any], date: str) -> dict[str, Any]:
 
     # 룰 귀결 — 지시가 아니라 룰이 이 상태를 뭐라 부르는지. 집행은 사용자다(§7.1).
     # 이탈폭이 크지 않은데 "얕다"고 단정하면 틀린다(폭은 큰데 반등 중인 경우가 있다).
-    # 방향은 추세 줄이 이미 말하므로, 여기서는 악화 중일 때만 덧붙인다.
-    rule = f"　룰 {threshold}% 손절 → 청산 구간 · 이탈폭 {gap:+.1f}%p"
-    if worsening:
-        rule += " (이탈 후에도 계속 하락)"
+    rule = f"　손절 기준 {threshold}% · 기준 대비 {gap:+.1f}%p"
 
     return {
         "kind": "SELL",
+        "stop_breach": True,
         "ticker": ticker,
         "summary": "\n".join([x for x in (head, money, trend, market, rule) if x]),
         # note → 같은 티커가 여러 계좌에 있을 때 어느 계좌인지 구분 (계좌별 avg 다름).

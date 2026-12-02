@@ -78,10 +78,10 @@ def _load_holdings_with_strategy(db_path: Optional[Path] = None) -> dict[str, di
     portfolio_rows = query(
         """
         SELECT p.account, p.ticker, p.quantity, p.avg_price,
-               pr.close, pr_prev.close as prev_close
+               pr.close, pr.date AS price_date, pr_prev.close as prev_close
         FROM portfolio p
         LEFT JOIN (
-            SELECT ticker, close FROM prices
+            SELECT ticker, close, date FROM prices
             WHERE (ticker, date) IN (SELECT ticker, MAX(date) FROM prices GROUP BY ticker)
         ) pr ON p.ticker = pr.ticker
         LEFT JOIN (
@@ -109,6 +109,7 @@ def _load_holdings_with_strategy(db_path: Optional[Path] = None) -> dict[str, di
                 "qty": r["quantity"] or 0,
                 "avg_price": r["avg_price"],
                 "close": r["close"],
+                "price_date": r.get("price_date"),
                 "prev_close": r["prev_close"],
             }
         )
@@ -131,7 +132,9 @@ def _filter_session_holdings(
     return out
 
 
-def _compute_holdings_pnl(holdings: dict[str, dict[str, Any]]) -> dict[str, Any]:
+def _compute_holdings_pnl(
+    holdings: dict[str, dict[str, Any]], *, expected_price_date: str | None = None
+) -> dict[str, Any]:
     """일일 PnL — (close - prev_close) × qty per ticker, account 별 합산.
 
     Returns:
@@ -145,12 +148,15 @@ def _compute_holdings_pnl(holdings: dict[str, dict[str, Any]]) -> dict[str, Any]
     total_abs = 0.0
     total_value = 0.0
     total_pnl = 0.0
+    position_count = priced_count = 0
 
     for acct, data in holdings.items():
         for r in data["rows"]:
             qty = float(r.get("qty") or 0)
             close = r.get("close")
             prev = r.get("prev_close")
+            if qty != 0:
+                position_count += 1
             if close is None or prev is None or qty == 0:
                 rows_out.append(
                     {
@@ -164,6 +170,8 @@ def _compute_holdings_pnl(holdings: dict[str, dict[str, Any]]) -> dict[str, Any]
                     }
                 )
                 continue
+            if close > 0 and prev > 0 and (expected_price_date is None or r.get("price_date") == expected_price_date):
+                priced_count += 1
             pnl_abs = (close - prev) * qty
             pnl_pct = (close - prev) / prev * 100 if prev else 0.0
             value = close * qty
@@ -183,7 +191,13 @@ def _compute_holdings_pnl(holdings: dict[str, dict[str, Any]]) -> dict[str, Any]
             )
 
     weighted_pct = (total_pnl / total_value * 100) if total_value > 0 else 0.0
-    return {"total_abs": total_abs, "total_pct_weighted": weighted_pct, "rows": rows_out}
+    return {
+        "total_abs": total_abs,
+        "total_pct_weighted": weighted_pct,
+        "rows": rows_out,
+        "position_count": position_count,
+        "priced_count": priced_count,
+    }
 
 
 def _load_sector_movers(session: Literal["kr", "us"], db_path: Optional[Path] = None) -> list[dict[str, Any]]:
@@ -320,7 +334,22 @@ def _build_summary_payload(
     valid = [s for s in sectors if s.get("delta_pct") is not None]
     top_sector = max(valid, key=lambda x: x["delta_pct"]) if valid else None
 
-    total_pnl_pct = round(pnl.get("total_pct_weighted", 0.0), 2)
+    raw_pnl = pnl.get("total_pct_weighted")
+    position_count = pnl.get("position_count")
+    priced_count = pnl.get("priced_count")
+    if position_count == 0:
+        pnl_label = "보유 포지션 없음"
+    elif position_count is not None and priced_count != position_count:
+        pnl_label = f"보유 PnL 미확인 (가격 확보 {priced_count}/{position_count})"
+    elif raw_pnl is None:
+        pnl_label = "보유 PnL 미확인"
+    else:
+        pnl_label = f"보유 PnL {raw_pnl:+.1f}%"
+    total_pnl_pct = (
+        round(raw_pnl, 2)
+        if raw_pnl is not None and (position_count is None or position_count > 0 and position_count == priced_count)
+        else None
+    )
 
     # #571: `summary` 없이 내보내면 렌더러가 `? | INFO` 한 줄만 찍는다 — 아래
     # 키들이 전부 `_format_event_line` 화이트리스트 밖이라 장마감 요약이 매일
@@ -330,16 +359,33 @@ def _build_summary_payload(
     # 부호가 붙은 퍼센트가 오면 `_publish_discord` 의 privacy gate(ticker_pnl 패턴)
     # 에 걸려 **장마감 브리프 발행 자체가 조용히 중단**된다(gate 는 fail-closed 라
     # 경고 로그 한 줄만 남는다). 괄호로 피해 가는 꼼수는 정규식이 바뀌면 또 깨진다.
-    parts = [f"📊 {session.upper()} 장마감 · 보유 PnL {total_pnl_pct:+.1f}%"]
+    parts = [f"📊 {session.upper()} 장마감 · {pnl_label}"]
     if vix_delta is not None:
         parts.append(f"VIX Δ{vix_delta:+.1f}")
     if top_sector:
         delta = round(top_sector["delta_pct"], 2)
         parts.append(f"섹터 상위 {top_sector['ticker']} {'상승' if delta >= 0 else '하락'} {abs(delta):.1f}%")
 
+    lines = [" · ".join(parts)]
+    if session == "kr":
+        spy = macro.get("spy") or {}
+        fx = macro.get("usd_krw") or {}
+        us_return = spy.get("delta_pct")
+        us_close = (
+            f"미장 SPY {'상승' if us_return > 0 else '하락' if us_return < 0 else '보합'} {abs(us_return):.1f}% ({spy['date']})"
+            if us_return is not None and spy.get("date")
+            else "미장 SPY 등락 미확인"
+        )
+        fx_rate = (
+            f"USD/KRW {fx['value']:,.1f} ({fx['date']})"
+            if fx.get("value") is not None and fx.get("date")
+            else "USD/KRW 미확인"
+        )
+        lines.insert(0, f"{us_close} · {fx_rate}")
+
     summary = {
         "kind": "INFO",
-        "summary": " · ".join(parts),
+        "summary": "\n".join(lines),
         "session": session,
         "date": today_kst(),
         "regime_note": f"{session.upper()} close",
@@ -352,7 +398,7 @@ def _build_summary_payload(
     return summary
 
 
-def _publish_discord(payload: dict[str, Any]) -> Optional[int]:
+def _publish_discord(payload: dict[str, Any], db_path: Optional[Path] = None) -> Optional[int]:
     """`stage_brief` 호출 전 `_privacy_gate_payload` 수동 호출 — violation 발견 시 abort.
 
     Returns: outbox id (성공) / None (privacy abort or stage failure).
@@ -372,7 +418,7 @@ def _publish_discord(payload: dict[str, Any]) -> Optional[int]:
         )
         return None
 
-    return stage_brief(payload, dedupe_key=f"postmarket-{payload['session']}-{payload['date']}")
+    return stage_brief(payload, dedupe_key=f"postmarket-{payload['session']}-{payload['date']}", db_path=db_path)
 
 
 def _load_5d_macro_delta(indicator: str, *, db_path: Optional[Path] = None) -> Optional[float]:
@@ -621,7 +667,9 @@ def write_brief(
     macro = load_macro_snapshot(db_path=db_path)
     holdings_all = _load_holdings_with_strategy(db_path=db_path)
     holdings = _filter_session_holdings(holdings_all, session)
-    pnl = _compute_holdings_pnl(_filter_actionable_accounts(holdings))
+    pnl = _compute_holdings_pnl(
+        _filter_actionable_accounts(holdings), expected_price_date=d if session == "kr" else None
+    )
     sectors = _load_sector_movers(session, db_path=db_path)
 
     # Phase 3 (#596): retro lessons — 유사 과거 + 전방 결과 + LLM 합성 (markdown/persist 공용 feature)
@@ -646,7 +694,15 @@ def write_brief(
 
     # Discord publish — privacy gate 후 stage_brief
     summary = _build_summary_payload(session, macro, pnl, sectors)
-    outbox_id = _publish_discord(summary)
+    if session == "kr":
+        check = (
+            "17시 전 확인 · 당일 종가 누락 또는 지연 여부"
+            if pnl["priced_count"] < pnl["position_count"]
+            else "17시 전 확인 · 계좌 손절선 이탈 및 위험 경보"
+        )
+        summary["summary"] += f"\n{check}"
+    summary["date"] = d
+    outbox_id = _publish_discord(summary, db_path=db_path)
     if outbox_id is None:
         logger.info("Post-market brief Discord publish 미발행 (gate 차단 또는 outbox 미작동)")
 

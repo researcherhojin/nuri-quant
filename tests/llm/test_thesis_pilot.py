@@ -184,6 +184,9 @@ class TestCalendar:
 
 
 class TestPreflight:
+    def test_closed_pilot_skips_later_session(self, world):
+        assert pre(world, now=datetime(2026, 12, 2, 10, 0, tzinfo=KST)) == "pilot_ended"
+
     def test_a_frozen_session_night_passes(self, world):
         assert pre(world) is None
 
