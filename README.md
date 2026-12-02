@@ -27,7 +27,8 @@
 | Forward returns when the required prices are available, with the observed benchmark and settlement date in the decision detail | Dashboard `/decisions`; `recommendations` and `decision_outcomes` tables |
 | BUY candidates outside the portfolio | US pre-market brief on Discord |
 | Market overview: indices, regime, macro score, data freshness | Dashboard `/` |
-| US and Korean post-market briefs | Discord |
+| US post-market brief around 16:30 Eastern on scheduled weekdays | Discord `#brief` |
+| Korean post-market brief with dated US market and FX context, account stop breaches, and a pre-17:00 review checklist | Discord `#brief` |
 | Delivery attempts for queued Discord digests, searchable by the outbox number in the message footer | Dashboard `/pipeline` |
 | Read-only market data for AI clients, without holdings | MCP server (`nuri/mcp`) |
 
