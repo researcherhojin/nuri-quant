@@ -75,6 +75,8 @@ succeeded on 2026-10-23 with lock revision 5. The SBOM reported Pillow 13.0.0,
 certifi 2026.10.19, aiohttp 3.14.4, OpenTelemetry API 1.45.1 and Next.js 16.4.1.
 The Next.js and OpenTelemetry patches were also verified in production.
 
+On 2026-12-02, [PR #2147](https://github.com/researcherhojin/nuri-quant/pull/2147) updated the four affected frontend development paths for `minimatch` to `11.0.7`. A clean install and the installed dependency tree confirmed the versions. [Alert #286](https://github.com/researcherhojin/nuri-quant/security/dependabot/286) still reported `open` at the post-deploy check.
+
 Graph refresh does not by itself prove that alert status has reconciled.
 Alerts #241–#243 and #254 still showed `open` at the post-deploy check despite
 patched versions in main, production and the SBOM; GitHub marked all four
