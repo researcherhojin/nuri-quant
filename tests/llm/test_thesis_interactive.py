@@ -67,7 +67,7 @@ def test_cli_only_emits_allowlisted_events(monkeypatch, packets, tmp_path, capsy
     fake = FakeGenerate()
 
     def generate(prompt, **kwargs):
-        assert kwargs["cfg"]["expected"]["version"] == "0.40.12"
+        assert kwargs["cfg"]["expected"]["version"] == "0.40.19"
         return fake(prompt, **kwargs)
 
     monkeypatch.setattr(lc, "generate", generate)
@@ -192,13 +192,13 @@ def test_interactive_pin_preserves_scored_runtime_and_digest(monkeypatch, tmp_pa
     original = deepcopy(scored)
     hashes = thesis_freeze.current_hashes(scored)
     interactive = cli.interactive_config(scored)
-    assert interactive["expected"]["version"] == "0.40.12"
+    assert interactive["expected"]["version"] == "0.40.19"
     assert interactive["expected"]["digest"] == scored["expected"]["digest"]
     assert interactive["base_url"] == scored["base_url"]
     assert scored == original
     assert thesis_freeze.current_hashes(scored) == hashes
     assert thesis_freeze.check() == []
-    rt = lc.Runtime("0.40.12", scored["expected"]["digest"], "os", "build", {}, "host")
+    rt = lc.Runtime("0.40.19", scored["expected"]["digest"], "os", "build", {}, "host")
     lc.check_runtime(rt, interactive)
     with pytest.raises(lc.LocalModelError, match="runtime_mismatch"):
         lc.check_runtime(rt, scored)
