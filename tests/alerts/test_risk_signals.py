@@ -211,7 +211,7 @@ def test_payload_renders_actionable_line():
     assert "TST_A" in lines[0] and "3일째" in lines[0]
     assert "$90" in lines[1] and "$100" in lines[1]  # 현재가와 평단이 모두 보인다
     assert "평가손실" in lines[1]
-    assert "-7% 손절" in lines[-1]
+    assert "손절 기준 -7%" in lines[-1]
     assert any("07-06" in x for x in lines)  # 최초 이탈일 이후 추가 하락 맥락
 
 
@@ -512,7 +512,8 @@ def test_severity_marker_separates_deep_from_shallow():
         _breach(pnl_pct=-8.3, threshold=-7, first_breach_pnl_pct=-8.7), "2026-08-02"
     )
     assert shallow["summary"].startswith("🟠")
-    assert "회복 중" in shallow["summary"]
+    assert "+0.4%p" in shallow["summary"]
+    assert "회복 중" not in shallow["summary"]
 
 
 def test_deep_breach_is_severe_even_when_not_worsening():
@@ -736,5 +737,5 @@ def test_card_renders_market_line_and_earnings():
     card = _format_event_line(payload)
 
     assert "시장(SPY) -1.8%" in card
-    assert "종목 요인 -28.2%p" in card
+    assert "시장 대비 -28.2%p" in card
     assert "실적 D-3" in card

@@ -1487,3 +1487,73 @@ def test_market_close_summary_omits_missing_parts_without_crashing():
 
     assert "VIX" not in line and "섹터" not in line
     assert "PnL" in line
+
+
+def test_kr_close_uses_dated_market_and_fx_context():
+    from nuri.alerts.postmarket_brief import _build_summary_payload
+
+    payload = _build_summary_payload(
+        "kr",
+        {
+            "spy": {"delta_pct": -1.2, "date": "2026-12-01"},
+            "usd_krw": {"value": 1400.0, "date": "2026-12-02"},
+        },
+        {},
+        [],
+    )
+    assert payload["summary"].splitlines()[0] == "미장 SPY 하락 1.2% (2026-12-01) · USD/KRW 1,400.0 (2026-12-02)"
+
+
+def test_close_summary_distinguishes_missing_positions_from_flat_returns():
+    from nuri.alerts.postmarket_brief import _build_summary_payload, _compute_holdings_pnl
+
+    def summary(rows):
+        return _build_summary_payload("kr", {}, _compute_holdings_pnl({"synthetic": {"rows": rows}}), [])
+
+    valid = {"ticker": "SYNTH", "qty": 1, "close": 100, "prev_close": 100}
+    missing = {**valid, "prev_close": None}
+    assert "보유 포지션 없음" in summary([])["summary"]
+    assert summary([valid])["total_pnl_pct"] == 0
+    partial = summary([valid, missing])
+    assert partial["total_pnl_pct"] is None
+    assert "보유 PnL 미확인 (가격 확보 1/2)" in partial["summary"]
+
+
+def test_kr_close_does_not_present_prior_session_price_as_today():
+    from nuri.alerts.postmarket_brief import _build_summary_payload, _compute_holdings_pnl
+
+    holdings = {
+        "synthetic": {
+            "rows": [{"ticker": "SYNTH", "qty": 1, "close": 105, "prev_close": 100, "price_date": "2026-12-01"}]
+        }
+    }
+    pnl = _compute_holdings_pnl(holdings, expected_price_date="2026-12-02")
+    payload = _build_summary_payload("kr", {}, pnl, [])
+    assert payload["total_pnl_pct"] is None
+    assert "가격 확보 0/1" in payload["summary"]
+
+
+@pytest.mark.parametrize(
+    ("day", "expected"),
+    [
+        ("2026-05-01", "17시 전 확인 · 계좌 손절선 이탈 및 위험 경보"),
+        ("2026-05-04", "17시 전 확인 · 당일 종가 누락 또는 지연 여부"),
+    ],
+)
+def test_kr_brief_cycle_stages_and_renders_check(seeded_db, portfolio_yaml, day, expected):
+    import json
+
+    from nuri.agents.discord.outbox import bucket_brief_digest
+    from nuri.alerts.postmarket_brief import write_brief
+    from nuri.core.db import query
+
+    with patch("nuri.alerts.postmarket_brief._generate_retro_lessons", return_value=[]):
+        write_brief("kr", date=day, db_path=seeded_db)
+    rows = query(
+        "SELECT payload_json FROM discord_outbox WHERE dedupe_key=?",
+        (f"postmarket-kr-{day}",),
+        db_path=seeded_db,
+    )
+    assert len(rows) == 1
+    digest = bucket_brief_digest([json.loads(rows[0]["payload_json"])])
+    assert expected in digest["fields"][0]["value"]

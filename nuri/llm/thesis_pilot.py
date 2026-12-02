@@ -153,8 +153,12 @@ def preflight(
     cohort = now.astimezone(KST).date()
     if not after_session(cohort):
         return "no_session"
+    freezes = thesis_freeze.load(freeze_path)
+    last_day = max((f.end for f in freezes if f.experiment == pilot.experiment), default=None)
+    if last_day is not None and cohort > last_day:
+        return "pilot_ended"
     hashes = thesis_freeze.current_hashes(lc.load_config(config_path))
-    reason = freeze_status(thesis_freeze.load(freeze_path), pilot, cohort, hashes)
+    reason = freeze_status(freezes, pilot, cohort, hashes)
     if reason is not None:
         return reason
     if brief_busy(now, pilot.brief_quiet_minutes):
@@ -313,8 +317,8 @@ def run_night(
             config_path=repo / lc.CONFIG_PATH,
             db_path=db_path,
         )
-        if reason == "no_session":
-            print("refused: no_session", file=sys.stderr)
+        if reason in ("no_session", "pilot_ended"):
+            print(f"skipped: {reason}", file=sys.stderr)
             return 0
         if not ledger.start_night(pilot.experiment, cohort.isoformat(), db_path=db_path):
             # 잠금이 풀린 뒤의 두 번째 실행 — 그 밤의 기록은 첫 실행의 것이다(덮어쓰지 않는다)

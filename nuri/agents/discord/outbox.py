@@ -453,15 +453,22 @@ def bucket_brief_digest(
 
     counts = {"BUY": 0, "SELL": 0, "BLOCK": 0, "CONFLICT": 0, "HOLD": 0, "INFO": 0, "REBALANCE": 0}
     buckets: dict[str, list[str]] = {
+        "시장 요약": [],
+        "계좌 손절선 이탈": [],
         "Action Now": [],
         "Blocked / Conflict": [],
         "Lower Priority": [],
     }
     for ev in events:
         kind = (ev.get("kind") or "").upper()
-        if kind in counts:
-            counts[kind] += 1
-        bucket = _classify_event(ev)
+        if kind == "SELL" and ev.get("stop_breach") is True:
+            bucket = "계좌 손절선 이탈"
+        elif kind == "INFO" and ev.get("session") in ("kr", "us"):
+            bucket = "시장 요약"
+        else:
+            if kind in counts:
+                counts[kind] += 1
+            bucket = _classify_event(ev)
         buckets[bucket].append(_format_event_line(ev))
 
     n = len(events)
@@ -472,13 +479,15 @@ def bucket_brief_digest(
     title = f"{title_prefix} | {today_kst()} {kst_now().strftime('%H:%M')} KST | {n} opinions"
 
     desc_parts = []
+    if breaches := buckets["계좌 손절선 이탈"]:
+        desc_parts.append(f"손절선 이탈 {len(breaches)}건")
     for kind in ("BUY", "SELL", "BLOCK", "CONFLICT", "HOLD", "REBALANCE"):
         if counts[kind]:
             desc_parts.append(f"{kind} {counts[kind]}")
     desc = " | ".join(desc_parts) + " | manual execute only" if desc_parts else "manual execute only"
 
     fields = []
-    for bucket_name in ("Action Now", "Blocked / Conflict", "Lower Priority"):
+    for bucket_name in buckets:
         lines = buckets[bucket_name]
         if not lines:
             continue
@@ -510,7 +519,9 @@ def bucket_brief_digest(
             break
 
     color = (
-        _BUCKET_COLORS["Action Now"]
+        _BUCKET_COLORS["Blocked / Conflict"]
+        if breaches
+        else _BUCKET_COLORS["Action Now"]
         if buckets["Action Now"]
         else (
             _BUCKET_COLORS["Blocked / Conflict"] if buckets["Blocked / Conflict"] else _BUCKET_COLORS["Lower Priority"]
