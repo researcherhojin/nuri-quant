@@ -82,9 +82,13 @@ The diagram shows the main path. The table lists each step's inputs and outputs;
 
 **Deliver.** The pre-market brief, the daily report and the holdings monitor post directly using `DISCORD_WEBHOOK_BRIEF` with `DISCORD_WEBHOOK_URL` as fallback. The post-market briefs, the monthly alpha report and collector-failure alerts are staged in `discord_outbox` and posted by the channel dispatcher jobs to per-channel webhooks. The dashboard reads the API (see [Dashboard API](#dashboard-api-projection-based-5s)); AI clients read the MCP server (see [MCP Integration](#mcp-integration)).
 
+The US close brief uses two KST schedules, 05:30 and 06:30, and runs in the one that matches its 16:30 Eastern window. That window follows daylight saving time and uses the regular close time.
+
 The Korean close brief leads with dated SPY and USD/KRW observations and lists account stop breaches separately from other SELL signals. The weekday job starts at 16:00 KST. If any covered holding lacks the current session close, the brief withholds aggregate holdings PnL and lists a price check before 17:00 KST. When prices are complete, it points to existing account risk alerts. The 17:00 scheduler job tracks realized outcomes.
 
 Direct webhook sends request a receipt with `wait=true` and count a delivery only after receiving a message ID. A rate-limit rejection (HTTP 429) can be retried. A timeout, server error or missing receipt leaves delivery unknown because Discord may already have stored the message. Check the destination channel before resending. Failure logs and `agent_messages` audit entries record only the HTTP status code or exception type, never raw upstream bodies or exception strings that could expose webhook URLs or tokens. [Discord webhook receipts](https://docs.discord.com/developers/resources/webhook#execute-webhook)
+
+![Direct and queued Discord delivery](../.github/assets/discord-delivery.svg)
 
 **Delivery history.** Look up the outbox number in a Discord digest footer under **Pipeline → Discord delivery history** to see each attempt and its timestamps. The dispatcher records `sent` after Discord returns a message ID. If the response or local acknowledgement is lost after the send starts, `delivery_unknown` stops automatic replay. Check the Discord channel for the outbox number. The migration preserves previously claimed or failed rows as unknown because their remote outcome cannot be recovered. Historical attempt timestamps are unavailable.
 
@@ -100,6 +104,8 @@ For the v80 rollout, stop existing dispatchers and take a consistent snapshot wi
 - `alpha_report` records a daily run event. The production scheduler seals closed ledger days and publishes monthly §3.11 progress. The registered final has its own outbox key, `alpha-final:2027-06-30`. If the scheduler misses that date it catches up at the next run with the original cutoff. Later monthly briefs publish the ledger seal hashes.
 
 **Measurement.** The §3.11 report counts an original US consensus BUY once under `rec_{id}`. The tracker can still settle its 30-day outcome after a same-day reissue. Outcome rows must match the original ID, action, ticker and issue date, with a recorded SPY return. A settled BUY whose original sample membership cannot be established is reported under `n_ambiguous_publications` and prevents an official verdict. The report date bounds outcome records and placebo prices. Reproducing a past data vintage requires the corresponding snapshot. The production ledger supplies the adjudication sample on 2027-06-30. Earlier official reports describe progress. [Pre-registered criteria, Korean original](ko/STRATEGY.md)
+
+![Final adjudication and local replay](../.github/assets/adjudication.svg)
 
 The first official final freezes the SQLite inputs, effective criteria, random seed and code revision under `data/backups/adjudications/2027-06-30/`. The brief includes the actual capture time and the SHA-256 digest of the result manifest. A delayed capture may include corrections received after the cutoff. Subsequent official calls reuse the archived result. This private directory persists beyond ordinary backup rotation. To verify it locally, use the digest from the final brief with the archived code revision. [SQLite Online Backup API](https://www.sqlite.org/backup.html)
 

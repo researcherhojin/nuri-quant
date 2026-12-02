@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" width="960" height="330" role="img" aria-labelledby="title description">
+  <title id="title">Registered final adjudication</title>
+  <desc id="description">The official final is calculated from an archived production ledger snapshot. A local replay checks the archived result against the digest published in the final brief.</desc>
+  <defs>
+    <style>
+      svg { --bg:#f8fafc; --box:#e7f0fb; --ink:#172b42; --line:#577394; }
+      @media (prefers-color-scheme:dark) {
+        svg { --bg:#0d1117; --box:#172b42; --ink:#f0f6fc; --line:#90aac7; }
+      }
+      text { fill:var(--ink); font:600 20px system-ui,sans-serif; }
+      .title { font-size:28px; font-weight:750; }
+      .detail { font-size:16px; font-weight:400; }
+      .box { fill:var(--box); stroke:var(--line); }
+      .edge { fill:none; stroke:var(--line); stroke-width:2; }
+    </style>
+    <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+      <path d="M1 1 9 5 1 9" class="edge"/>
+    </marker>
+  </defs>
+  <rect x="1" y="1" width="958" height="328" rx="20" fill="var(--bg)" stroke="var(--line)"/>
+  <text x="30" y="46" class="title">Registered final adjudication</text>
+  <text x="30" y="86">Official final</text>
+  <rect class="box" x="30" y="101" width="280" height="77" rx="12"/>
+  <text x="45" y="131">Production ledger</text>
+  <text x="45" y="157" class="detail">Registered date and cutoff</text>
+  <path class="edge" d="M312 139h26" marker-end="url(#tip)"/>
+  <rect class="box" x="340" y="101" width="280" height="77" rx="12"/>
+  <text x="355" y="131">Private SQLite snapshot</text>
+  <text x="355" y="157" class="detail">Criteria, revision and seed</text>
+  <path class="edge" d="M622 139h26" marker-end="url(#tip)"/>
+  <rect class="box" x="650" y="101" width="280" height="77" rx="12"/>
+  <text x="665" y="131">Final brief</text>
+  <text x="665" y="157" class="detail">Result and SHA-256 digest</text>
+  <text x="30" y="206">Local verification</text>
+  <rect class="box" x="30" y="221" width="280" height="77" rx="12"/>
+  <text x="45" y="251">Archived inputs</text>
+  <text x="45" y="277" class="detail">Read-only SQLite copy</text>
+  <path class="edge" d="M312 259h26" marker-end="url(#tip)"/>
+  <rect class="box" x="340" y="221" width="280" height="77" rx="12"/>
+  <text x="355" y="251">Replay the calculation</text>
+  <text x="355" y="277" class="detail">Use the captured inputs</text>
+  <path class="edge" d="M622 259h26" marker-end="url(#tip)"/>
+  <rect class="box" x="650" y="221" width="280" height="77" rx="12"/>
+  <text x="665" y="251">Compare result and digest</text>
+  <text x="665" y="277" class="detail">Check against the final brief</text>
+</svg>

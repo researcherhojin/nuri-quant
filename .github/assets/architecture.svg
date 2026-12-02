@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="686" viewBox="0 0 1200 686" role="img" aria-labelledby="title description">
   <title id="title">Nuri-Quant architecture</title>
-  <desc id="description">Browsers reach Next.js on port 3000. FastAPI listens at 127.0.0.1:8001 and uses SQLite WAL. The scheduler collects market data. The outbox sends briefs and alerts to Discord. Main CI gates autopull.</desc>
+  <desc id="description">Browsers reach Next.js on port 3000. FastAPI listens at 127.0.0.1:8001 and uses SQLite WAL. Independent scheduler jobs collect market data and record decisions in SQLite. A scheduled dispatcher sends queued Discord messages. Some jobs send directly to Discord. Successful main CI gates automatic deployment.</desc>
   <defs>
     <style>
       svg { --ink: #17243a; --muted: #40516b; --edge: #516884; --border: #9cacc0; --canvas: #fff;
@@ -35,7 +35,7 @@
   <rect x="1" y="1" width="1198" height="684" rx="24" class="canvas"/>
   <text x="36" y="55" class="title">Nuri-Quant architecture</text>
 
-  <text x="36" y="86" class="body">Dashboard requests, scheduled research, and deployment</text>
+  <text x="36" y="86" class="body">Dashboard, scheduled decisions, and deployment</text>
   <text x="36" y="142" class="section">CLIENT</text>
   <rect x="36" y="162" width="184" height="91" rx="14" class="neutral"/>
   <text x="54" y="194" class="heading">Web browser</text>
@@ -53,10 +53,10 @@
   <text x="676" y="337" class="body">Production ledger</text>
   <rect x="301" y="422" width="254" height="83" rx="14" class="blue"/>
   <text x="319" y="454" class="heading">APScheduler</text>
-  <text x="319" y="480" class="body">Independent cron jobs</text>
+  <text x="319" y="480" class="body">Independent jobs</text>
   <rect x="658" y="422" width="232" height="83" rx="14" class="blue"/>
   <text x="676" y="454" class="heading">Outbox dispatcher</text>
-  <text x="676" y="480" class="body">Sends queued alerts</text>
+  <text x="676" y="480" class="body">Scheduled dispatch</text>
   <text x="976" y="142" class="section">EXTERNAL SERVICES</text>
   <rect x="976" y="166" width="188" height="91" rx="14" class="gold"/>
   <text x="994" y="198" class="heading">Market APIs</text>
@@ -70,18 +70,20 @@
   <path id="api-sqlite" d="M556 321H657" class="arrow"/>
   <text x="607" y="310" class="route" text-anchor="middle">SQL</text>
   <path id="scheduler-sqlite" d="M556 446H593V348H657" class="arrow"/>
+  <path id="scheduler-dispatcher" d="M556 464H657" class="arrow"/>
   <path id="dispatcher-sqlite" d="M774 421V363" class="arrow"/>
   <text x="788" y="396" class="route">outbox</text>
   <path id="scheduler-market" d="M521 506V521H945V211H975" class="arrow auxiliary"/>
   <path id="dispatcher-discord" d="M891 464H975" class="arrow"/>
-  <rect x="36" y="553" width="1128" height="107" rx="18" class="neutral"/>
-  <text x="54" y="584" class="section">DELIVERY AND VERIFICATION</text>
-  <text x="58" y="620" class="heading">GitHub Actions</text>
-  <text x="58" y="645" class="body">Verifies the main commit</text>
-  <path id="ci-autopull" d="M340 620H397" class="arrow"/>
-  <text x="425" y="620" class="heading">Autopull receiver</text>
-  <text x="425" y="645" class="body">Checks that exact SHA</text>
-  <path id="autopull-host" d="M726 620H785" class="arrow"/>
-  <text x="813" y="620" class="heading">Production update</text>
-  <text x="813" y="645" class="body">Fast-forward, rebuild or restart</text>
+  <text x="1164" y="550" class="route" text-anchor="end">Some scheduler jobs send directly to Discord.</text>
+  <rect x="36" y="565" width="1128" height="107" rx="18" class="neutral"/>
+  <text x="54" y="594" class="section">DEPLOYMENT</text>
+  <text x="58" y="628" class="heading">GitHub Actions</text>
+  <text x="58" y="653" class="body">Runs CI on main</text>
+  <path id="ci-autopull" d="M340 628H397" class="arrow"/>
+  <text x="425" y="628" class="heading">Autopull receiver</text>
+  <text x="425" y="653" class="body">Requires CI success</text>
+  <path id="autopull-host" d="M726 628H785" class="arrow"/>
+  <text x="813" y="628" class="heading">Production update</text>
+  <text x="813" y="653" class="body">Fast-forward, rebuild or restart</text>
 </svg>
