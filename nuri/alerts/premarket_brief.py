@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -215,11 +216,11 @@ def _collect_context(db_path=None) -> dict:
               AND category != 'neutral'
               AND confidence >= 0.5
               AND ABS(sentiment) >= 0.5
-            ORDER BY ABS(sentiment) DESC LIMIT 5
+            ORDER BY ABS(sentiment) DESC LIMIT 20
             """,
             db_path=db_path,
         )
-        ctx["macro_events"] = [dict(r) for r in rows]
+        ctx["macro_events"] = _dedup_macro_events([dict(r) for r in rows], limit=5)
     except Exception:
         logger.warning("macro events 조회 실패", exc_info=True)
 
@@ -293,6 +294,35 @@ def _collect_context(db_path=None) -> dict:
     return ctx
 
 
+def _headline_tokens(headline: str) -> set[str]:
+    """중복 헤드라인 판별용 정규화 토큰(길이 3 이상 영숫자·한글)."""
+    return {tok for tok in re.findall(r"[0-9a-zA-Z가-힣]+", headline.lower()) if len(tok) >= 3}
+
+
+def _is_duplicate_event(cat: str, tokens: set[str], seen: list[tuple[str, set[str]]]) -> bool:
+    for prev_cat, prev_tokens in seen:
+        if prev_cat == cat and tokens and prev_tokens:
+            if len(tokens & prev_tokens) / min(len(tokens), len(prev_tokens)) >= 0.5:
+                return True
+    return False
+
+
+def _dedup_macro_events(events: list[dict], limit: int) -> list[dict]:
+    """같은 category 안에서 유사 헤드라인(토큰 겹침 ≥ 50%)을 제거하고 상위 limit 건만 남긴다."""
+    kept: list[dict] = []
+    seen: list[tuple[str, set[str]]] = []
+    for ev in events:
+        cat = str(ev.get("category") or "")
+        tokens = _headline_tokens(str(ev.get("headline") or ""))
+        if _is_duplicate_event(cat, tokens, seen):
+            continue
+        kept.append(ev)
+        seen.append((cat, tokens))
+        if len(kept) >= limit:
+            break
+    return kept
+
+
 def _brief_color(ctx: dict) -> int:
     """Brief 색상 priority — RED > AMBER > BLUE.
 
@@ -328,7 +358,8 @@ def _short_ticker_line(item: dict) -> str:
     pos_txt = "미상" if pos is None else f"{pos:.1f}%"
     # #1874: 손절 판단 불가(UNKNOWN) 항목은 손익을 None 으로 싣는다 — 위 비중과 같은 이유로 "미상".
     pnl_txt = "미상" if pnl is None else f"{pnl:+.1f}%"
-    head = f"{label} ({action} conf {conf}, pnl {pnl_txt}, pos {pos_txt})"
+    conf_part = f" conf {conf}" if conf is not None else ""
+    head = f"{label} ({action}{conf_part}, pnl {pnl_txt}, pos {pos_txt})"
 
     accounts = item.get("accounts") or []
     if len(accounts) > 1:
@@ -483,7 +514,7 @@ def format_brief_embed(ctx: dict) -> dict:
             # "🟢 X score 40" 처럼 두 점수가 섞인다 (#1683 Codex P2)
             sys_score, threshold = system.get("score"), system.get("threshold")
             stance = (
-                f"시스템 {math.floor(sys_score)}/{math.floor(threshold)}"
+                f"시스템 {math.floor(sys_score)} (기준 {math.floor(threshold)})"
                 if sys_score is not None and threshold is not None
                 else (status or "미평가")
             )
@@ -502,9 +533,9 @@ def format_brief_embed(ctx: dict) -> dict:
         )
 
     # Macro events (24h)
-    events = ctx.get("macro_events") or []
+    events = _dedup_macro_events(ctx.get("macro_events") or [], limit=3)
     if events:
-        ev_lines = [f"{e['category']} (sent {e['sentiment']:+.2f}): {e['headline'][:70]}" for e in events[:3]]
+        ev_lines = [f"{e['category']} (sent {e['sentiment']:+.2f}): {e['headline'][:70]}" for e in events]
         fields.append({"name": "📰 24h Macro Events", "value": "\n".join(ev_lines), "inline": False})
 
     # Portfolio totals

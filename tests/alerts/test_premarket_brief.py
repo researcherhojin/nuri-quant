@@ -472,8 +472,8 @@ class TestGenerateBrief:
         assert any("Opportunities" in n for n in names)
         # #1683 Codex P2: 표식은 시스템 분류 — 같은 줄의 숫자도 시스템 점수/기준이고, 내림이라 69.9 는 70 이 아니다
         ops = next(f["value"] for f in embed["fields"] if "Opportunities" in f["name"])
-        assert "🟢 AMD    시스템 78/70" in ops
-        assert "EDGE   시스템 69/70" in ops
+        assert "🟢 AMD    시스템 78 (기준 70)" in ops
+        assert "EDGE   시스템 69 (기준 70)" in ops
         assert "score 57" not in ops
         assert any("Macro Events" in n for n in names)
         assert any("Portfolio" in n for n in names)
@@ -909,6 +909,83 @@ class TestPremarketBriefStatementCoverage:
             {"ticker": "ZZZZ", "action": "UNKNOWN", "confidence": None, "pnl_pct": None, "position_pct": 1.0}
         )
         assert "pnl 미상" in line, f"손익 미상을 표시하지 않는다: {line}"
+        assert "None" not in line, f"confidence=None 이 그대로 노출된다: {line}"
+
+    def test_short_ticker_line_omits_conf_when_none(self):
+        """기계적 손절 등 confidence=None 인 항목은 `conf None` 을 출력하지 않는다."""
+        from nuri.alerts.premarket_brief import _short_ticker_line
+
+        line = _short_ticker_line(
+            {
+                "ticker": "ZZZZ",
+                "action": "SELL",
+                "confidence": None,
+                "pnl_pct": -16.4,
+                "position_pct": 11.9,
+                "account": "Brokerage Alpha",
+            }
+        )
+        assert line == "ZZZZ (SELL, pnl -16.4%, pos 11.9%) [Brokerage Alpha]"
+        assert "None" not in line
+
+    def test_dedup_macro_events_drops_same_story_and_keeps_distinct(self):
+        """같은 category 의 유사 헤드라인은 1건만 남기고, 다른 사건·다른 category 는 유지한다."""
+        from nuri.alerts.premarket_brief import _dedup_macro_events, format_brief_embed
+
+        events = [
+            {
+                "category": "export_surge",
+                "sentiment": 0.9,
+                "confidence": 0.9,
+                "headline": "S. Korea's monthly exports hit $121.6b in Nov. on record chip sales",
+            },
+            {
+                "category": "export_surge",
+                "sentiment": 0.9,
+                "confidence": 0.85,
+                "headline": "South Korea November exports double to record on chip boom",
+            },
+            {
+                "category": "export_surge",
+                "sentiment": 0.9,
+                "confidence": 0.8,
+                "headline": "South Korea’s Exports Double as Chip Exports Hit Record",
+            },
+            {
+                "category": "export_surge",
+                "sentiment": 0.7,
+                "confidence": 0.8,
+                "headline": "Germany industrial machinery shipments rebound unexpectedly",
+            },
+            {
+                "category": "rate_cut",
+                "sentiment": 0.65,
+                "confidence": 0.8,
+                "headline": "Central bank signals rate pause after inflation cools",
+            },
+            {
+                "category": "rate_cut",
+                "sentiment": 0.6,
+                "confidence": 0.8,
+                "headline": "AI",
+            },
+        ]
+
+        deduped = _dedup_macro_events(events, limit=3)
+        assert len(deduped) == 3
+        assert deduped[0]["headline"].startswith("S. Korea's monthly exports")
+        assert deduped[1]["headline"].startswith("Germany industrial")
+        assert deduped[2]["category"] == "rate_cut"
+
+        # limit 을 채우지 않고 끝나는 경로 + 토큰이 비어 있는 헤드라인 분기 커버
+        all_distinct = _dedup_macro_events(events, limit=10)
+        assert len(all_distinct) == 4
+        assert all_distinct[-1]["headline"] == "AI"
+
+        embed = format_brief_embed({"macro_events": events})
+        ev_field = next(f["value"] for f in embed["fields"] if "24h Macro Events" in f["name"])
+        assert ev_field.count("export_surge") == 2
+        assert "rate_cut" in ev_field
 
     def test_short_ticker_line_names_the_single_account(self):
         """항목이 계좌 단위라 같은 티커가 두 줄일 수 있다 — 계좌 라벨로 구분돼야 한다 (#1874)."""
