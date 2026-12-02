@@ -222,8 +222,8 @@ class TestArchitectureImages:
 
     def test_related_guides_embed_their_architecture_images(self):
         files = {
-            ARCHITECTURE: ("architecture.svg",),
-            KOREAN_ARCHITECTURE: ("architecture.svg",),
+            ARCHITECTURE: ("architecture.svg", "discord-delivery.svg", "adjudication.svg"),
+            KOREAN_ARCHITECTURE: ("architecture.svg", "discord-delivery.svg", "adjudication.svg"),
             REPO_ROOT / "frontend" / "README.md": ("frontend-architecture.svg",),
             REPO_ROOT / "scripts" / "README.md": ("deployment.svg",),
         }
@@ -233,7 +233,13 @@ class TestArchitectureImages:
                 assert (SVG_ASSETS / asset) in {(path.parent / link).resolve() for link in links}
 
     def test_images_have_accessible_titles_and_descriptions(self):
-        for name in ("architecture.svg", "frontend-architecture.svg", "deployment.svg"):
+        for name in (
+            "architecture.svg",
+            "frontend-architecture.svg",
+            "deployment.svg",
+            "discord-delivery.svg",
+            "adjudication.svg",
+        ):
             root = ElementTree.parse(SVG_ASSETS / name).getroot()
             assert root.tag == f"{SVG}svg" and root.get("viewBox")
             assert root.get("role") == "img" and root.get("aria-labelledby") == "title description"

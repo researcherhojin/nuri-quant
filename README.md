@@ -62,7 +62,7 @@ make help         # every target
 
 ## Architecture
 
-![Nuri-Quant architecture showing browser traffic, the Mac mini services, SQLite, external data and deployment](.github/assets/architecture.svg)
+![Nuri-Quant architecture showing dashboard requests, scheduled jobs, SQLite, Discord delivery and CI-gated deployment](.github/assets/architecture.svg)
 
 The browser connects to Next.js on port 3000. Next.js forwards API requests to FastAPI on the same host. The scheduler runs independently and updates the production SQLite ledger, which also holds the queue for Discord briefs and alerts. The operator places every order by hand. [Processes and deployment](docs/ARCHITECTURE.md#processes-and-deployment)
 
