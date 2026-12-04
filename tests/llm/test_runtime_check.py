@@ -240,10 +240,104 @@ def test_interactive_ollama_pin_and_invalid_config(tmp_path):
 
 
 def test_ollama_action_covers_all_codes_and_modes():
+    assert "loopback" in rc._ollama_action("scored", "not_loopback", "gemma4")
     assert "llm_runtime.yaml" in rc._ollama_action("scored", "unexpected_code", "gemma4")
     assert "ollama pull" in rc._ollama_action("interactive", "model_missing", "gemma4")
     assert "11434" in rc._ollama_action("interactive", "ollama_unreachable", "gemma4")
     assert "llm_interactive.yaml" in rc._ollama_action("interactive", "unexpected_code", "gemma4")
+
+
+def test_ollama_rejects_non_loopback_before_http(tmp_path):
+    rt_path = tmp_path / "llm_runtime.yaml"
+    rt_path.write_text("base_url: http://10.0.0.5:11434\nmodel: gemma4:26b-a4b-it-qat\nexpected:\n  version: 0.40.18\n")
+    session = MagicMock(spec=requests.Session)
+    res = rc.check_runtime_status(mode="scored", runtime_path=rt_path, session=session)
+    assert res.ok is False
+    assert res.code == "not_loopback"
+    session.get.assert_not_called()
+
+
+def test_strata_config_discovery_and_missing_assets(monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+
+    launcher_with_cfg = _make_executable(tmp_path / "strata-custom")
+    launcher_with_cfg.write_text(
+        '#!/bin/zsh\ndir="$HOME/custom/Strata"\nconfig="$dir/engine/custom.json"\n',
+    )
+    assert rc._discover_strata_config(launcher_with_cfg) == tmp_path / "custom/Strata/engine/custom.json"
+
+    launcher_plain = _make_executable(tmp_path / "strata-plain")
+    assert rc._discover_strata_config(launcher_plain) == tmp_path / rc.DEFAULT_STRATA_CONFIG
+
+    assert rc._discover_strata_config(tmp_path / "unreadable-dir") == tmp_path / rc.DEFAULT_STRATA_CONFIG
+
+    rt_path = _write_runtime_yaml(tmp_path)
+    inter_path = _write_interactive_yaml(tmp_path, "backend: strata\n")
+    engine_bin = _make_executable(tmp_path / "strata-bin")
+    existing_tok = tmp_path / "tokenizer"
+    existing_tok.mkdir()
+    existing_pack = tmp_path / "pack"
+    existing_pack.mkdir()
+    existing_native = tmp_path / "native.gguf"
+    existing_native.write_text("gguf")
+
+    ok_cfg = tmp_path / "ok.json"
+    ok_cfg.write_text(
+        json.dumps(
+            {
+                "model_name": strata.MODEL,
+                "exe": str(engine_bin),
+                "tokenizer": str(existing_tok),
+                "args": ["--pack", str(existing_pack), "--native", str(existing_native), "--vision", "--native", 123],
+            }
+        )
+    )
+    stopped = MagicMock(spec=requests.Session)
+    stopped.get.side_effect = requests.ConnectionError("stopped")
+    ok_res = rc.check_runtime_status(
+        mode="interactive",
+        runtime_path=rt_path,
+        interactive_path=inter_path,
+        session=stopped,
+        launcher_path=launcher_plain,
+        strata_config_path=ok_cfg,
+    )
+    assert ok_res.ok is True
+
+    missing_cfg = tmp_path / "missing_assets.json"
+    missing_cfg.write_text(
+        json.dumps(
+            {
+                "model_name": strata.MODEL,
+                "exe": str(engine_bin),
+                "tokenizer": str(tmp_path / "gone-tok"),
+                "args": ["--pack", str(tmp_path / "gone-pack")],
+            }
+        )
+    )
+    missing_res = rc.check_runtime_status(
+        mode="interactive",
+        runtime_path=rt_path,
+        interactive_path=inter_path,
+        session=stopped,
+        launcher_path=launcher_plain,
+        strata_config_path=missing_cfg,
+    )
+    assert missing_res.ok is False
+    assert missing_res.code == "strata_assets_missing"
+    assert "gone-tok" in missing_res.detail
+    assert "gone-pack" in missing_res.detail
+
+    discovered_res = rc.check_runtime_status(
+        mode="interactive",
+        runtime_path=rt_path,
+        interactive_path=inter_path,
+        session=stopped,
+        launcher_path=launcher_with_cfg,
+    )
+    assert discovered_res.ok is False
+    assert discovered_res.code == "strata_config_missing"
+    assert "custom/Strata/engine/custom.json" in discovered_res.detail
 
 
 def test_default_sessions_and_strata_edge_errors(monkeypatch, tmp_path):

@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -24,6 +25,8 @@ from nuri.llm import thesis_interactive as ti
 
 CheckMode = Literal["scored", "interactive"]
 DEFAULT_STRATA_CONFIG = Path("llm/Strata/engine/strata-unsloth-ud-q4_k_xl.json")
+_STRATA_ASSET_FLAGS: frozenset[str] = frozenset({"--pack", "--native"})
+_SHELL_ASSIGN_RE = re.compile(r'^(dir|config)="([^"]+)"\s*$')
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,9 @@ def resolve_mode(mode: str, env: dict[str, str] | None = None) -> CheckMode:
 
 
 def _ollama_action(mode: CheckMode, code: str, model: str) -> str:
+    if code == "not_loopback":
+        return "config/llm_runtime.yaml 의 base_url 이 loopback(127.0.0.1/localhost)인지 확인"
+
     if mode == "scored":
         if code == "runtime_mismatch":
             return "config/llm_runtime.yaml 의 expected.version 갱신 + mini 에서 --canary 재등록 (#2116 절차)"
@@ -70,6 +76,16 @@ def _ollama_action(mode: CheckMode, code: str, model: str) -> str:
 
 def _check_ollama(cfg: dict[str, Any], *, mode: CheckMode, session: Any = None) -> RuntimeCheckResult:
     model = str(cfg.get("model", ""))
+    base_url = str(cfg.get("base_url", ""))
+    if not lc.is_loopback(base_url):
+        return RuntimeCheckResult(
+            ok=False,
+            mode=mode,
+            backend="ollama",
+            code="not_loopback",
+            detail=base_url,
+            action=_ollama_action(mode, "not_loopback", model),
+        )
     try:
         if session is not None:
             rt = lc.read_runtime(cfg, session)
@@ -103,6 +119,41 @@ def _check_ollama(cfg: dict[str, Any], *, mode: CheckMode, session: Any = None) 
         detail=f"{rt.version} ({rt.digest[:12]})",
         action="",
     )
+
+
+def _discover_strata_config(launcher: Path) -> Path:
+    """`~/.local/bin/strata` 의 `config=...` 선언을 우선 읽고 없으면 기본 경로를 쓴다."""
+    home = str(Path.home())
+    try:
+        text = launcher.read_text(errors="ignore")
+    except OSError:
+        return Path.home() / DEFAULT_STRATA_CONFIG
+    values: dict[str, str] = {}
+    for line in text.splitlines():
+        match = _SHELL_ASSIGN_RE.match(line.strip())
+        if match:
+            values[match.group(1)] = match.group(2)
+    raw_config = values.get("config")
+    if not raw_config:
+        return Path.home() / DEFAULT_STRATA_CONFIG
+    base_dir = values.get("dir", "").replace("$HOME", home)
+    resolved = raw_config.replace("$HOME", home).replace("$dir", base_dir)
+    return Path(resolved).expanduser()
+
+
+def _missing_strata_assets(data: dict[str, Any]) -> list[str]:
+    required: list[str] = []
+    tokenizer = data.get("tokenizer")
+    if isinstance(tokenizer, str) and tokenizer:
+        required.append(tokenizer)
+    args = data.get("args")
+    if isinstance(args, list):
+        for idx, item in enumerate(args):
+            if item in _STRATA_ASSET_FLAGS and idx + 1 < len(args):
+                target = args[idx + 1]
+                if isinstance(target, str) and target:
+                    required.append(target)
+    return [path for path in required if not Path(path).exists()]
 
 
 def _check_strata_config(config_path: Path) -> RuntimeCheckResult:
@@ -146,6 +197,16 @@ def _check_strata_config(config_path: Path) -> RuntimeCheckResult:
             detail=str(exe or ""),
             action="Strata 엔진 바이너리 경로 및 실행 권한 확인 (`strata status`)",
         )
+    missing_assets = _missing_strata_assets(data)
+    if missing_assets:
+        return RuntimeCheckResult(
+            ok=False,
+            mode="interactive",
+            backend="strata",
+            code="strata_assets_missing",
+            detail=", ".join(missing_assets),
+            action="개발 호스트의 Strata 모델 가중치·토크나이저 경로 확인 (`strata status`)",
+        )
     return RuntimeCheckResult(
         ok=True,
         mode="interactive",
@@ -184,7 +245,7 @@ def _check_strata(
             with requests.Session() as active:
                 health = _probe(active)
     except requests.ConnectionError:
-        config_path = strata_config_path if strata_config_path is not None else Path.home() / DEFAULT_STRATA_CONFIG
+        config_path = strata_config_path if strata_config_path is not None else _discover_strata_config(launcher)
         return _check_strata_config(config_path)
     except lc.LocalModelError as exc:
         return RuntimeCheckResult(
