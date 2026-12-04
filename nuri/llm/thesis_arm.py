@@ -108,6 +108,40 @@ class Argument(BaseModel):
     )
 
 
+class InteractiveAnalystReport(AnalystReport):
+    summary: str = Field(
+        min_length=1,
+        description="Explain how the cited observations support your interpretation and where the evidence is limited. No numbers.",
+    )
+
+
+class InteractiveArgument(Argument):
+    argument: str = Field(
+        min_length=1,
+        description=(
+            "Explain the inference from your cited evidence to your case. Address material contrary evidence and state "
+            "which assumptions or new observations would weaken your case. No numbers."
+        ),
+    )
+
+
+class InteractiveVerdict(tc.Verdict):
+    rationale: str = Field(
+        min_length=1,
+        description=(
+            "Explain why the cited evidence favors this rating, which counterargument matters most, and what evidence "
+            "could change the rating. No numbers."
+        ),
+    )
+
+
+INTERACTIVE_STAGE_MODELS: dict[type[BaseModel], type[BaseModel]] = {
+    AnalystReport: InteractiveAnalystReport,
+    Argument: InteractiveArgument,
+    tc.Verdict: InteractiveVerdict,
+}
+
+
 @dataclass
 class Stage:
     name: str
@@ -152,12 +186,16 @@ def _run_stage(
     extra_check,
     cfg: dict[str, Any],
     session: Any,
+    generate: Optional[Callable[..., dict[str, Any]]] = None,
 ) -> Stage:
+    if generate is not None and cfg.get("expected", {}).get("backend") == "strata":
+        model = INTERACTIVE_STAGE_MODELS[model]
+    generate = lc.generate if generate is None else generate
     schema = _schema(model, view)
     for _ in range(2):
         prompt = prompt_for(schema, st.errors or None)
         try:
-            rec = lc.generate(prompt, cfg=cfg, schema=schema, session=session)
+            rec = generate(prompt, cfg=cfg, schema=schema, session=session)
         except requests.RequestException as e:
             st.outcome, st.errors = f"transport:{type(e).__name__}", [f"transport: {type(e).__name__}"]
             return st
@@ -314,6 +352,8 @@ def _manager_prompt(ticker: str, debate: str, pairs: tc.View, memory: str = ""):
 def _manager_check(view: tc.View):
     def check(v: tc.Verdict) -> list[str]:
         # A 와 같은 판정 규칙 (근거 없는 쪽 · 둘 다 부족하면 Hold) — 주장 검증은 _run_stage 가 이미 했다
+        if isinstance(v, InteractiveVerdict):
+            v = v.model_copy(update={"rationale": ""})  # 본문은 이미 대화형 스키마로 검증했다.
         _, errors, _, _ = tc.check(v.model_dump_json(), view)
         return [e for e in errors if not e.startswith("claims[")]
 
@@ -334,10 +374,13 @@ def run_arm_b(
     memory: str = "",
     canary_checked: bool = False,
     progress: Optional[Callable[[dict[str, str]], None]] = None,
+    generate: Optional[Callable[..., dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """`memory` 는 `thesis_memory.past_context` 가 만든 기억 블록 — Research Manager 에 들어간다(원본은 Portfolio
     Manager). 실행 기록에 그대로 남고 해시가 run_hash 에 묶인다. 재생은 보관된 블록을 쓴다."""
     cfg = cfg if cfg is not None else lc.load_config()
+    if scored and generate is not None:
+        raise ValueError("scored runs require the registered generator")
     if scored and not canary_checked:
         lc.check_canary(cfg, session=session)
     full = tc.compact_view(packets["ticker"], packets["market"])
@@ -365,7 +408,14 @@ def run_arm_b(
             st.outcome = "absent"  # 이 역할의 근거가 하나도 없다 — 호출하지 않는다
         else:
             _run_stage(
-                st, AnalystReport, views[role], _analyst_prompt(role, ticker, views[role]), _analyst_check, cfg, session
+                st,
+                AnalystReport,
+                views[role],
+                _analyst_prompt(role, ticker, views[role]),
+                _analyst_check,
+                cfg,
+                session,
+                generate,
             )
         analysts[role] = st
         finish_stage(st)
@@ -395,6 +445,7 @@ def run_arm_b(
                     _side_check(side),
                     cfg,
                     session,
+                    generate,
                 )
             finish_stage(st)
             if infra():
@@ -421,6 +472,7 @@ def run_arm_b(
                     _manager_check(debate_view),
                     cfg,
                     session,
+                    generate,
                 )
             finish_stage(st)
             verdict = st.result if st.outcome == "ok" else None
@@ -477,6 +529,9 @@ def run_arm_b(
         }
         | {"calls": [c["content_hash"] for c in calls], "stages": {k: v["outcome"] for k, v in run["stages"].items()}}
     )
+    if cfg.get("expected", {}).get("backend") == "strata":
+        run["backend"] = "strata"
+        run["model"] = cfg["model"]
     return run
 
 
@@ -522,6 +577,30 @@ def _cutoff(packets: dict[str, Any]) -> datetime:
     return datetime.fromisoformat(packets["ticker"]["cutoff"])
 
 
+def _has_strata_calls(run: dict[str, Any], archive: Path) -> bool:
+    """초기 Strata 아카이브는 단계 호출 기록에만 백엔드를 남겼다."""
+    root = archive.resolve().parent.parent
+    for call in run.get("calls", []):
+        if not call.get("archive_path"):
+            continue
+        relative = Path(call["archive_path"])
+        path = (root / relative.parent.name / relative.name).resolve()
+        if not path.is_relative_to(root) or not path.is_file():
+            continue
+        try:
+            record = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        runtime = record.get("runtime") if isinstance(record, dict) else None
+        if (
+            isinstance(runtime, dict)
+            and record.get("content_hash") == call.get("content_hash")
+            and runtime.get("backend") == "strata"
+        ):
+            return True
+    return False
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     p = argparse.ArgumentParser(description="Run arms on one packet per ticker; prints aggregates per arm only.")
     src = p.add_mutually_exclusive_group(required=True)
@@ -551,6 +630,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.replay:
         for f in args.replay:
             saved = json.loads(f.read_text())
+            if saved["run"]["arm"] == "B" and (
+                saved["run"].get("backend") == "strata" or _has_strata_calls(saved["run"], f)
+            ):
+                print(f"refused: {f} requires Strata; this replay command uses Ollama", file=sys.stderr)
+                return 2
             if saved["run"].get("budget_tokens") != int(cfg["stage_prompt_budget_tokens"]):
                 print(f"refused: {f} was run with a different stage budget", file=sys.stderr)
                 return 2

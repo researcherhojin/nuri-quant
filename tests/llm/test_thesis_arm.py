@@ -131,6 +131,30 @@ def run_b(monkeypatch, packets, answers=None, cfg=CFG, **kw):
     return arm.run_arm_b("T0", packets, cfg=dict(cfg)), fake
 
 
+def test_scored_run_refuses_an_alternate_generator(packets):
+    fake = FakeGenerate()
+    with pytest.raises(ValueError, match="scored runs require the registered generator"):
+        arm.run_arm_b("T0", packets, cfg=CFG, scored=True, generate=fake)
+    assert fake.prompts == []
+
+
+def test_strata_accepts_longer_analysis_with_the_same_evidence_contract(packets):
+    argument = "The cited evidence supports the case under this assumption. " * 20
+    rationale = "The main counterargument depends on the cited observation. " * 15
+    fake = FakeGenerate(
+        {"bull": [BULL_OK | {"argument": argument}], "manager": [MANAGER_OK | {"rationale": rationale}]}
+    )
+    run = arm.run_arm_b("T0", packets, cfg=CFG | {"expected": {"backend": "strata"}, "model": "demo"}, generate=fake)
+
+    assert run["outcome"] == "verdict"
+    assert run["stages"]["researcher:bull"]["calls"] == run["stages"]["manager"]["calls"] == 1
+    assert "maxLength" not in fake.schemas["bull"]["properties"]["argument"]
+    assert "maxLength" not in fake.schemas["manager"]["properties"]["rationale"]
+    assert fake.schemas["bull"]["$defs"]["Claim"]["properties"]["evidence_id"]["enum"]
+    assert arm.Argument.model_json_schema()["properties"]["argument"]["maxLength"] < len(argument)
+    assert arm.tc.Verdict.model_json_schema()["properties"]["rationale"]["maxLength"] < len(rationale)
+
+
 class TestRoles:
     def test_the_four_role_views_cover_exactly_the_full_view(self, packets):
         full = tc.compact_view(packets["ticker"], packets["market"])
@@ -568,6 +592,40 @@ class TestCli:
         fake.prompts.clear()
         assert arm.main(["--replay", str(path)]) == 0
         assert "ARCHIVED MEMORY" in dict(fake.prompts)["manager"]
+
+    @pytest.mark.parametrize("legacy", [False, True])
+    def test_ollama_replay_refuses_strata_records(self, monkeypatch, packets, tmp_path, capsys, legacy):
+        cfg = dict(CFG, archive_dir=str(tmp_path))
+        strata_cfg = cfg | {"expected": {"backend": "strata"}, "model": "demo"}
+        fake = FakeGenerate()
+
+        def generate(prompt, **kwargs):
+            record = fake(prompt, **kwargs)
+            record["runtime"] = {"backend": "strata"}
+            record["archive_path"] = str(lc._archive(record, cfg))
+            return record
+
+        run = arm.run_arm_b("T0", packets, cfg=strata_cfg, generate=generate)
+        assert (run["backend"], run["model"]) == ("strata", "demo")
+        if legacy:
+            del run["backend"], run["model"]
+            unrelated = tmp_path / "calls"
+            unrelated.mkdir()
+            invalid = unrelated / "invalid.json"
+            invalid.write_text("broken JSON")
+            ollama = unrelated / "ollama.json"
+            ollama.write_text(json.dumps({"runtime": {"backend": "ollama"}, "content_hash": "other"}))
+            run["calls"][:0] = [
+                {"archive_path": str(unrelated / "missing.json"), "content_hash": "other"},
+                {"archive_path": str(invalid), "content_hash": "other"},
+                {"archive_path": str(ollama), "content_hash": "other"},
+            ]
+        path = tc.archive(run, packets, cfg)
+        monkeypatch.setattr(lc, "load_config", lambda: cfg)
+        monkeypatch.setattr(lc, "generate", lambda *a, **kw: pytest.fail("Strata record reached Ollama"))
+
+        assert arm.main(["--replay", str(path)]) == 2
+        assert "requires Strata" in capsys.readouterr().err
 
     def test_replay_runs_the_archived_arm_and_refuses_another_budget(self, monkeypatch, packets, tmp_path, capsys):
         cfg = dict(CFG, archive_dir=str(tmp_path))

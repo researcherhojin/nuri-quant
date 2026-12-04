@@ -20,8 +20,9 @@ requires review. The result card is never green merely because a rating exists.
 ## Open the saved evidence
 
 Copy the command from the final card and run it in the repository on the machine
-that performed the analysis. The default remote interactive path executes on the
-development machine, rather than the production pilot model host.
+that performed the analysis. The default interactive path uses local Strata
+on the development machine. See [local thesis modes](RESEARCH_BRIEFING.md#local-thesis-modes)
+for runtime details.
 
 ```bash
 uv run python -m nuri.agents.discord.thesis_report --ticker DEMO --run aaaaaaaaaaaaaaaa --open
@@ -32,6 +33,10 @@ saved JSON archive under the configured `archive_dir/runs` directory and writes 
 private HTML sibling. It does not refresh prices, call a model, change the JSON
 archive, or write to the ledger. Without `--open`, it prints the generated file
 path. A missing archive or mismatched full hash fails with exit code 2.
+Use this viewer to inspect a Strata run. The Ollama `thesis_arm --replay` command
+rejects archives identified as Strata runs with exit code 2. New run archives
+record the backend and model. Older Strata run archives need their associated
+call records for backend identification.
 
 The local view shows the saved rationale, supporting and opposing claims,
 stage gaps, detailed reports, and recorded input cutoffs and observation times.

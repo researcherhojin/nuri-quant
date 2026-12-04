@@ -6,6 +6,7 @@ event_classifier tests live in tests/llm/test_event_classifier.py.
 """
 
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass
 from unittest.mock import MagicMock, patch
 
@@ -28,6 +29,65 @@ def db_path(tmp_path, monkeypatch):
     init_db(path)
     monkeypatch.setattr(db_mod, "DB_PATH", path)
     return path
+
+
+@pytest.fixture(autouse=True)
+def _without_local_strata(monkeypatch, tmp_path):
+    from nuri.llm import strata_client
+
+    monkeypatch.setattr(strata_client, "launcher", lambda: tmp_path / "strata")
+
+
+@pytest.mark.parametrize(("role", "backend"), [("", "strata"), ("production", "ollama")])
+def test_report_backend_respects_host_role(monkeypatch, tmp_path, role, backend):
+    from nuri.llm import report
+
+    launcher = tmp_path / "strata"
+    launcher.touch(mode=0o700)
+    monkeypatch.setattr(report.strata, "launcher", lambda: launcher)
+    monkeypatch.setenv("NURI_ROLE", role)
+    monkeypatch.setattr(report, "LLAMA_MODEL_PATH", "")
+    monkeypatch.setattr(report, "OLLAMA_HOST", "http://127.0.0.1:11434")
+    context = MagicMock(gate_score=1.0)
+    monkeypatch.setattr(report, "gather_context", lambda db_path=None: context)
+    monkeypatch.setattr(report, "format_prompt", lambda ctx: "synthetic context")
+    monkeypatch.setattr(report, "validate_output", lambda text, ctx: MagicMock(warnings=[], hallucinated_tickers=[]))
+    with (
+        patch.object(report, "_generate_strata", return_value="strata report") as strata_mock,
+        patch.object(report, "_generate_ollama", return_value="ollama report") as ollama_mock,
+    ):
+        result = report.generate_llm_report()
+    assert result["report"].startswith(f"{backend} report")
+    selected, other = (strata_mock, ollama_mock) if backend == "strata" else (ollama_mock, strata_mock)
+    selected.assert_called_once_with("synthetic context")
+    other.assert_not_called()
+
+
+def test_report_uses_local_ollama_after_strata_startup_failure(monkeypatch):
+    from nuri.llm import report
+
+    monkeypatch.setattr(report, "_use_strata", lambda: True)
+    with (
+        patch.object(report.strata, "server", side_effect=report.lc.LocalModelError("strata_load", 503)),
+        patch.object(report, "_generate_ollama", return_value="ollama report") as ollama,
+    ):
+        assert report.generate_local_text("synthetic context") == "ollama report"
+    ollama.assert_called_once_with("synthetic context")
+
+
+@pytest.mark.parametrize(("finish", "expected"), [("stop", "strata report"), ("length", "")])
+def test_strata_report_requires_complete_output(finish, expected, caplog):
+    from nuri.llm import report
+
+    session = object()
+    completion = {"choices": [{"finish_reason": finish, "message": {"content": " strata report "}}]}
+    with (
+        patch.object(report.strata, "server", return_value=nullcontext(session)),
+        patch.object(report.strata, "complete", return_value=({}, {}, completion)) as complete,
+    ):
+        assert report._generate_strata("synthetic context") == expected
+    complete.assert_called_once_with(session, "synthetic context", limit=2000, temperature=0.3, timeout=300)
+    assert ("length" in caplog.text) == (finish == "length")
 
 
 @pytest.fixture(autouse=True)

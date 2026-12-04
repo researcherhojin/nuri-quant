@@ -530,13 +530,15 @@ def _synthesize_retro_llm(
     public_features: dict[str, Any],
     enriched: list[tuple[dict[str, Any], Optional[float]]],
 ) -> list[str]:
-    """Ollama(local-only by design, STRATEGY §4.4.3) 로 유사-과거 패턴에서 정성 교훈 합성.
+    """로컬 모델로 유사 과거 패턴에서 정성 교훈을 합성한다(STRATEGY §4.4.3).
 
-    OLLAMA_HOST 미설정/비-localhost/실패 시 [] — LLM 의존 없이 caller 가 graceful degrade.
+    Strata나 localhost Ollama를 사용할 수 없거나 생성에 실패하면 []를 반환한다.
     `public_features` 와 `enriched` 는 caller 가 **시장지표(VIX/F&G/regime/SPY)만** 담아
     전달한다. 개인 보유/PnL/account 는 절대 포함 금지 (egress 경계).
     """
-    if not _ollama_host_is_local():
+    from nuri.llm.report import _use_strata, generate_local_text
+
+    if not _use_strata() and not _ollama_host_is_local():
         return []
     # EGRESS BOUNDARY — prompt 에는 시장-레벨 지표만. enriched/public_features 는
     # caller 가 이미 public 필드로 projection 한 dict (개인 보유/PnL 미포함).
@@ -555,9 +557,7 @@ def _synthesize_retro_llm(
         "위 데이터 패턴에서 다음에 비슷한 상황이 오면 참고할 교훈 2-3개를 한 줄씩 한국어로. 일반론 금지, 이 데이터 기반으로만."
     )
     try:
-        from nuri.llm.report import _generate_ollama
-
-        raw = _generate_ollama(prompt)
+        raw = generate_local_text(prompt)
     except Exception:  # noqa: BLE001 — LLM 실패는 retro 를 막지 않음
         logger.warning("retro LLM 합성 실패", exc_info=True)
         return []
@@ -578,7 +578,7 @@ def _generate_retro_lessons(
     """#596 Phase 3 — 오늘과 유사했던 과거 + 그때 전방 결과 → 교훈.
 
     find_similar_days(cosine) 로 유사일 k개 → 각 SPY 7d 전방 수익률 enrich →
-    결정론적 요약(항상 가능) + Ollama 정성 합성(선택). 유사일 0건이면 [].
+    결정론적 요약(항상 가능) + 로컬 모델 정성 합성(선택). 유사일 0건이면 [].
     """
     from nuri.core.db import find_similar_days
 

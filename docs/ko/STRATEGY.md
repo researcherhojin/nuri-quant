@@ -85,7 +85,7 @@ Maintainer note: 이 파일은 `CLAUDE.md` 에서 import 되지 않고 "load on 
 | 선택 | 이유 |
 |------|------|
 | SQLite (not Postgres) | 별도 서버 불필요. WAL 모드 동시 읽기. `tmp_path` 테스트 격리. |
-| **Hybrid LLM stack** | 공개 RSS 분류 → OpenAI `gpt-6-luna`(Tier 0). 포트폴리오 리포트(Tier 2)는 **로컬 전용**, 사용자 narrative(Tier 1)의 외부 전송은 미허용. 대화형·리포트 추론은 요청 시 실행하며, 정시 thesis 파일럿(#1964)은 별도 로컬 연구 작업이다. Strata 질의응답과 Ollama 다단계 경로는 구분한다. 둘 다 매매 합의의 로컬 LLM 입력이 아니며 파일럿 가동은 투자 기여 입증이 아니다. sovereignty (§4.4)는 불변. 상세 §4.4.3. |
+| **Hybrid LLM stack** | 공개 RSS 분류 → OpenAI `gpt-6-luna`(Tier 0). 포트폴리오 리포트(Tier 2)는 **로컬 전용**, 사용자 narrative(Tier 1)의 외부 전송은 미허용. 대화형·리포트 추론은 요청 시 실행하며, 정시 thesis 파일럿(#1964)은 별도 로컬 연구 작업이다. [로컬 thesis 모드](RESEARCH_BRIEFING.md#로컬-thesis-모드)는 질의응답 도구, 대화형 B 팔, 채점 파일럿을 다룬다. 매매 합의에는 로컬 LLM 출력이 들어가지 않는다. 투자 기여는 파일럿에서 별도로 측정한다. sovereignty (§4.4)는 불변. 상세 §4.4.3. |
 | yfinance | 무료 데이터. openbb 는 #1477 로 제거 — 하한 override 가 정확 핀을 지워 7일간 무신호로 죽어 있었고 yfinance 단독으로 결손 없음. |
 | GitHub Actions | 오픈소스 무료. lint + test + coverage + security 자동화. |
 
@@ -417,7 +417,7 @@ PR 전에 확인한다.
 
 | 항목 | 기준 | 현재 |
 |---|---|---|
-| Backend tests | Codecov project 1%p threshold vs `target: auto` — required 아님, 보고만 (목표 ≥ 95%) | 10,066 tests, 467 files (statement coverage **100%**, branch coverage **100%**; fast suite 9,606 passed / 0 skipped, `make test-fast`, 2026-10-28) |
+| Backend tests | Codecov project 1%p threshold vs `target: auto` — required 아님, 보고만 (목표 ≥ 95%) | 10,096 tests, 468 files (statement coverage **100%**, branch coverage **100%**; fast suite 9,606 passed / 0 skipped, `make test-fast`, 2026-10-28) |
 | Frontend tests | 목표 ≥ 90% | 1,487 tests, 118 files (2026-12-01 로컬 Vitest 실행 · [2026-11-23 main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551513)) |
 | E2E | 핵심 flow | 10 spec files · 93 Playwright tests (`playwright test --list`, 2026-10-12) |
 | CI | 필수 | lint + test + coverage + security + privacy |
@@ -545,7 +545,7 @@ Commit message 스캔 (PR #202 방지):
 3. **판단에 기여하지 않는다** — 판정은 LLM 을 쓰지 않고 리포트는 서술이다. 운영에서는 플래그가
    주석이라 이미 차단돼 있었다.
 
-리포트는 로컬 백엔드(llama.cpp → localhost Ollama)로만 생성하고, 없으면 설정 안내를 낸다. 게이트웨이는
+리포트는 [로컬 백엔드](RESEARCH_BRIEFING.md#로컬-thesis-모드)로 생성하며, 로컬 생성에 실패하면 설정 안내를 표시한다. 게이트웨이는
 `data_tier="tier0"` 외에는 SDK 생성 전에 거부한다. 판정: Codex(`gpt-6.1-sol`) 와 Claude 교차 검토가 일치했다.
 **Test:** `tests/llm/test_report.py::TestGenerateLLMReportFallbackChain::test_portfolio_report_never_reaches_the_external_gateway`,
 `tests/llm/test_openai_client.py::TestChatTextTierGate::test_tier2_is_refused_even_with_the_old_zdr_flag`.

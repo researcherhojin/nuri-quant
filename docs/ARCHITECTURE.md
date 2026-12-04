@@ -122,7 +122,7 @@ python -m nuri.quant.validation.alpha_archive data/backups/adjudications/2027-06
 Verdicts are rule-based: the agents, the consensus and the decision record call no LLM. One input and three side features can involve one, always through the logged gateway `nuri/llm/openai_client.py` or a local model:
 
 - **Macro headline classification.** The `macro_news` collector classifies headlines with an external model when `OPENAI_API_KEY` is set (regex fallback; `NURI_DISABLE_EXTERNAL_LLM=1` turns it off) and writes the result to `macro_events`. Those categories reach the Korean-market agent, the event component of the macro score, and the special-regime check.
-- **Ticker research briefings** ([`docs/RESEARCH_BRIEFING.md`](RESEARCH_BRIEFING.md)), the optional **portfolio report** on a local Ollama model, and the post-market brief's optional local-model **lessons** from similar past sessions do not feed the recommendation pipeline.
+- **Ticker research briefings** ([`docs/RESEARCH_BRIEFING.md`](RESEARCH_BRIEFING.md)), the optional **portfolio report** on a local model, and the post-market brief's optional local-model **lessons** from similar past sessions do not feed the recommendation pipeline.
 
 ### Manual research path
 
@@ -401,7 +401,7 @@ Configured in `.env` (see `.env.example`) unless noted otherwise. Every key is o
 
 - `OPENAI_API_KEY`: the external gateway (`nuri/llm/openai_client.py`): macro headline classification and research briefings
 - `NURI_DISABLE_EXTERNAL_LLM`: set to `1` to turn the external gateway off; callers fall back
-- `OLLAMA_HOST` / `OLLAMA_MODEL`: LLM report via a local Ollama server (an unset `OLLAMA_HOST` disables it, and a set value must point to localhost; `OLLAMA_MODEL` defaults to `gemma4:26b-a4b-it-qat`)
+- `OLLAMA_HOST` / `OLLAMA_MODEL`: local Ollama backend for LLM reports. `OLLAMA_HOST` must point to localhost and enables this backend when set. `OLLAMA_MODEL` defaults to `gemma4:26b-a4b-it-qat`. See [local thesis modes](RESEARCH_BRIEFING.md#local-thesis-modes) for backend selection.
 - `LLAMA_MODEL_PATH`, `NURI_LLM_LOCAL_URL`, `NURI_LLM_LOCAL_MODEL`, `NURI_LLM_CODEX_MODEL`: local-model and consult tooling
 
 **API and dashboard**
@@ -538,7 +538,7 @@ data/
 
 ## Testing
 
-10,066 backend tests across 467 files (collection) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-01, main CI ran 1,487 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053889) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053549) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
+10,096 backend tests across 468 files (collection) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-01, main CI ran 1,487 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053889) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053549) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
 
 Tests run with `pytest-xdist`. The fast CI shards use `-n 8 --dist worksteal` because the suite is wait-bound (2x oversubscription on 4-core runners, #1414); the slow shards and local runs keep `-n auto`. In CI, tests marked `@pytest.mark.slow` run only in the slow shards of `main` runs, push or the catch-up's dispatch (#1812) (PR CI and `make test-fast` use `-m "not slow and not integration"`; locally `make test` includes them and `make test-slow` selects them), and tests marked `integration` are deselected by default (`addopts`) because they call real services.
 

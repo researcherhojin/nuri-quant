@@ -2,7 +2,7 @@
 
 *English (official) edition: [../RESEARCH_BRIEFING.md](../RESEARCH_BRIEFING.md)*
 
-기준일: 2026-10-28. 이 문서가 설명하는 구현은 `main` 에 머지돼 있다.
+공개 브리핑 구현은 2026-10-28 기준 `main`에 머지됐다. 로컬 thesis 절은 2026-12-04 개발 작업트리에서 점검한 Strata 연동을 설명한다.
 투자 규칙과 외부 송신 정책의 정본은 [STRATEGY](STRATEGY.md), 실행 구조는 [ARCHITECTURE](ARCHITECTURE.md)다.
 
 ## 화면과 데이터의 경계
@@ -96,9 +96,9 @@ v9는 단순 항목 나열을 줄이고 근거에서 실적·비용·현금흐�
 | 모드 | 진입점 | 런타임과 출력 |
 |---|---|---|
 | 기존 질의응답 | `make thesis ticker=TEST`, `/nuri-thesis` | `thesis_query.py` → `llm_consult.py --local-only`; 기본 로컬 Strata, 비공개 Markdown archive |
-| Discord 대화형 | `/thesis ticker:TEST` → `make thesis-remote` | Mini 가 개발 호스트의 `make thesis-progress` 로 위임; 비채점 로컬 Ollama B 팔, 진행 스레드와 허용 목록 최종 카드. 런타임 버전은 `config/llm_interactive.yaml` 에 명시하며, 채점 파일럿은 `config/llm_runtime.yaml` 의 버전·digest 계약을 별도로 유지 |
-| 정시 파일럿 | `thesis_pilot` scheduler job | 운영 호스트의 로컬 채점 실행, 고정 소스 트리와 실험 가드; 운영 thesis 원장 |
-| 리포트와 회고 교훈 | `report.py` Ollama 백엔드 | 로컬 Ollama; 요청에 `config/llm_runtime.yaml` 의 `report.num_ctx` 를 명시(#1960) |
+| Discord 대화형 | `/thesis ticker:TEST` → `make thesis-remote` | Mini 가 개발 호스트의 `make thesis-progress` 로 위임; `config/llm_interactive.yaml` 로 선택하는 비채점 로컬 Strata B 팔, 진행 스레드와 허용 목록 최종 카드 |
+| 정시 파일럿 | `thesis_pilot` scheduler job | 운영 호스트의 로컬 Ollama 채점. 런타임 버전과 모델 digest는 `config/llm_runtime.yaml` 에 고정하며, 결과는 운영 thesis 원장에 기록 |
+| 리포트와 회고 교훈 | `report.py` | 포트폴리오 리포트는 설정된 llama.cpp를 먼저 시도한다. 이후 두 경로 모두 비운영 호스트에 실행 가능한 Strata 실행기가 있으면 Strata를 우선하고, 필요하면 로컬 Ollama를 사용한다. Ollama는 `config/llm_runtime.yaml` 의 `report.num_ctx` 를 사용한다(#1960). |
 
 대화형 핸들러는 즉시 defer 하고 분석가·강세/약세 연구자·종합 판정 단계를 스레드에 게시한다.
 subprocess 제한은 `config/llm_runtime.yaml` 의 `interactive.timeout_s`(현재 3,600초)다.
@@ -112,8 +112,9 @@ subprocess 제한은 `config/llm_runtime.yaml` 의 `interactive.timeout_s`(현�
 `thesis_remote.sh` 는 최신 replica DB 를 고르지만 replica 가 없으면 경고 후 개발 DB 로 fallback 한다.
 따라서 실행 완료만으로 자료의 신선도를 입증할 수 없다.
 
-로컬 client 는 생성 전에 loopback endpoint·로컬 모델 식별·등록 런타임·prompt budget 을 검증한다. 대화형 CLI 는 채점 런타임 설정의 복사본에만 별도 버전 pin 을 적용해 채점 파일럿의 버전과 모델 digest 를 보존한다. 대화형 pin 갱신도 검토된 설정 변경이다.
-loopback 주소만으로 로컬 실행이 보장되지는 않는다. 모델 가드는 remote/cloud 또는 미등록 모델을 거부한다.
+대화형 CLI는 채점 런타임 설정의 복사본에 백엔드 선택을 적용한다. Strata 클라이언트는 환경 프록시를 사용하지 않고 고정 loopback 주소에서 등록 모델과 컨텍스트 한도를 확인하며, 각 단계에 구조화 JSON을 요청한다. 기존 서버에 모델이 올라와 있지 않으면 `POST /load`를 호출해 준비 상태를 다시 확인한다. 클라이언트가 직접 시작한 서버만 종료한다. [Strata 서빙 공식 문서](https://github.com/Niko1221/Strata/blob/main/docs/DETAILS.md)
+
+대화형 설정에 Ollama 버전을 명시하면 기존 Ollama 경로를 선택한다. Ollama 모델 가드는 원격·클라우드·미등록 모델을 거부한다.
 외부 모델 fallback 은 없다. 파일럿 활성화는 `config/thesis_pilot.yaml`, 선언 지문은
 `config/thesis_freeze.yaml`, 스케줄은 `nuri/scheduler.py` 가 정본이다. 선언된 팔·근거 패킷(`P`: `evidence.py`·`live_news.py`·`yahoo_news.py`·`config/evidence.yaml`)·런타임 변경은 문서 수정이 아니다.
 실험에 등록된 마지막 동결일 이후에는 신규 코호트를 건너뛰며 실패 기록을 만들지 않는다. 기존 코호트의 정산 상태는 파일럿 보고서에서 확인한다.
@@ -123,12 +124,12 @@ loopback 주소만으로 로컬 실행이 보장되지는 않는다. 모델 가�
 인자는 임의 효과크기 대신 별도로 사전등록한 프로토콜을 따라야 한다.
 
 회귀 검증: `tests/agents/test_discord_bot_handlers.py`, `tests/agents/test_thesis_stream.py`,
-`tests/llm/test_thesis_interactive.py`, `tests/llm/test_local_model_guard.py`, `tests/llm/test_thesis_freeze.py`,
+`tests/llm/test_thesis_interactive.py`, `tests/llm/test_strata_client.py`, `tests/llm/test_local_model_guard.py`, `tests/llm/test_thesis_freeze.py`,
 `tests/llm/test_thesis_pilot.py`. 소프트웨어 완료와 투자 효과 검증은 별개다.
 
 ## 검증 기록
 
-2026-10-08 수행 기록이다.
+### 공개 브리핑 (2026-10-08)
 
 | 검사 | 관측 결과 |
 |---|---|
@@ -138,6 +139,12 @@ loopback 주소만으로 로컬 실행이 보장되지는 않는다. 모델 가�
 실제 호출은 해당 모델과 스키마가 그 시점에 수용됐다는 증거다. 모든 종목의 근거 확보,
 생성 품질·성공률을 보장하지 않는다. 새로운 변경 뒤에는 다시 검증한다.
 개인 계좌·수량·가격·손익·스크린샷·원격 호스트명은 이 문서와 테스트 근거에 기록하지 않는다.
+
+### 로컬 Strata (2026-12-04)
+
+개발 맥북에서 합성 근거와 실행 중인 Strata 모델로 대화형 CLI를 돌렸다. 7단계가 재시도 없이 36.5초에 완료됐다. Ollama 재생 명령은 저장된 Strata 기록을 종료 코드 2로 거부했다. 포트폴리오 리포트는 6.0초에 생성됐고 경고 없이 출력 검증을 통과했다.
+
+확인 범위는 로컬 CLI와 리포트 생성이다. Discord 전송과 운영 원장 기록 없이 실행했다. 모델 로드와 로컬 Ollama 대체 경로는 회귀 테스트로 확인했다.
 
 ## 알려진 한계
 

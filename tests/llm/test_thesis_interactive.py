@@ -1,11 +1,13 @@
 """#1965: 단계 이벤트에는 허용 필드만 있으며 인터랙티브 실행은 원장을 쓰지 않는다."""
 
 import json
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
 
 from nuri.llm import local_client as lc
+from nuri.llm import strata_client as strata
 from nuri.llm import thesis_arm as arm
 from nuri.llm import thesis_interactive as cli
 from nuri.llm.thesis_events import PREFIX, STAGES, public_event
@@ -67,10 +69,13 @@ def test_cli_only_emits_allowlisted_events(monkeypatch, packets, tmp_path, capsy
     fake = FakeGenerate()
 
     def generate(prompt, **kwargs):
-        assert kwargs["cfg"]["expected"]["version"] == "0.40.19"
+        assert kwargs["cfg"]["expected"] == {"backend": "strata"}
+        assert kwargs["cfg"]["model"] == strata.MODEL
         return fake(prompt, **kwargs)
 
-    monkeypatch.setattr(lc, "generate", generate)
+    monkeypatch.setattr(strata, "server", nullcontext)
+    monkeypatch.setattr(strata, "generate", generate)
+    monkeypatch.setattr(lc, "generate", lambda *a, **kw: pytest.fail("interactive Ollama call"))
     monkeypatch.setattr(cli.tc, "build_packets", lambda ticker, db_path=None: packets)
     monkeypatch.setattr(arm.ledger, "record_run", lambda *a, **kw: pytest.fail("interactive ledger write"))
     assert cli.main(["--ticker", "TEST"]) == 0
@@ -81,7 +86,30 @@ def test_cli_only_emits_allowlisted_events(monkeypatch, packets, tmp_path, capsy
     assert cfg["expected"]["version"] == "0.40.11"
 
 
+def test_cli_supports_explicit_interactive_ollama_pin(monkeypatch, packets, tmp_path, capsys):
+    pin = tmp_path / "interactive.yaml"
+    pin.write_text('version: "0.40.19"\n')
+    interactive_config = cli.interactive_config
+    cfg = dict(CFG, archive_dir=str(tmp_path), expected={"version": "0.40.18", "digest": "test"})
+    monkeypatch.setattr(lc, "load_config", lambda: cfg)
+    monkeypatch.setattr(cli, "interactive_config", lambda c: interactive_config(c, pin))
+    monkeypatch.setattr(cli.tc, "build_packets", lambda ticker, db_path=None: packets)
+    monkeypatch.setattr(strata, "server", lambda: pytest.fail("legacy config launched Strata"))
+    fake = FakeGenerate()
+
+    def generate(prompt, **kwargs):
+        assert kwargs["cfg"]["expected"]["version"] == "0.40.19"
+        return fake(prompt, **kwargs)
+
+    monkeypatch.setattr(lc, "generate", generate)
+    assert cli.main(["--ticker", "TEST"]) == 0
+    assert len(fake.prompts) == 7
+    result = capsys.readouterr().out.splitlines()[-1]
+    assert json.loads(result[len(PREFIX) :])["outcome"] == "verdict"
+
+
 def test_error_text_is_archived_and_never_emitted(monkeypatch, packets, tmp_path, capsys):
+    monkeypatch.setattr(strata, "server", nullcontext)
     monkeypatch.setattr(
         lc,
         "load_config",
@@ -101,6 +129,7 @@ def test_error_text_is_archived_and_never_emitted(monkeypatch, packets, tmp_path
 
 @pytest.mark.parametrize("outcome,expected,rc", [("review_model", "review", 0), ("transport:Timeout", "failed", 1)])
 def test_review_and_failure_remain_distinct(monkeypatch, packets, tmp_path, capsys, outcome, expected, rc):
+    monkeypatch.setattr(strata, "server", nullcontext)
     monkeypatch.setattr(
         lc,
         "load_config",
@@ -191,7 +220,9 @@ def test_interactive_pin_preserves_scored_runtime_and_digest(monkeypatch, tmp_pa
     scored = lc.load_config()
     original = deepcopy(scored)
     hashes = thesis_freeze.current_hashes(scored)
-    interactive = cli.interactive_config(scored)
+    path = tmp_path / "legacy.yaml"
+    path.write_text('version: "0.40.19"\n')
+    interactive = cli.interactive_config(scored, path)
     assert interactive["expected"]["version"] == "0.40.19"
     assert interactive["expected"]["digest"] == scored["expected"]["digest"]
     assert interactive["base_url"] == scored["base_url"]

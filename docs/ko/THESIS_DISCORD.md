@@ -20,7 +20,8 @@ Hold 는 중립 또는 **근거 부족**일 수 있다. REVIEW 는 유효한 판
 ## 저장된 근거 열기
 
 최종 카드의 명령을 복사해 실제 분석이 실행된 단말의 저장소에서 실행한다.
-기본 원격 대화형 경로는 운영 파일럿 모델 호스트가 아닌 개발 단말에서 실행된다.
+기본 대화형 경로는 개발 단말의 로컬 Strata를 사용한다. 런타임 세부 사항은
+[로컬 thesis 모드](RESEARCH_BRIEFING.md#로컬-thesis-모드)를 참조한다.
 
 ```bash
 uv run python -m nuri.agents.discord.thesis_report --ticker DEMO --run aaaaaaaaaaaaaaaa --open
@@ -31,6 +32,9 @@ uv run python -m nuri.agents.discord.thesis_report --ticker DEMO --run aaaaaaaaa
 가격 갱신, 모델 호출, JSON 원본 수정, 원장 쓰기는 수행하지 않는다.
 `--open` 을 생략하면 생성된 파일 경로를 출력한다. 원본이 없거나 전체 해시가
 일치하지 않으면 종료 코드 2로 실패한다.
+Strata 기록은 이 뷰어에서 열 수 있다. Ollama용 `thesis_arm --replay` 명령은
+Strata 실행으로 식별된 기록을 종료 코드 2로 거부한다. 새 실행 기록에는
+백엔드와 모델을 저장한다. 초기 Strata 기록을 식별하려면 당시 단계별 호출 기록이 필요하다.
 
 로컬 화면에는 저장된 판정 근거, 강세·약세 주장, 단계 누락, 상세 보고서,
 입력 기준 시점과 관측 시간이 나온다. 누락된 정보는 명시하며 최신 자료로
