@@ -239,6 +239,54 @@ def test_interactive_ollama_pin_and_invalid_config(tmp_path):
     assert invalid.code == "interactive_config_invalid"
 
 
+def test_ollama_action_covers_all_codes_and_modes():
+    assert "llm_runtime.yaml" in rc._ollama_action("scored", "unexpected_code", "gemma4")
+    assert "ollama pull" in rc._ollama_action("interactive", "model_missing", "gemma4")
+    assert "11434" in rc._ollama_action("interactive", "ollama_unreachable", "gemma4")
+    assert "llm_interactive.yaml" in rc._ollama_action("interactive", "unexpected_code", "gemma4")
+
+
+def test_default_sessions_and_strata_edge_errors(monkeypatch, tmp_path):
+    rt_path = _write_runtime_yaml(tmp_path)
+    inter_path = _write_interactive_yaml(tmp_path, "backend: strata\n")
+    launcher = _make_executable(tmp_path / "strata")
+
+    ollama_ctx = MagicMock(spec=requests.Session)
+    ollama_ctx.__enter__.return_value = _ollama_session()
+    monkeypatch.setattr(lc, "_session", lambda: ollama_ctx)
+    assert rc.check_runtime_status(mode="scored", runtime_path=rt_path).ok is True
+
+    invalid_json = tmp_path / "invalid.json"
+    invalid_json.write_text("{not-json")
+    session_cls = requests.Session
+    strata_ctx = MagicMock(spec=session_cls)
+    strata_ctx.__enter__.return_value = strata_ctx
+    strata_ctx.get.side_effect = requests.ConnectionError("stopped")
+    monkeypatch.setattr(rc.requests, "Session", lambda: strata_ctx)
+
+    bad_json = rc.check_runtime_status(
+        mode="interactive",
+        runtime_path=rt_path,
+        interactive_path=inter_path,
+        launcher_path=launcher,
+        strata_config_path=invalid_json,
+    )
+    assert bad_json.ok is False
+    assert bad_json.code == "strata_config_invalid"
+
+    timeout_session = MagicMock(spec=session_cls)
+    timeout_session.get.side_effect = requests.Timeout("slow")
+    timed_out = rc.check_runtime_status(
+        mode="interactive",
+        runtime_path=rt_path,
+        interactive_path=inter_path,
+        session=timeout_session,
+        launcher_path=launcher,
+    )
+    assert timed_out.ok is False
+    assert timed_out.code == "strata_health"
+
+
 def test_cli_json_and_text_output(monkeypatch, capsys):
     ok_result = rc.RuntimeCheckResult(
         ok=True, mode="interactive", backend="strata", code="ok", detail="stopped (ready)", action=""
@@ -249,6 +297,9 @@ def test_cli_json_and_text_output(monkeypatch, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["ok"] is True
     assert payload["backend"] == "strata"
+
+    assert rc.main(["--mode", "interactive"]) == 0
+    assert "runtime: ok (interactive/strata: stopped (ready))" in capsys.readouterr().out
 
     fail_result = rc.RuntimeCheckResult(
         ok=False,
@@ -264,4 +315,13 @@ def test_cli_json_and_text_output(monkeypatch, capsys):
     captured = capsys.readouterr()
     assert "refused: model_missing: gemma4:26b-a4b-it-qat" in captured.err
     assert "action: ollama pull gemma4:26b-a4b-it-qat" in captured.err
+
+    fail_no_action = rc.RuntimeCheckResult(
+        ok=False, mode="scored", backend="ollama", code="unknown", detail="err", action=""
+    )
+    monkeypatch.setattr(rc, "check_runtime_status", lambda **_kwargs: fail_no_action)
+    assert rc.main(["--mode", "scored"]) == 2
+    captured_no_action = capsys.readouterr()
+    assert "refused: unknown: err" in captured_no_action.err
+    assert "action:" not in captured_no_action.err
     assert lc.CONFIG_PATH == Path("config/llm_runtime.yaml")
