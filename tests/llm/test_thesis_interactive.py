@@ -86,6 +86,28 @@ def test_cli_only_emits_allowlisted_events(monkeypatch, packets, tmp_path, capsy
     assert cfg["expected"]["version"] == "0.40.11"
 
 
+def test_cli_supports_explicit_interactive_ollama_pin(monkeypatch, packets, tmp_path, capsys):
+    pin = tmp_path / "interactive.yaml"
+    pin.write_text('version: "0.40.19"\n')
+    interactive_config = cli.interactive_config
+    cfg = dict(CFG, archive_dir=str(tmp_path), expected={"version": "0.40.18", "digest": "test"})
+    monkeypatch.setattr(lc, "load_config", lambda: cfg)
+    monkeypatch.setattr(cli, "interactive_config", lambda c: interactive_config(c, pin))
+    monkeypatch.setattr(cli.tc, "build_packets", lambda ticker, db_path=None: packets)
+    monkeypatch.setattr(strata, "server", lambda: pytest.fail("legacy config launched Strata"))
+    fake = FakeGenerate()
+
+    def generate(prompt, **kwargs):
+        assert kwargs["cfg"]["expected"]["version"] == "0.40.19"
+        return fake(prompt, **kwargs)
+
+    monkeypatch.setattr(lc, "generate", generate)
+    assert cli.main(["--ticker", "TEST"]) == 0
+    assert len(fake.prompts) == 7
+    result = capsys.readouterr().out.splitlines()[-1]
+    assert json.loads(result[len(PREFIX) :])["outcome"] == "verdict"
+
+
 def test_error_text_is_archived_and_never_emitted(monkeypatch, packets, tmp_path, capsys):
     monkeypatch.setattr(strata, "server", nullcontext)
     monkeypatch.setattr(

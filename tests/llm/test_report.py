@@ -6,6 +6,7 @@ event_classifier tests live in tests/llm/test_event_classifier.py.
 """
 
 import sys
+from contextlib import nullcontext
 from dataclasses import dataclass
 from unittest.mock import MagicMock, patch
 
@@ -72,6 +73,21 @@ def test_report_uses_local_ollama_after_strata_startup_failure(monkeypatch):
     ):
         assert report.generate_local_text("synthetic context") == "ollama report"
     ollama.assert_called_once_with("synthetic context")
+
+
+@pytest.mark.parametrize(("finish", "expected"), [("stop", "strata report"), ("length", "")])
+def test_strata_report_requires_complete_output(finish, expected, caplog):
+    from nuri.llm import report
+
+    session = object()
+    completion = {"choices": [{"finish_reason": finish, "message": {"content": " strata report "}}]}
+    with (
+        patch.object(report.strata, "server", return_value=nullcontext(session)),
+        patch.object(report.strata, "complete", return_value=({}, {}, completion)) as complete,
+    ):
+        assert report._generate_strata("synthetic context") == expected
+    complete.assert_called_once_with(session, "synthetic context", limit=2000, temperature=0.3, timeout=300)
+    assert ("length" in caplog.text) == (finish == "length")
 
 
 @pytest.fixture(autouse=True)

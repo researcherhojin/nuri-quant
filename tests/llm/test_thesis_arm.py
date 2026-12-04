@@ -131,6 +131,13 @@ def run_b(monkeypatch, packets, answers=None, cfg=CFG, **kw):
     return arm.run_arm_b("T0", packets, cfg=dict(cfg)), fake
 
 
+def test_scored_run_refuses_an_alternate_generator(packets):
+    fake = FakeGenerate()
+    with pytest.raises(ValueError, match="scored runs require the registered generator"):
+        arm.run_arm_b("T0", packets, cfg=CFG, scored=True, generate=fake)
+    assert fake.prompts == []
+
+
 def test_strata_accepts_longer_analysis_with_the_same_evidence_contract(packets):
     argument = "The cited evidence supports the case under this assumption. " * 20
     rationale = "The main counterargument depends on the cited observation. " * 15
@@ -602,6 +609,17 @@ class TestCli:
         assert (run["backend"], run["model"]) == ("strata", "demo")
         if legacy:
             del run["backend"], run["model"]
+            unrelated = tmp_path / "calls"
+            unrelated.mkdir()
+            invalid = unrelated / "invalid.json"
+            invalid.write_text("broken JSON")
+            ollama = unrelated / "ollama.json"
+            ollama.write_text(json.dumps({"runtime": {"backend": "ollama"}, "content_hash": "other"}))
+            run["calls"][:0] = [
+                {"archive_path": str(unrelated / "missing.json"), "content_hash": "other"},
+                {"archive_path": str(invalid), "content_hash": "other"},
+                {"archive_path": str(ollama), "content_hash": "other"},
+            ]
         path = tc.archive(run, packets, cfg)
         monkeypatch.setattr(lc, "load_config", lambda: cfg)
         monkeypatch.setattr(lc, "generate", lambda *a, **kw: pytest.fail("Strata record reached Ollama"))
