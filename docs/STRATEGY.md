@@ -85,7 +85,7 @@ Minimize dependence on paid APIs / cloud / commercial software. This is not a 10
 | Choice | Why |
 |------|------|
 | SQLite (not Postgres) | No separate server needed. Concurrent reads in WAL mode. Test isolation through `tmp_path`. |
-| **Hybrid LLM stack** | Public RSS classification → OpenAI `gpt-6-luna` (Tier 0). Portfolio reports (Tier 2) are **local only**; external user narrative (Tier 1) is not allowed. Interactive/report inference runs on request; the scheduled thesis pilot (#1964) is separate local research. Strata question-and-answer and the Ollama multi-stage path are distinct. Neither supplies local-LLM input to trading consensus, and operating a pilot does not establish investment contribution. Sovereignty (§4.4) is unchanged. Details in §4.4.3. |
+| **Hybrid LLM stack** | Public RSS classification → OpenAI `gpt-6-luna` (Tier 0). Portfolio reports (Tier 2) are **local only**; external user narrative (Tier 1) is not allowed. Interactive/report inference runs on request; the scheduled thesis pilot (#1964) is separate local research. The [local thesis modes](RESEARCH_BRIEFING.md#local-thesis-modes) cover the question-and-answer tool, the interactive B arm, and the scored pilot. Trading consensus consumes no local LLM output. The pilot measures investment contribution separately. Sovereignty (§4.4) is unchanged. Details in §4.4.3. |
 | yfinance | Free data. openbb was removed in #1477 — a lower-bound override erased the exact pin, leaving it dead with no signal for 7 days, and yfinance alone has no gaps. |
 | GitHub Actions | Free for open source. Automates lint + test + coverage + security. |
 
@@ -417,7 +417,7 @@ Check these before opening a PR.
 
 | Item | Standard | Current |
 |---|---|---|
-| Backend tests | Codecov project 1%p threshold vs `target: auto` — not required, report-only (target ≥ 95%) | 10,066 tests, 467 files (statement coverage **100%**, branch coverage **100%**; fast suite 9,606 passed / 0 skipped, `make test-fast`, 2026-10-28) |
+| Backend tests | Codecov project 1%p threshold vs `target: auto` — not required, report-only (target ≥ 95%) | 10,078 tests, 468 files (statement coverage **100%**, branch coverage **100%**; fast suite 9,606 passed / 0 skipped, `make test-fast`, 2026-10-28) |
 | Frontend tests | target ≥ 90% | 1,487 tests, 118 files (local Vitest run, 2026-12-01 · [2026-11-23 main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/45099715110/job/137447551513)) |
 | E2E | Core flows | 10 spec files · 93 Playwright tests (`playwright test --list`, 2026-10-12) |
 | CI | Required | lint + test + coverage + security + privacy |
@@ -545,7 +545,7 @@ the "cloud primary" decision of #854. Rationale:
 3. **It does not contribute to decisions** — verdicts call no LLM, and the report is narrative. In production the flag
    was commented out, so it was already blocked.
 
-The report is generated only with a local backend (llama.cpp → localhost Ollama); if none is available, setup instructions are shown. The gateway
+The report uses [local backends](RESEARCH_BRIEFING.md#local-thesis-modes) and shows setup instructions when local generation fails. The gateway
 refuses anything other than `data_tier="tier0"` before the SDK client is created. Verdict: the Codex (`gpt-6.1-sol`) and Claude cross-reviews agreed.
 **Test:** `tests/llm/test_report.py::TestGenerateLLMReportFallbackChain::test_portfolio_report_never_reaches_the_external_gateway`,
 `tests/llm/test_openai_client.py::TestChatTextTierGate::test_tier2_is_refused_even_with_the_old_zdr_flag`.

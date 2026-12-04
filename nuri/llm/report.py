@@ -4,7 +4,8 @@ LLM 리포트 생성기 — SIEGE Certification 패턴 적용.
 생성 경로 (우선순위 순) — **로컬 전용**. 리포트 입력은 종목별 손익·매도 금액을 담은 포트폴리오
 데이터(Tier 2)라 외부 LLM 으로 보내지 않는다 (STRATEGY §4.4.3, 2026-10-08 OpenAI 경로 폐지):
 1. llama.cpp GGUF 로컬 모델 — `LLAMA_MODEL_PATH` 설정 시 사용
-2. Ollama HTTP API — `OLLAMA_HOST`(localhost 만) 설정 시 사용
+2. Strata — 맥북의 로컬 실행기가 설치된 경우
+3. Ollama HTTP API — `OLLAMA_HOST`(localhost 만) 설정 시 사용
 
 모든 경로에서 동일한 파이프라인:
 1. Gate 검증 → 데이터 완성도 확인
@@ -20,13 +21,17 @@ LLM 리포트 생성기 — SIEGE Certification 패턴 적용.
 import logging
 import os
 import re
+import subprocess
 from dataclasses import dataclass, field, fields
 from typing import cast
 
+import requests
 from dotenv import load_dotenv
 
 from nuri.core.brief_scope import brief_scope
 from nuri.core.timezone import today_kst
+from nuri.llm import local_client as lc
+from nuri.llm import strata_client as strata
 
 load_dotenv()
 
@@ -697,6 +702,39 @@ def _generate_ollama(prompt: str) -> str:
         return ""
 
 
+def _use_strata() -> bool:
+    return os.getenv("NURI_ROLE", "").strip().lower() != "production" and os.access(strata.launcher(), os.X_OK)
+
+
+def _generate_strata(prompt: str) -> str:
+    try:
+        with strata.server() as session:
+            _, _, result = strata.complete(session, prompt, limit=2000, temperature=0.3, timeout=300)
+        choice = result["choices"][0]
+        if choice.get("finish_reason") == "stop":
+            return (choice["message"].get("content") or "").strip()
+        logger.warning("Strata 리포트 생성이 완료되지 않음 (%s)", choice.get("finish_reason"))
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        IndexError,
+        lc.LocalModelError,
+        subprocess.SubprocessError,
+        requests.RequestException,
+    ) as exc:
+        logger.warning("Strata 리포트 생성 실패 (%s)", type(exc).__name__)
+    return ""
+
+
+def generate_local_text(prompt: str) -> str:
+    if _use_strata():
+        text = _generate_strata(prompt)
+        if text:
+            return text
+    return _generate_ollama(prompt)
+
+
 def generate_llm_report(db_path=None) -> dict:
     """LLM 리포트 생성 (Gate → Context → Generate → Validate).
 
@@ -718,19 +756,19 @@ def generate_llm_report(db_path=None) -> dict:
 
     prompt = format_prompt(ctx)
 
-    # 생성 경로: llama.cpp → Ollama → error note. 외부 LLM 경로는 없다 (STRATEGY §4.4.3).
     raw_report = ""
     if LLAMA_MODEL_PATH:
         raw_report = _generate_llamacpp(prompt)
 
-    if not raw_report.strip() and OLLAMA_HOST:
-        raw_report = _generate_ollama(prompt)
+    if not raw_report.strip():
+        raw_report = generate_local_text(prompt)
 
     if not raw_report.strip():
         message = (
             "[LLM 생성 실패]\n"
             "로컬 모델이 필요합니다 (포트폴리오 데이터는 외부 LLM 으로 보내지 않습니다):\n"
             "  - LLAMA_MODEL_PATH=모델.gguf  (로컬 llama.cpp)\n"
+            "  - Strata Mac 실행기와 등록된 Qwen 모델 확인 (strata status)\n"
             "  - OLLAMA_HOST=http://localhost:11434 + OLLAMA_MODEL=<설치된 모델>  (`ollama list` 로 확인)"
         )
 

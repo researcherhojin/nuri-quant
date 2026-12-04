@@ -31,6 +31,50 @@ def db_path(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _without_local_strata(monkeypatch, tmp_path):
+    from nuri.llm import strata_client
+
+    monkeypatch.setattr(strata_client, "launcher", lambda: tmp_path / "strata")
+
+
+@pytest.mark.parametrize(("role", "backend"), [("", "strata"), ("production", "ollama")])
+def test_report_backend_respects_host_role(monkeypatch, tmp_path, role, backend):
+    from nuri.llm import report
+
+    launcher = tmp_path / "strata"
+    launcher.touch(mode=0o700)
+    monkeypatch.setattr(report.strata, "launcher", lambda: launcher)
+    monkeypatch.setenv("NURI_ROLE", role)
+    monkeypatch.setattr(report, "LLAMA_MODEL_PATH", "")
+    monkeypatch.setattr(report, "OLLAMA_HOST", "http://127.0.0.1:11434")
+    context = MagicMock(gate_score=1.0)
+    monkeypatch.setattr(report, "gather_context", lambda db_path=None: context)
+    monkeypatch.setattr(report, "format_prompt", lambda ctx: "synthetic context")
+    monkeypatch.setattr(report, "validate_output", lambda text, ctx: MagicMock(warnings=[], hallucinated_tickers=[]))
+    with (
+        patch.object(report, "_generate_strata", return_value="strata report") as strata_mock,
+        patch.object(report, "_generate_ollama", return_value="ollama report") as ollama_mock,
+    ):
+        result = report.generate_llm_report()
+    assert result["report"].startswith(f"{backend} report")
+    selected, other = (strata_mock, ollama_mock) if backend == "strata" else (ollama_mock, strata_mock)
+    selected.assert_called_once_with("synthetic context")
+    other.assert_not_called()
+
+
+def test_report_uses_local_ollama_after_strata_startup_failure(monkeypatch):
+    from nuri.llm import report
+
+    monkeypatch.setattr(report, "_use_strata", lambda: True)
+    with (
+        patch.object(report.strata, "server", side_effect=report.lc.LocalModelError("strata_load", 503)),
+        patch.object(report, "_generate_ollama", return_value="ollama report") as ollama,
+    ):
+        assert report.generate_local_text("synthetic context") == "ollama report"
+    ollama.assert_called_once_with("synthetic context")
+
+
+@pytest.fixture(autouse=True)
 def _cheap_candidates(monkeypatch):
     """`gather_context()` 는 `screen_candidates()` 를 두 번(후보 섹션 + conflicts) 돌리고, 그게 160회 signal
     backtest(3,992 bar) = 로컬 3.6s · CI 29~38s 다 (#1475 프로파일). 이 모듈은 리포트 조립·검증을 보지 스크리너를

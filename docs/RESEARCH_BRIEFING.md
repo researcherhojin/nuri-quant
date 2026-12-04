@@ -2,7 +2,7 @@
 
 *Korean edition: [ko/RESEARCH_BRIEFING.md](ko/RESEARCH_BRIEFING.md)*
 
-As of: 2026-10-28. The implementation it describes is merged into `main`.
+The public briefing implementation was merged into `main` by 2026-10-28. The local thesis section describes the Strata integration checked in the development checkout on 2026-12-04.
 The canonical source for investment rules and the external egress policy is [STRATEGY](STRATEGY.md); for the runtime structure, it is [ARCHITECTURE](ARCHITECTURE.md).
 
 ## Screen and data boundaries
@@ -96,9 +96,9 @@ These entry points share neither an output contract nor a scoring purpose:
 | Mode | Entry point | Runtime and output |
 |---|---|---|
 | Legacy question and answer | `make thesis ticker=TEST`, `/nuri-thesis` | `thesis_query.py` → `llm_consult.py --local-only`; local Strata by default, private Markdown archive |
-| Discord interactive | `/thesis ticker:TEST` → `make thesis-remote` | Mini delegates to the development host's `make thesis-progress`; unscored local Ollama B arm, progress thread and allowlisted final card. Runtime version is explicitly pinned in `config/llm_interactive.yaml`; the scored pilot keeps its independent version and digest contract in `config/llm_runtime.yaml` |
-| Scheduled pilot | `thesis_pilot` scheduler job | Scored local execution on the production host, pinned source tree and experiment guard; production thesis ledger |
-| Report and retro lessons | `report.py` Ollama backend | Local Ollama; the request explicitly uses `report.num_ctx` from `config/llm_runtime.yaml` (#1960) |
+| Discord interactive | `/thesis ticker:TEST` → `make thesis-remote` | Mini delegates to the development host's `make thesis-progress`; unscored local Strata B arm selected by `config/llm_interactive.yaml`, with a progress thread and an allowlisted final card |
+| Scheduled pilot | `thesis_pilot` scheduler job | Scored local Ollama on the production host, with the runtime version and model digest pinned in `config/llm_runtime.yaml`; production thesis ledger |
+| Report and retro lessons | `report.py` | A portfolio report tries configured llama.cpp first. Both paths then try Strata where an executable launcher is available on a non-production host, with local Ollama as the fallback. Ollama uses `report.num_ctx` from `config/llm_runtime.yaml` (#1960). |
 
 The interactive handler defers immediately and posts the analyst, bull/bear researcher and manager stages in a thread.
 Its subprocess budget is `interactive.timeout_s` in `config/llm_runtime.yaml` (currently 3,600 seconds).
@@ -112,8 +112,9 @@ On the receiving checkout, `make -n thesis-progress ticker=TEST` checks target a
 `thesis_remote.sh` selects the newest replica DB, but warns and falls back to the development DB if no replica exists;
 a completed run alone therefore does not establish data freshness.
 
-The local client validates the loopback endpoint, local model identity, registered runtime and prompt budget before generation. The interactive CLI applies its explicit version pin to a deep copy of the scored runtime config, preserving the scored pilot version and model digest; updating the interactive pin is a reviewed config change.
-A loopback address alone does not establish local execution: the model guard rejects remote/cloud or unlisted models.
+The interactive CLI applies its backend selection to a copy of the scored runtime config. Strata uses a fixed loopback endpoint without environment proxies, checks the registered model and context limit, and requests structured JSON for each stage. If an existing server has the model unloaded, the client calls `POST /load` and rechecks readiness. The client stops the server only when it started it. [Strata serving documentation](https://github.com/Niko1221/Strata/blob/main/docs/DETAILS.md)
+
+An explicit Ollama version in the interactive config selects the legacy Ollama path. The Ollama model guard rejects remote, cloud, or unlisted models.
 There is no external-model fallback. Pilot enablement is in `config/thesis_pilot.yaml`, declared fingerprints are in
 `config/thesis_freeze.yaml`, and scheduling is in `nuri/scheduler.py`. Changing a declared arm, the evidence packet (`P`: `evidence.py`, `live_news.py`, `yahoo_news.py`, `config/evidence.yaml`) or the runtime is not a documentation fix.
 After the final registered freeze date for an experiment, the scheduler skips new cohorts without recording a failed night. Review the settlement of existing cohorts in the pilot report.
@@ -123,12 +124,12 @@ Protocol choices, samples and results remain private. The analysis entry point i
 its arguments must follow the separately registered protocol, not an improvised effect size.
 
 Regression coverage: `tests/agents/test_discord_bot_handlers.py`, `tests/agents/test_thesis_stream.py`,
-`tests/llm/test_thesis_interactive.py`, `tests/llm/test_local_model_guard.py`, `tests/llm/test_thesis_freeze.py`
+`tests/llm/test_thesis_interactive.py`, `tests/llm/test_strata_client.py`, `tests/llm/test_local_model_guard.py`, `tests/llm/test_thesis_freeze.py`
 and `tests/llm/test_thesis_pilot.py`. Software completion is distinct from investment-effect validation.
 
 ## Verification record
 
-Record of the runs on 2026-10-08.
+### Public briefing (2026-10-08)
 
 | Check | Observed result |
 |---|---|
@@ -138,6 +139,12 @@ Record of the runs on 2026-10-08.
 A live call is evidence that the model and the schemas were accepted at that time. It does not guarantee evidence coverage for every ticker,
 or generation quality and success rate. Verify again after any new change.
 Personal accounts, quantities, prices, profit and loss, screenshots and remote host names are not recorded in this document or in test evidence.
+
+### Local Strata (2026-12-04)
+
+The development Mac ran the interactive CLI with synthetic evidence and the resident Strata model. All seven stages passed in 36.5 seconds without retries. The Ollama replay command refused the saved Strata run with exit code 2. Portfolio report generation took 6.0 seconds and passed validation with zero warnings.
+
+This run exercised the local CLI and report generator. Discord delivery and production ledger writes were outside the run. Model loading and local Ollama fallback were covered by regression tests.
 
 ## Known limitations
 

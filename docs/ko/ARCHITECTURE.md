@@ -122,7 +122,7 @@ python -m nuri.quant.validation.alpha_archive data/backups/adjudications/2027-06
 verdict 는 규칙 기반이다. agent, consensus, 결정 기록은 LLM 을 호출하지 않는다. 입력 하나와 부가 기능 셋에는 LLM 이 관여할 수 있으며, 언제나 로그가 남는 gateway `nuri/llm/openai_client.py` 나 로컬 모델을 거친다:
 
 - **Macro headline 분류.** `macro_news` collector 는 `OPENAI_API_KEY` 가 설정돼 있으면 외부 모델로 headline 을 분류하고(regex fallback; `NURI_DISABLE_EXTERNAL_LLM=1` 이면 꺼진다) 결과를 `macro_events` 에 쓴다. 이 분류 결과는 한국 시장 agent, macro score 의 event 성분, 특수 regime 검사로 전달된다.
-- **종목 리서치 briefing**([`docs/RESEARCH_BRIEFING.md`](RESEARCH_BRIEFING.md)), 로컬 Ollama 모델로 만드는 선택적 **portfolio report**, 그리고 post-market brief 가 선택적으로 붙이는, 과거 유사 세션에서 로컬 모델이 뽑은 **lessons** 는 추천 pipeline 에 들어가지 않는다.
+- **종목 리서치 briefing**([`docs/RESEARCH_BRIEFING.md`](RESEARCH_BRIEFING.md)), 로컬 모델로 만드는 선택적 **portfolio report**, 그리고 post-market brief 가 선택적으로 붙이는, 과거 유사 세션에서 로컬 모델이 뽑은 **lessons** 는 추천 pipeline 에 들어가지 않는다.
 
 ### 수동 리서치 경로
 
@@ -401,7 +401,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 - `OPENAI_API_KEY`: 외부 gateway(`nuri/llm/openai_client.py`): macro headline 분류와 리서치 briefing
 - `NURI_DISABLE_EXTERNAL_LLM`: `1` 로 설정하면 외부 gateway 가 꺼지고, 호출자는 fallback 한다
-- `OLLAMA_HOST` / `OLLAMA_MODEL`: 로컬 Ollama server 를 통한 LLM report(`OLLAMA_HOST` 가 설정되지 않으면 꺼지고, 설정한 값은 localhost 를 가리켜야 한다. `OLLAMA_MODEL` 기본값은 `gemma4:26b-a4b-it-qat`)
+- `OLLAMA_HOST` / `OLLAMA_MODEL`: LLM 리포트의 로컬 Ollama 백엔드. `OLLAMA_HOST` 에 localhost 주소를 설정하면 이 백엔드를 사용할 수 있다. `OLLAMA_MODEL` 기본값은 `gemma4:26b-a4b-it-qat` 이다. 백엔드 선택은 [로컬 thesis 모드](RESEARCH_BRIEFING.md#로컬-thesis-모드)를 참조한다.
 - `LLAMA_MODEL_PATH`, `NURI_LLM_LOCAL_URL`, `NURI_LLM_LOCAL_MODEL`, `NURI_LLM_CODEX_MODEL`: 로컬 모델과 consult 도구
 
 **API 와 dashboard**
@@ -538,7 +538,7 @@ data/
 
 ## 테스트
 
-10,066 backend tests across 467 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-01 main CI 에서 Vitest 는 파일 118개의 테스트 1,487개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053889) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053549) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,078 backend tests across 468 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-01 main CI 에서 Vitest 는 파일 118개의 테스트 1,487개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053889) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053549) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 

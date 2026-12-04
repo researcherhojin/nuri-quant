@@ -27,6 +27,25 @@ import yaml
 from nuri.core.db import init_db, upsert_macro, upsert_portfolio, upsert_prices
 
 
+@pytest.fixture(autouse=True)
+def _without_local_strata(monkeypatch, tmp_path):
+    from nuri.llm import strata_client
+
+    monkeypatch.setattr(strata_client, "launcher", lambda: tmp_path / "strata")
+
+
+def test_retro_uses_strata_when_ollama_is_unconfigured(monkeypatch):
+    from nuri.alerts import postmarket_brief
+    from nuri.llm import report
+
+    monkeypatch.setenv("OLLAMA_HOST", "")
+    monkeypatch.setattr(report, "_use_strata", lambda: True)
+    with patch.object(report, "_generate_strata", return_value="변동성 기준을 확인한다") as generate:
+        result = postmarket_brief._synthesize_retro_llm({"vix": 16}, [({"date": "2026-01-05", "vix": 16}, 1.2)])
+    assert result == ["💡 변동성 기준을 확인한다"]
+    generate.assert_called_once()
+
+
 @pytest.fixture
 def seeded_db(tmp_path, monkeypatch):
     """4 holdings × 5d price seed — synthetic PnL 계산 검증용.
