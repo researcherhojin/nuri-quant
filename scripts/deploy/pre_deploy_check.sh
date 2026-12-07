@@ -120,7 +120,8 @@ fi
 echo ""
 echo "🌐 API health..."
 _API_PORT="${API_PORT:-8001}"
-if curl -s -o /dev/null -w "%{http_code}" "http://localhost:${_API_PORT}/api/health" 2>/dev/null | grep -q "200"; then
+_API_CODE=$(curl -s -o /dev/null -w "%{http_code}" "http://localhost:${_API_PORT}/api/health" 2>/dev/null || true)
+if [ "$_API_CODE" = "200" ]; then
     pass "API responding (port ${_API_PORT})"
 else
     warn "API not responding (start: make api)"

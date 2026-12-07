@@ -172,7 +172,7 @@ last_msg=$(git log -1 --no-merges --format="%s" 2>/dev/null || echo "")
 TYPE='(feat|fix|docs|style|refactor|test|chore|perf|ci|build|revert)'
 SCOPE='(\([^)]+\))?'
 PATTERN="^${TYPE}${SCOPE}(\+${TYPE}${SCOPE})*: .+"
-if echo "$last_msg" | grep -qE "$PATTERN"; then
+if grep -qE "$PATTERN" <<< "$last_msg"; then
     echo -e "${GREEN}✓ Conventional commit format OK${NC}"
     echo -e "  ${last_msg}\n"
 else
