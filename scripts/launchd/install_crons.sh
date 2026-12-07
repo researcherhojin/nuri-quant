@@ -94,7 +94,7 @@ for plist in "${SELECTED[@]}"; do
         continue
     fi
 
-    if launchctl list | grep -q "$label"; then
+    if grep -q "$label" < <(launchctl list); then
         echo " ⏸  unloading existing: $label"
         launchctl unload "$dst" 2>/dev/null || true
     fi

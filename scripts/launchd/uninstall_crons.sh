@@ -34,7 +34,7 @@ for plist in "${ALL_PLISTS[@]}"; do
     label="${plist%.plist}"
 
     if [ -f "$dst" ]; then
-        if launchctl list | grep -q "$label"; then
+        if grep -q "$label" < <(launchctl list); then
             launchctl unload "$dst" 2>/dev/null || true
             echo " ⏸  unloaded: $label"
         fi

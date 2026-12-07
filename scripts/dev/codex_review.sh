@@ -36,13 +36,13 @@ CODEX_TIMEOUT="${CODEX_TIMEOUT:-300}"  # 5 min default
 if ! command -v timeout >/dev/null 2>&1; then
   echo "error: coreutils 'timeout' not installed (brew install coreutils → gtimeout also works)" >&2
   if command -v gtimeout >/dev/null 2>&1; then
-    TIMEOUT_BIN=gtimeout
+    TIMEOUT_BIN="gtimeout"
   else
     echo "  falling back to no hard limit — prompt timebox is advisory only." >&2
     TIMEOUT_BIN=""
   fi
 else
-  TIMEOUT_BIN=timeout
+  TIMEOUT_BIN="timeout"
 fi
 
 if [ -z "$PROMPT" ]; then
