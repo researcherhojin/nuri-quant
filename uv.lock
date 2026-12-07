@@ -1043,7 +1043,7 @@ wheels = [
 
 [[package]]
 name = "edgartools"
-version = "6.4.0"
+version = "6.5.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyascii" },
@@ -1065,9 +1065,9 @@ dependencies = [
     { name = "tqdm" },
     { name = "truststore" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/28/07/bf9db634cbbf7bb4a044b6a0fe016ee2d0a1302cea748c0b870ff3372447/edgartools-6.4.0.tar.gz", hash = "sha256:941dc7c0171224829aed3f93b101f77197feaa8d45ca51ffe371391c8c36106f", size = 3724705, upload-time = "2026-11-24T17:04:18.481Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/5f/60/158d43b32a7c61fdf718387c755f0274d80f10545e44ea81c33f1f436942/edgartools-6.5.0.tar.gz", hash = "sha256:892ba238c1e32fbd38291f37eca5eb2f5041b63810be9eaf155bdb21d3a9eb3e", size = 3742538, upload-time = "2026-11-30T01:35:28.481Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/a3/59/d8fa24ab0e951fcbd8874dadfbe45014f0ce7460de01da541fdd2f99cf94/edgartools-6.4.0-py3-none-any.whl", hash = "sha256:7c082fea4915d340f31ae690ea94bad508a4a071e9651024093837543fb50649", size = 4004353, upload-time = "2026-11-24T17:04:16.457Z" },
+    { url = "https://files.pythonhosted.org/packages/48/e4/76cd3c9122cf47dfaeee286ffd13fd443f4db4ab0eb1124e7e5961d86c07/edgartools-6.5.0-py3-none-any.whl", hash = "sha256:dfdbe9b67e53205cb3d7b63480bd261e2ef8e34a1265c9f3d665ef7e75d1000d", size = 4020708, upload-time = "2026-11-30T01:35:26.323Z" },
 ]
 
 [[package]]
