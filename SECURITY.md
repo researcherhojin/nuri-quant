@@ -80,6 +80,9 @@ On 2026-12-02, [PR #2147](https://github.com/researcherhojin/nuri-quant/pull/214
 <!-- cspell:ignore hqmv -->
 The follow-up for [#2152](https://github.com/researcherhojin/nuri-quant/issues/2152) raises those four paths to `11.0.8` for [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4) and [GHSA-hqmv-qgp3-jx75](https://github.com/advisories/GHSA-hqmv-qgp3-jx75). A clean locked install and a full frontend npm audit, including development dependencies, reported zero vulnerabilities.
 
+<!-- cspell:ignore filelock -->
+On 2026-12-07, `filelock` in `uv.lock` was upgraded from `4.2.4` to `4.3.3` for alerts #288–#317 (all patched in `4.3.0`), and the four scoped frontend `minimatch` override paths were raised from `11.0.8` to `11.0.10` for [Alert #287](https://github.com/researcherhojin/nuri-quant/security/dependabot/287) ([GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w)). A clean locked install, `npm audit` (0 vulnerabilities), and ESLint file-count check (273 files) confirmed the fix.
+
 Graph refresh does not by itself prove that alert status has reconciled.
 Alerts #241–#243 and #254 still showed `open` at the post-deploy check despite
 patched versions in main, production and the SBOM; GitHub marked all four
