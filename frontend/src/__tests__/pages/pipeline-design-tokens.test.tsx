@@ -16,12 +16,34 @@ import { render, act } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-// ReactFlow 를 가로채 실제로 넘어온 edges / Background color 를 노출시킨다.
-const captured: { edges: unknown[]; bgColor: unknown } = { edges: [], bgColor: undefined };
+// ReactFlow 를 가로채 실제로 넘어온 edges / Background color / v13 props 를 노출시킨다.
+const captured: {
+  edges: unknown[];
+  bgColor: unknown;
+  fitViewOptions: { padding?: unknown } | undefined;
+  className: string | undefined;
+} = {
+  edges: [],
+  bgColor: undefined,
+  fitViewOptions: undefined,
+  className: undefined,
+};
 
 vi.mock("@xyflow/react", () => ({
-  ReactFlow: ({ edges, children }: { edges: unknown[]; children: React.ReactNode }) => {
+  ReactFlow: ({
+    edges,
+    fitViewOptions,
+    className,
+    children,
+  }: {
+    edges: unknown[];
+    fitViewOptions?: { padding?: unknown };
+    className?: string;
+    children: React.ReactNode;
+  }) => {
     captured.edges = edges;
+    captured.fitViewOptions = fitViewOptions;
+    captured.className = className;
 
     return <div data-testid="react-flow">{children}</div>;
   },
@@ -46,6 +68,8 @@ describe("pipeline 캔버스는 다크 토큰을 쓴다 (#1253)", () => {
   beforeEach(() => {
     captured.edges = [];
     captured.bgColor = undefined;
+    captured.fitViewOptions = undefined;
+    captured.className = undefined;
     global.fetch = vi.fn().mockImplementation(() =>
       Promise.resolve({ ok: true, json: () => Promise.resolve({}) })
     ) as unknown as typeof fetch;
@@ -65,6 +89,10 @@ describe("pipeline 캔버스는 다크 토큰을 쓴다 (#1253)", () => {
     }
 
     expect(captured.bgColor).toMatch(/^var\(--/);
+    // @xyflow/react v13: bare numbers in padding are px (0.15 -> 0px); require explicit unit
+    expect(captured.fitViewOptions?.padding).toMatch(/^\d+(?:\.\d+)?%$/);
+    // @xyflow/react v13: .dark .react-flow defaults to a hardcoded dark bg; keep transparent for bg-background
+    expect(captured.className).toContain("--xy-background-color:transparent");
   });
 
   it("소스에 색 hex 리터럴이 남아 있지 않다", () => {
