@@ -538,7 +538,7 @@ data/
 
 ## Testing
 
-10,108 backend tests across 469 files (collection) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-01, main CI ran 1,487 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053889) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053549) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
+10,108 backend tests across 469 files (collection) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-07, main CI ran 1,489 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
 
 Tests run with `pytest-xdist`. The fast CI shards use `-n 8 --dist worksteal` because the suite is wait-bound (2x oversubscription on 4-core runners, #1414); the slow shards and local runs keep `-n auto`. In CI, tests marked `@pytest.mark.slow` run only in the slow shards of `main` runs, push or the catch-up's dispatch (#1812) (PR CI and `make test-fast` use `-m "not slow and not integration"`; locally `make test` includes them and `make test-slow` selects them), and tests marked `integration` are deselected by default (`addopts`) because they call real services.
 
@@ -576,7 +576,7 @@ If a count disagrees with this document, fix the document.
 
 ## CI/CD Pipeline (`main-ci-cd.yml`)
 
-On push and pull request to `main`. A `Detect Changes` job decides which areas a pull request touches; the jobs for untouched areas fast-pass so their required checks still report. The required set is defined by branch protection; `.claude/rules/enforcement.md` describes it.
+On push and pull request to `main`. A `Detect Changes` job decides which areas a pull request touches; the jobs for untouched areas fast-pass so their required checks still report. The required set is defined by branch protection and summarized in [`CONTRIBUTING.md`](../CONTRIBUTING.md#required-ci-checks).
 
 Open the run for the commit you want to verify and inspect the individual jobs. Pull requests run fast backend shards when selected, and runs on `main` also run the slow shards. On a documentation-only pull request the code test jobs can fast-pass. For runtime status, check the [runtime topology](#runtime-topology) and the [pipeline health surfaces](#pipeline-observability).
 

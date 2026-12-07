@@ -19,7 +19,7 @@ scripts/
 ├── analysis/            # one-off analysis (comparison)
 ├── dev/                 # dev tooling (setup, ci_local, codex review)
 ├── doc/                 # doc count sync + portfolio/universe validation
-├── ci/                  # CI helpers (test duration merge, patch coverage gate)
+├── ci/                  # CI helpers (test duration merge, patch coverage, cache cleanup, catch-up)
 ├── episodes/            # historical experiments (e3_*/e4_*/pr_f_*)
 ├── launchd/             # macOS plist + LaunchAgent/LaunchDaemon install
 ├── hooks/               # Git hooks and Antigravity PreToolUse guard
@@ -37,7 +37,7 @@ scripts/
 | `check_atomic.sh` | commit atomicity (1 logical change/commit) | `bash scripts/verify/check_atomic.sh` |
 | `check_privacy_leak.py` | block personal financial data + personal-identifier shapes | pre-push hook + PreToolUse hook + CI `Privacy Leak Scan` |
 | `check_universe_coverage.py` | universe.yaml coverage validate | `.venv/bin/python scripts/verify/check_universe_coverage.py` |
-| `check_lock_major_bump.py` | `uv.lock` major-version boundary check | CI `uv.lock Major Boundary` + `dependabot-auto-merge.yml` |
+| `check_lock_major_bump.py` | `uv.lock` · `frontend/package-lock.json` major-version boundary check | CI `uv.lock Major Boundary` · `package-lock.json Major Boundary` + `dependabot-auto-merge.yml` |
 | `check_orphan_imports.py` | first-party import 가 실제 모듈을 가리키는지 검사 | `verify_all.sh` 내부 |
 | `check_pyright_diff.py` | push 가 추가·변경한 줄의 pyright 오류만 검사 | `pre_push_check.sh` Section 2e |
 | `pre_push_check.sh` | pre-push gate (drift + lint + shellcheck + doc counts + spellcheck + pyright + test + privacy) | git pre-push hook (`--skip-tests`) / 수동 전체 실행 |
@@ -131,6 +131,9 @@ scripts/
 |---|---|---|
 | `merge_test_durations.py` | CI shard 별 duration 파일 병합 | `make sync-test-durations-from-ci` |
 | `patch_coverage_gate.py` | PR 의 patch coverage 를 `codecov.yml` target 으로 판정 (#1766) | CI `Patch Coverage` |
+| `main_ci_catchup.sh` | `main` HEAD 에 main CI 런이 없을 때 `workflow_dispatch` 로 보충 실행 (#1812) | `main-ci-catchup.yml` |
+| `prune_superseded_main_caches.sh` | `main` 의 세대 교체된 구 캐시 정리 (10GB 한도 관리, #1901) | `cache-cleanup.yml` |
+| `sweep_closed_pr_caches.sh` | 닫힌 PR 의 `refs/pull/N/merge` 캐시 일괄 정리 (#1812) | `cache-cleanup.yml` |
 
 ## episodes/ — historical experiments (archived)
 

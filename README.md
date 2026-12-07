@@ -30,6 +30,7 @@
 | US post-market brief around 16:30 Eastern on scheduled weekdays | Discord `#brief` |
 | Korean post-market brief with dated US market and FX context, account stop breaches, and a pre-17:00 review checklist | Discord `#brief` |
 | Delivery attempts for queued Discord digests, searchable by the outbox number in the message footer | Dashboard `/pipeline` |
+| Exploratory single-ticker local thesis (`/thesis`), with a private HTML evidence viewer on the execution host | Discord thread; [Reading a Discord thesis](docs/THESIS_DISCORD.md) |
 | Read-only market data for AI clients, without holdings | MCP server (`nuri/mcp`) |
 
 ## Quick start
@@ -86,6 +87,8 @@ The scheduler registers independent jobs. Consensus passes its result to `record
 |----------|----------|
 | [`docs/STRATEGY.md`](docs/STRATEGY.md) | Principles, decisions and investment rules (authoritative) |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Pipeline, schedule, data sources, database, deployment, CI/CD |
+| [`docs/RESEARCH_BRIEFING.md`](docs/RESEARCH_BRIEFING.md) | Local LLM briefing workflow, Strata thesis modes and runtime checks |
+| [`docs/THESIS_DISCORD.md`](docs/THESIS_DISCORD.md) | Reading Discord `/thesis` cards and inspecting saved evidence locally |
 | [`docs/FRESH_CLONE_SETUP.md`](docs/FRESH_CLONE_SETUP.md) | Setup from a fresh clone |
 | [Dashboard README](frontend/README.md) | Frontend setup, API routing and browser tests |
 | [Scripts index](scripts/README.md) | Development, verification and operations commands |
