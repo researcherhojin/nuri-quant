@@ -445,9 +445,14 @@ export default function PipelinePage() {
           edges={EDGES}
           nodeTypes={nodeTypes()}
           fitView
-          fitViewOptions={{ padding: 0.15 }}
+          // @xyflow/react v13 (#5927): bare numbers are pixels (0.15 → 0px);
+          // "6.5%" preserves v12's 0.15 legacy ratio (0.15 / (2 + 2*0.15) ≈ 6.52%).
+          fitViewOptions={{ padding: "6.5%" }}
           minZoom={0.4}
           maxZoom={1.5}
+          // @xyflow/react v13 (#5843): .dark .react-flow paints a hardcoded dark bg
+          // via --xy-background-color-default; keep it transparent so bg-background shows.
+          className="[--xy-background-color:transparent]"
           defaultEdgeOptions={{
             type: "smoothstep",
             animated: true,
