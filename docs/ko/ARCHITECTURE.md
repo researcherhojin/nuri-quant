@@ -538,7 +538,7 @@ data/
 
 ## 테스트
 
-10,108 backend tests across 469 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-01 main CI 에서 Vitest 는 파일 118개의 테스트 1,487개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053889) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/46692638059/job/142804053549) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,108 backend tests across 469 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-07 main CI 에서 Vitest 는 파일 118개의 테스트 1,489개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 
@@ -576,7 +576,7 @@ find frontend/src/app -name "page.tsx" | wc -l
 
 ## CI/CD pipeline (`main-ci-cd.yml`)
 
-`main` 으로의 push 와 pull request 에서 실행된다. `Detect Changes` job 이 pull request 가 건드리는 영역을 판별하고, 건드리지 않은 영역의 job 은 바로 통과(fast-pass)해 그 required check 가 계속 보고되게 한다. required 집합은 branch protection 이 정의하며, `.claude/rules/enforcement.md` 가 이를 설명한다.
+`main` 으로의 push 와 pull request 에서 실행된다. `Detect Changes` job 이 pull request 가 건드리는 영역을 판별하고, 건드리지 않은 영역의 job 은 바로 통과(fast-pass)해 그 required check 가 계속 보고되게 한다. required 집합은 branch protection 이 정의하며, [`CONTRIBUTING.md`](../../CONTRIBUTING.md#required-ci-checks)에 요약되어 있다.
 
 검증하려는 커밋의 실행에서 개별 작업 결과를 확인한다. PR에서는 변경 범위에 따라 빠른 백엔드 테스트를 실행하고, `main`에서는 느린 테스트도 실행한다. 문서만 바뀐 PR에서는 코드 테스트가 실행 없이 통과로 표시될 수 있다. 서비스 상태 확인 방법은 [런타임 토폴로지](#런타임-토폴로지)와 [파이프라인 상태 확인](#pipeline-관찰-가능성)에 있다.
 

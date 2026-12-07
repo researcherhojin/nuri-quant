@@ -37,7 +37,7 @@ the script without the flag adds the full test suite.
 | 1 | Working-tree drift (`scripts/verify/check_drift.py --strict`): an uncommitted change that makes local checks pass while CI runs the committed version | Yes |
 | 2 | `ruff check nuri/ tests/ scripts/` | Yes |
 | 2b | `shellcheck` on `scripts/**/*.sh` | Yes when installed; a warning otherwise, CI enforces |
-| 2c | Count claims in ARCHITECTURE, STRATEGY and the scoped `CLAUDE.md` / rules files match the repository (`make verify-doc-counts`; fixer `scripts/doc/sync_doc_counts.sh`) | Yes |
+| 2c | Count claims in ARCHITECTURE and STRATEGY (EN/KO) match the repository (`make verify-doc-counts`; fixer `scripts/doc/sync_doc_counts.sh`) | Yes |
 | 2d | `make spellcheck-ci` checks Git-tracked files with the shared editor dictionary | Yes when `npx` is available. The same command runs in CI |
 | 2e | `pyright` on changed Python lines | Yes when the local checker is available and the push changes Python lines |
 | 3 | Tests (only without `--skip-tests`) | Yes |
@@ -84,13 +84,14 @@ the next human merge. A PR that conflicts with `main` still needs a rebase.
   `scope-expand-approved`, also read from the API). Not a required check.
 - Codecov: project status allows a 1 % drop against the base commit; the patch
   status targets 100 % of changed lines. Codecov statuses are advisory; the separate required `Patch Coverage` check enforces the patch target.
-- `Frontend E2E` (Playwright, 93 tests in 10 spec files (`--list`, 2026-10-23) against a seeded DB) runs on PRs that
+- `Frontend E2E` (Playwright, 93 tests in 10 spec files (`--list`, 2026-12-07) against a seeded DB) runs on PRs that
   touch the frontend or the backend. Not required.
-- Claude Code hooks (`.claude/settings.json`) block `import sqlite3` outside
-  `nuri/core/db/connection.py`, `datetime.now()`, destructive git commands and
-  privacy-leaking writes for agent sessions. They do not run for other tools;
-  `tests/core/test_sqlite3_sole_importer.py` and the timezone convention in
-  `.claude/rules/invariants.md` are the backstops.
+- Agent session guardrails (`scripts/hooks/agy_pre_tool_guard.py` and local
+  untracked editor/agent configs kept outside git since #2120) block
+  `import sqlite3` outside `nuri/core/db/connection.py`, `datetime.now()`,
+  destructive git commands and privacy-leaking writes. They do not run for
+  every tool; `tests/core/test_sqlite3_sole_importer.py` and the timezone /
+  privacy checks in CI are the repo-enforced backstops.
 
 ## Workflow: one issue, one PR
 
@@ -108,9 +109,9 @@ the most common failure mode for coding agents.
    `git push --force-with-lease`).
 4. Push; the pre-push hook runs the local gates above.
 5. Open the PR with a `Closes #N` line and the checks you ran.
-6. Non-trivial changes get a cross-model review before merge. In agent
-   sessions this is the Codex review of `.claude/rules/flow.md` phase 4; for
-   contributors the maintainer runs it.
+6. Non-trivial changes get a cross-model review before merge
+   (`scripts/dev/codex_review.sh`; for external contributors the maintainer
+   runs it).
 7. Merge with `gh pr merge --squash --auto` once CI is green. The repository
    deletes the head branch on merge (`delete_branch_on_merge`), so delete only
    your local branch afterwards.
@@ -158,8 +159,7 @@ same part of a lock file conflict once one of them merges; Dependabot rebases
 those itself (`@dependabot rebase` asks for it sooner). `@dependabot recreate` force-pushes and turns
 auto-merge off. Auto-merged PRs start no workflows when they merge, so they get
 neither a push run nor the PR-close cache cleanup; the catch-up above and a
-daily sweep in `cache-cleanup.yml` cover both (#1812). Details and the gotchas behind the lock gates:
-`.claude/rules/ci-deps.md`.
+daily sweep in `cache-cleanup.yml` cover both (#1812). Details and the gotchas behind the lock gates live in `scripts/verify/check_lock_major_bump.py` and `.github/workflows/dependabot-auto-merge.yml`.
 
 ## Where to put new code
 
@@ -169,7 +169,7 @@ daily sweep in `cache-cleanup.yml` cover both (#1812). Details and the gotchas b
 | A new SQL table | New `_MIGRATIONS` entry in `nuri/core/db_migrations.py`; never edit existing migrations |
 | A new agent | `nuri/trading/agents/`, registered in `build_all_agents()` in `nuri/trading/agents/consensus/registry.py`, with its weight in `config/agents.yaml` |
 | A new investment rule | `config/rules.yaml`; never hardcode |
-| A new API endpoint | `nuri/api/routes/` (see `nuri/api/CLAUDE.md` for router registration) |
+| A new API endpoint | `nuri/api/routes/` (register the router in `nuri/api/main.py`) |
 | A new dashboard page | `frontend/src/app/<route>/page.tsx` |
 | A new LLM call | `nuri/llm/`. External LLM calls go through `nuri/llm/openai_client.py` only; only public data (Tier 0) may be sent; portfolio data stays on local models. See `docs/STRATEGY.md` §4.4.3 |
 | A new MCP read model | `nuri/mcp/readmodels.py`; every column must be in `ALLOWED`, every query `readonly=True` (#1306) |
@@ -207,9 +207,9 @@ docs and `data/` archives listed there).
 
 - Architecture and design: `docs/STRATEGY.md`; runtime layout:
   `docs/ARCHITECTURE.md`.
-- Day-to-day rules for agent sessions: `CLAUDE.md`, `.claude/rules/` and
-  `AGENTS.md` (the copy other tools read; change both together).
-- Frontend conventions: `frontend/CLAUDE.md`.
+- Frontend setup and conventions: [`frontend/README.md`](frontend/README.md).
+- Local coding-agent configuration files (`CLAUDE.md`, `AGENTS.md`, `.claude/`)
+  are kept local and untracked since #2120.
 - Locating code: search the repository (`git grep`) rather than guessing.
 
 `docs/STRATEGY.md` §5 records lessons from agent-driven development. One
