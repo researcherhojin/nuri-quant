@@ -1102,7 +1102,7 @@ wheels = [
 
 [[package]]
 name = "finance-datareader"
-version = "0.9.202"
+version = "0.9.208"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "beautifulsoup4" },
@@ -1114,9 +1114,9 @@ dependencies = [
     { name = "tabulate" },
     { name = "tqdm" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e8/8b/8f516b366f5aa465bfdcb0456b0f7ae38f4496fde882b85798998f706f1b/finance_datareader-0.9.202.tar.gz", hash = "sha256:16e734dc3f3f51962d92c2cdc9b707b27650115f0990b25f6ffdad3318197070", size = 39406, upload-time = "2026-05-13T20:10:05.883Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/57/39/aabbb774eb54ae25fad543f7889da497ef59c0a59e50e3aeafdf1de81dd9/finance_datareader-0.9.208.tar.gz", hash = "sha256:d57f2b378a104a53bd73fc7c4909d8500ddc3b955d4151e852fe2871f74400fd", size = 46663, upload-time = "2026-12-08T10:53:31.615Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3a/e8/57ac4d122c5e2b3c2b54bcd7069ee0ce735a174695f0b45407319d7728e5/finance_datareader-0.9.202-py3-none-any.whl", hash = "sha256:8d166865c1537c2b9fe0243ab67aea7eb057d7e25ff0366f8eeabda6dccdfbac", size = 53934, upload-time = "2026-05-13T20:10:07.073Z" },
+    { url = "https://files.pythonhosted.org/packages/ee/65/1da7c62f65aedcbaf96507572ae00ef6eb1cddc0bfc87af9778e3a33d57f/finance_datareader-0.9.208-py3-none-any.whl", hash = "sha256:34a18639f7f4a258ea51da63133ce12fb3710cbad977d526bf150d9f9cf6a5bc", size = 62666, upload-time = "2026-12-08T10:53:32.528Z" },
 ]
 
 [[package]]
