@@ -32,6 +32,7 @@ from dotenv import load_dotenv
 from nuri.agents.discord.embeds import build_status_embed
 from nuri.agents.discord.thesis_stream import run as _run_thesis_stream
 from nuri.agents.discord.thesis_view import progress_embed, result_embed
+from nuri.core.log_hygiene import quiet_http_client_loggers
 from nuri.llm.thesis_events import public_event
 
 logger = logging.getLogger(__name__)
@@ -244,6 +245,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO)
+    # publisher 의 httpx 웹훅 POST 가 전체 URL(토큰 경로 포함)을 INFO 로 남기지 않게 (#2190)
+    quiet_http_client_loggers()
     token = os.getenv("DISCORD_BOT_TOKEN", "").strip()
     if not token:
         print("❌ DISCORD_BOT_TOKEN env required", flush=True)
