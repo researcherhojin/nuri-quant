@@ -34,7 +34,7 @@ export default defineConfig({
   // Start both backend API and frontend server
   webServer: [
     {
-      command: "cd .. && .venv/bin/python -m uvicorn nuri.api.main:app --host 0.0.0.0 --port 8001",
+      command: "cd .. && .venv/bin/python -m uvicorn nuri.api.main:app --host 127.0.0.1 --port 8001",
       port: 8001,
       timeout: 15000,
       reuseExistingServer: true,

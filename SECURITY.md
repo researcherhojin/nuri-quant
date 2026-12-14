@@ -172,6 +172,8 @@ The following are intentionally not part of the threat model:
   reachable only through the Next.js `/api/*` rewrite proxy on `:3000`,
   which is protected by `DASHBOARD_PASSWORD`. The developer entry points
   (`make api`, `make start`, `.vscode/launch.json`, the Playwright
-  configuration) bind `0.0.0.0` and should not be used on a production host.
+  configuration) bind `127.0.0.1` too; `make api` and `make start` expose the
+  API on the network only when `NURI_API_HOST` is set explicitly (for example
+  `NURI_API_HOST=0.0.0.0`). They should not be used on a production host.
   Restrict exposure at the network, firewall, or reverse-proxy layer rather
   than relying on application-level rate limiting.

@@ -6,7 +6,8 @@ Nuri-Quant FastAPI — Phase A~E 분석 결과를 JSON API로 제공.
     uvicorn nuri.api.main:app --reload --port 8000
 
 보안:
-    API_AUTH_ENABLED=true → JWT/API 키 인증 활성화
+    API_AUTH_ENABLED=true → JWT/API 키 인증 활성화 (/api 전 라우터 + /docs·/redoc·/openapi.json)
+    NURI_API_HOST=0.0.0.0 → __main__ 실행 시 LAN 노출 (기본 127.0.0.1)
     API_KEY=xxx → 간단한 API 키 인증
     API_SECRET_KEY=xxx → JWT 서명 키
 """
@@ -18,14 +19,16 @@ from dotenv import load_dotenv
 
 load_dotenv()  # .env → os.environ (CORS_ORIGINS 등)
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html
+from fastapi.responses import HTMLResponse, JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
+from nuri.api.auth import require_auth
 from nuri.api.routes import (
     actions,
     agents,
@@ -70,6 +73,10 @@ app = FastAPI(
     title="Nuri-Quant API",
     description="Open-source quant investment platform API",
     version="0.1.0",
+    # 기본 docs/openapi 는 인증 없이 열린다 — 끄고 아래에서 require_auth 를 건 라우트로 다시 연다
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
 )
 
 app.state.limiter = limiter
@@ -113,28 +120,52 @@ async def security_headers(request: Request, call_next):
 
 
 # ─── 라우터 등록 ───
-app.include_router(actions.router, prefix="/api")
-app.include_router(portfolio.router, prefix="/api")
-app.include_router(regime.router, prefix="/api")
-app.include_router(signals.router, prefix="/api")
-app.include_router(rebalance.router, prefix="/api")
-app.include_router(engine.router, prefix="/api")
-app.include_router(pipeline.router, prefix="/api")
-app.include_router(pipeline_refresh.router, prefix="/api")
-app.include_router(agents.router, prefix="/api")
-app.include_router(swing.router, prefix="/api")
-app.include_router(ticker.router, prefix="/api")
-app.include_router(ticker_research.router, prefix="/api")
-app.include_router(dashboard.router, prefix="/api")
-app.include_router(stream.router, prefix="/api")
-app.include_router(evidence.router, prefix="/api")
-app.include_router(external.router, prefix="/api")
-app.include_router(targets.router, prefix="/api")
-app.include_router(trades.router, prefix="/api")
-app.include_router(decisions.router, prefix="/api")
-app.include_router(alpha.router, prefix="/api")
-app.include_router(research.router, prefix="/api")
-app.include_router(learning_memory.router, prefix="/api")
+# 읽기 라우트도 인증 대상 — 라우터 단위로 require_auth 를 건다. API_AUTH_ENABLED=false
+# (기본) 이면 require_auth 가 그대로 통과하므로 동작은 바뀌지 않는다. 쓰기 라우트의
+# require_write_auth 는 그대로 두며 이중으로 걸려도 결과는 같다.
+# 인증 밖에 두는 것은 app 에 직접 붙은 /api/health · /api/auth/token · / 뿐이다.
+_ROUTERS = (
+    actions,
+    portfolio,
+    regime,
+    signals,
+    rebalance,
+    engine,
+    pipeline,
+    pipeline_refresh,
+    agents,
+    swing,
+    ticker,
+    ticker_research,
+    dashboard,
+    stream,
+    evidence,
+    external,
+    targets,
+    trades,
+    decisions,
+    alpha,
+    research,
+    learning_memory,
+)
+for _module in _ROUTERS:
+    app.include_router(_module.router, prefix="/api", dependencies=[Depends(require_auth)])
+
+
+# ─── API 문서 (require_auth) ───
+@app.get("/openapi.json", include_in_schema=False, dependencies=[Depends(require_auth)])
+def openapi_schema() -> JSONResponse:
+    return JSONResponse(app.openapi())
+
+
+@app.get("/docs", include_in_schema=False, dependencies=[Depends(require_auth)])
+def swagger_docs() -> HTMLResponse:
+    return get_swagger_ui_html(openapi_url="/openapi.json", title=f"{app.title} - Swagger UI")
+
+
+@app.get("/redoc", include_in_schema=False, dependencies=[Depends(require_auth)])
+def redoc_docs() -> HTMLResponse:
+    return get_redoc_html(openapi_url="/openapi.json", title=f"{app.title} - ReDoc")
 
 
 # ─── 인증 엔드포인트 ───
@@ -195,4 +226,6 @@ if __name__ == "__main__":
     import uvicorn
 
     port = int(os.getenv("API_PORT", "8001"))
-    uvicorn.run("nuri.api.main:app", host="0.0.0.0", port=port, reload=True)
+    # 기본은 loopback — LAN 노출은 NURI_API_HOST=0.0.0.0 으로 명시적으로 켠다
+    host = os.getenv("NURI_API_HOST", "127.0.0.1")
+    uvicorn.run("nuri.api.main:app", host=host, port=port, reload=True)

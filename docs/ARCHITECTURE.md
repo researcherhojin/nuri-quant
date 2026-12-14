@@ -407,7 +407,7 @@ Configured in `.env` (see `.env.example`) unless noted otherwise. Every key is o
 **API and dashboard**
 
 - `API_SECRET_KEY`: JWT signing key (required in production, optional in dev). When unset, `nuri/api/auth.py` generates a new `secrets.token_hex(32)` at each start, so all outstanding JWTs become invalid on restart and dashboard users must log in again. Generate one with `python3 -c "import secrets; print(secrets.token_hex(32))"`. Because `make deploy-mini` copies the local `.env` onto the Mac mini, the same value must exist in both `.env` files; otherwise a deploy reverts production to a random per-start key.
-- `API_AUTH_ENABLED` (default `false`), `API_KEY`, `API_PORT`, `CORS_ORIGINS`, `NURI_API_HEAVY_SLOTS`: API authentication, port, CORS and the heavy-route slot count
+- `API_AUTH_ENABLED` (default `false`), `API_KEY`, `API_PORT`, `NURI_API_HOST` (default `127.0.0.1`), `CORS_ORIGINS`, `NURI_API_HEAVY_SLOTS`: API authentication (all `/api` routers plus `/docs`, `/redoc`, `/openapi.json`; `/api/health` and `/api/auth/token` stay open), port, development bind host, CORS and the heavy-route slot count
 - `DASHBOARD_PASSWORD`: Next.js auth (unset means public); `POST /api/auth/token` returns 503 while it is unset. The frontend's cookie signing key `AUTH_SECRET` lives in `frontend/.env.local`.
 
 **Runtime and deployment**
@@ -538,7 +538,7 @@ data/
 
 ## Testing
 
-10,108 backend tests across 469 files (collection) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-07, main CI ran 1,489 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
+10,142 backend tests across 470 files (collection) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-07, main CI ran 1,489 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
 
 Tests run with `pytest-xdist`. The fast CI shards use `-n 8 --dist worksteal` because the suite is wait-bound (2x oversubscription on 4-core runners, #1414); the slow shards and local runs keep `-n auto`. In CI, tests marked `@pytest.mark.slow` run only in the slow shards of `main` runs, push or the catch-up's dispatch (#1812) (PR CI and `make test-fast` use `-m "not slow and not integration"`; locally `make test` includes them and `make test-slow` selects them), and tests marked `integration` are deselected by default (`addopts`) because they call real services.
 
