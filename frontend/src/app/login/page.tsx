@@ -25,8 +25,13 @@ export default function LoginPage() {
 
       if (res.ok) {
         router.replace("/");
-      } else {
+      } else if (res.status === 429) {
+        // 한도는 api/auth/route.ts 의 RATE_LIMIT_WINDOW_MS(15분)다. 바꾸면 문구도 맞춘다.
+        setError("Too many attempts. Login is temporarily blocked. Try again in up to 15 minutes.");
+      } else if (res.status === 401) {
         setError("Invalid password");
+      } else {
+        setError("Login failed");
       }
     } catch {
       setError("Connection failed");

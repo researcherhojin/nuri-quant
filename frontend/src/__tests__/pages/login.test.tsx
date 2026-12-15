@@ -74,6 +74,32 @@ describe("LoginPage", () => {
     });
   });
 
+  it("says login is temporarily blocked on 429 instead of blaming the password", async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 429 });
+
+    render(<LoginPage />);
+    const input = screen.getByPlaceholderText("Password");
+    fireEvent.change(input, { target: { value: "correctpass" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(
+      await screen.findByText("Too many attempts. Login is temporarily blocked. Try again in up to 15 minutes."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Invalid password")).not.toBeInTheDocument();
+  });
+
+  it.each([400, 500, 503])("shows a generic error on %i", async (status) => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status });
+
+    render(<LoginPage />);
+    const input = screen.getByPlaceholderText("Password");
+    fireEvent.change(input, { target: { value: "correctpass" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByText("Login failed")).toBeInTheDocument();
+    expect(screen.queryByText("Invalid password")).not.toBeInTheDocument();
+  });
+
   it("navigates to / through the Next.js router on successful login", async () => {
     global.fetch = vi.fn().mockResolvedValue({ ok: true });
 
