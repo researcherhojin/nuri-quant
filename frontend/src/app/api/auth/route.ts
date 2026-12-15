@@ -6,39 +6,24 @@ const RATE_LIMIT_MAX_ATTEMPTS = 5;
 
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
-const attemptsByIp = new Map<string, number[]>();
+// 한도는 프로세스 전역이다. route handler 는 검증 가능한 접속 주소를 받지 못하므로
+// 요청 값을 키로 쓰지 않는다.
+// 한도에 걸린 시도는 기록하지 않아 길이가 RATE_LIMIT_MAX_ATTEMPTS 를 넘지 않는다.
+let recentAttempts: number[] = [];
 
-function getClientIp(request: Request): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-
-  if (forwarded) {
-    const [firstRaw] = forwarded.split(",");
-    const first = firstRaw.trim();
-
-    if (first) return first;
-  }
-
-  return request.headers.get("x-real-ip")?.trim() || "unknown";
-}
-
-function isRateLimited(ip: string, now: number): boolean {
+function isRateLimited(now: number): boolean {
   const cutoff = now - RATE_LIMIT_WINDOW_MS;
-  const recent = (attemptsByIp.get(ip) ?? []).filter((ts) => ts > cutoff);
+  recentAttempts = recentAttempts.filter((ts) => ts > cutoff);
 
-  if (recent.length >= RATE_LIMIT_MAX_ATTEMPTS) {
-    attemptsByIp.set(ip, recent);
+  if (recentAttempts.length >= RATE_LIMIT_MAX_ATTEMPTS) return true;
 
-    return true;
-  }
-
-  recent.push(now);
-  attemptsByIp.set(ip, recent);
+  recentAttempts.push(now);
 
   return false;
 }
 
 export async function POST(request: Request) {
-  if (isRateLimited(getClientIp(request), Date.now())) {
+  if (isRateLimited(Date.now())) {
     return NextResponse.json({ error: "Too many login attempts" }, { status: 429 });
   }
 

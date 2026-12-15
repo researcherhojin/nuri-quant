@@ -133,40 +133,63 @@ describe("POST /api/auth", () => {
     expect(resp.status).toBe(400);
   });
 
-  it("rate limits after 5 attempts per IP and returns 429", async () => {
+  // 요청마다 헤더가 달라도 같은 한도를 쓴다 — 헤더를 키로 되돌리면 실패한다.
+  it("rate limits after 5 attempts regardless of client-supplied headers", async () => {
     vi.stubEnv("DASHBOARD_PASSWORD", "secret123");
     const { POST } = await import("@/app/api/auth/route");
 
-    for (let i = 0; i < 5; i += 1) {
-      const req = new Request("http://localhost:3000/api/auth", {
-        method: "POST",
-        headers: { "x-forwarded-for": "10.0.0.1" },
-        body: JSON.stringify({ password: "wrong" }),
-      });
+    const attempt = (n: number, password: string) =>
+      POST(
+        new Request("http://localhost:3000/api/auth", {
+          method: "POST",
+          headers: {
+            "x-forwarded-for": `198.51.100.${n}`,
+            "x-real-ip": `203.0.113.${n}`,
+            forwarded: `for=192.0.2.${n}`,
+            "user-agent": `agent-${n}`,
+          },
+          body: JSON.stringify({ password }),
+        }),
+      );
 
-      const resp = await POST(req);
-      expect(resp.status).toBe(401);
+    for (let i = 1; i <= 5; i += 1) {
+      expect((await attempt(i, "wrong")).status).toBe(401);
     }
 
-    const blocked = await POST(
-      new Request("http://localhost:3000/api/auth", {
-        method: "POST",
-        headers: { "x-forwarded-for": "10.0.0.1" },
-        body: JSON.stringify({ password: "secret123" }),
-      }),
-    );
-
+    const blocked = await attempt(6, "secret123");
     expect(blocked.status).toBe(429);
+    expect(blocked.body).toEqual({ error: "Too many login attempts" });
+  });
 
-    // Different IP is unaffected
-    const otherIp = await POST(
-      new Request("http://localhost:3000/api/auth", {
-        method: "POST",
-        headers: { "x-forwarded-for": "10.0.0.2" },
-        body: JSON.stringify({ password: "secret123" }),
-      }),
-    );
+  it("allows login again once the window has passed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
 
-    expect(otherIp.status).toBe(200);
+    try {
+      vi.stubEnv("DASHBOARD_PASSWORD", "secret123");
+      const { POST } = await import("@/app/api/auth/route");
+
+      const attempt = (password: string) =>
+        POST(
+          new Request("http://localhost:3000/api/auth", {
+            method: "POST",
+            body: JSON.stringify({ password }),
+          }),
+        );
+
+      const start = Date.now();
+
+      for (let i = 0; i < 5; i += 1) {
+        expect((await attempt("wrong")).status).toBe(401);
+      }
+
+      vi.setSystemTime(start + 15 * 60 * 1000 - 1);
+      expect((await attempt("secret123")).status).toBe(429);
+
+      // 막힌 시도는 기록되지 않으므로 창이 늘어나지 않는다.
+      vi.setSystemTime(start + 15 * 60 * 1000);
+      expect((await attempt("secret123")).status).toBe(200);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
