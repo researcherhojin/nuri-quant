@@ -34,6 +34,13 @@ updates:
       time: "09:00"
       timezone: "Asia/Seoul"
     open-pull-requests-limit: 5
+    # cooldown (#2191): 공개 직후의 새 버전을 바로 제안하지 않는다. 자동 병합 → mini
+    # autopull → 운영 반영 경로에서 사람 검토 없이 막 나온 릴리스가 실행되는 창을 줄인다.
+    # semver-minor/patch-days 를 비우면 default-days 가 적용된다. 보안 업데이트는
+    # cooldown 대상이 아니다 (GitHub 문서 dependabot-options-reference#cooldown).
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
     labels:
       - "dependencies"
       - "backend"
@@ -94,6 +101,10 @@ updates:
       time: "09:00"
       timezone: "Asia/Seoul"
     open-pull-requests-limit: 5
+    # cooldown (#2191): uv 항목과 같은 이유·값.
+    cooldown:
+      default-days: 7
+      semver-major-days: 30
     labels:
       - "dependencies"
       - "frontend"
@@ -160,6 +171,10 @@ updates:
       interval: monthly
       day: monday
     open-pull-requests-limit: 3
+    # cooldown (#2191): GitHub Actions 는 문서상 default-days 만 지원한다
+    # (semver-*-days 미지원) — 그래서 major 30일을 따로 둘 수 없다.
+    cooldown:
+      default-days: 7
     labels:
       - "dependencies"
       - "ci"
