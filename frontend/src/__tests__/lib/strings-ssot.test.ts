@@ -32,6 +32,7 @@ const MIGRATED = [
   "src/components/ui/sidebar.tsx",
   "src/app/pipeline/page-view.tsx",
   "src/app/(overview)/page.tsx",
+  "src/app/login/page.tsx",
   "src/app/ticker-next/[symbol]/generate-briefing.tsx",
   "src/app/ticker-next/[symbol]/public-briefing.tsx",
 ];
