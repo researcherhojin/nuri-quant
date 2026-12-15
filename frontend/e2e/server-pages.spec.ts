@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { LOGIN } from "../src/lib/strings";
 
 test.describe("Server Component Pages (real backend)", () => {
   test("signals page renders scorecard table", async ({ page }) => {
@@ -69,6 +70,10 @@ test.describe("Server Component Pages (real backend)", () => {
   test("login page renders form", async ({ page }) => {
     await page.goto("/login", { timeout: 15000 });
     await expect(page.locator('input[type="password"]')).toBeVisible({ timeout: 5000 });
+    const main = page.locator("main");
+    await expect(main.getByText(LOGIN.SUBTITLE)).toBeVisible();
+    await expect(main.getByPlaceholder(LOGIN.PASSWORD_PLACEHOLDER)).toBeVisible();
+    await expect(main.getByRole("button", { name: LOGIN.SUBMIT })).toBeVisible();
   });
 
   test("explore page renders search and quicklinks", async ({ page }) => {

@@ -538,6 +538,19 @@ export const ERRORS = {
   PIPELINE_GATE_FAILED: "게이트 조건을 불러오지 못했습니다 — 조건이 없는 것과 다릅니다.",
 } as const;
 
+/* ── Login Page ─────────────────────────────────────────────── */
+export const LOGIN = {
+  SUBTITLE: "대시보드 로그인",
+  PASSWORD_PLACEHOLDER: "비밀번호",
+  SUBMIT: "로그인",
+  SUBMITTING: "로그인 중…",
+  // 한도는 api/auth/route.ts 의 RATE_LIMIT_WINDOW_MS(15분)다. 바꾸면 문구도 맞춘다.
+  ERROR_RATE_LIMITED: "로그인 시도가 너무 많아 잠시 막혔습니다. 최대 15분 뒤 다시 시도해 주세요.",
+  ERROR_INVALID_PASSWORD: "비밀번호가 올바르지 않습니다.",
+  ERROR_FAILED: "로그인하지 못했습니다. 잠시 후 다시 시도해 주세요.",
+  ERROR_NETWORK: "서버에 연결하지 못했습니다.",
+} as const;
+
 /**
  * #1683: 탐색 후보에 붙는 파이프라인 분류 문구. 점수·임계·차단 사유는 전부 API 값이다 —
  * 여기에는 숫자 임계를 두지 않는다. 매매 지시가 아니라 시스템의 분류다.
