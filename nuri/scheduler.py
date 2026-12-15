@@ -221,9 +221,10 @@ def _dispatch_collector(name: str, **kwargs):
 
         return WallStreetCollector().run()
     elif name == "memory_snapshot":
-        from nuri.trading.engine.memory import save_snapshot
+        # 스냅샷만 저장하지 않는다 — 백테스트를 먼저 다시 돌리고 그 결과로 저장한다 (#2211)
+        from nuri.trading.engine.validation_run import run_validation
 
-        n = save_snapshot()
+        n = run_validation()
         logger.info(f"[memory_snapshot] {n}건 저장")
         return n
     elif name == "decision_pnl":
@@ -929,8 +930,13 @@ SCHEDULES = [
     # ETF 자금흐름 (주 1회 일요일 03:00)
     # Wall Street 데이터 (주 1회 일요일 03:30)
     {"name": "wallstreet", "func": _run_collector, "args": ("wallstreet",), "cron": "30 3 * * 0"},
-    # Learning Memory 스냅샷 (주 1회 일요일 04:00)
-    {"name": "memory_snapshot", "func": _run_collector, "args": ("memory_snapshot",), "cron": "0 4 * * 0"},
+    # 시그널 재검증 + Learning Memory 스냅샷 (주 1회 일요일 04:15, `make validate` 와 같은 함수, #2211).
+    # 잡 둘로 나누지 않는다: 잡끼리는 성공 의존성이 없어, 재검증이 실패하거나 늦으면 스냅샷이 지난
+    # 결과를 새 날짜로 저장한다. 한 잡 안에서 이어지면 실패한 주에는 아무것도 저장되지 않고
+    # `collector_runs` 의 failed 행을 `collector_health`(08:10)가 #ops 로 올린다.
+    # 04:15 인 이유: 입력 수집(13F 01:00 · estimates 02:00 · wallstreet 03:30)과 prune_reports(03:30)
+    # 뒤이고, 정시(macro·news)·10분 간격 잡과 겹치지 않으며 maintenance_audit(04:30) 앞이다.
+    {"name": "memory_snapshot", "func": _run_collector, "args": ("memory_snapshot",), "cron": "15 4 * * 0"},
     # decisions 테이블 raw P&L 갱신 (매일 07:00 — 시장 개장 전). NOT alpha (아래 alpha_tracking).
     {"name": "decision_pnl", "func": _run_collector, "args": ("decision_pnl",), "cron": "0 7 * * *"},
     # recommendations forward return 갱신 (매일 07:02 — decision_pnl 직후, consensus 07:05 **전**).
@@ -1015,7 +1021,7 @@ SCHEDULES = [
     {"name": "outbox_watchdog", "func": _run_outbox_watchdog, "args": (), "cron": "*/10 * * * *"},
     # 유지보수 발굴 주간 스캔 (#1308 Phase 0) — 일요일 04:30 KST. 03:00 은
     # db_maintenance(VACUUM/checkpoint) 슬롯이라 매주 lock 경합
-    # 위험 (codex P1). 04:30 은 memory_snapshot(04:00) 뒤·backfill(05:00) 앞의 빈
+    # 위험 (codex P1). 04:30 은 memory_snapshot(04:15) 뒤·backfill(05:00) 앞의 빈
     # 슬롯이고 정시(hourly macro/news)도 피한다. 로컬 원장 staging 만 — GitHub 쓰기 없음.
     {"name": "maintenance_audit", "func": _run_maintenance_audit, "args": (), "cron": "30 4 * * 0"},
     # 기계 밖 감시 dead-man heartbeat (#1191 C) — production(mini)에서만 실제 push,
@@ -1115,8 +1121,8 @@ SCHEDULES = [
         "tz": "Asia/Seoul",
     },
     # data/reports 날짜 디렉터리 30일 보존 (#1654) — 일요일 03:30 KST. `wallstreet` 과 같은 슬롯이지만
-    # 그쪽은 DB 에만 쓰고 report 디렉터리를 읽지 않는다; `memory_snapshot`(04:00) 이 읽는
-    # signal_results.csv 는 CONSUMED_ARTIFACTS 가드로 최신 보유 디렉터리가 남는다.
+    # 그쪽은 DB 에만 쓰고 report 디렉터리를 읽지 않는다; `memory_snapshot`(04:15) 이 실패해도
+    # 마지막 정상 scorecard/results 는 CONSUMED_ARTIFACTS 가드로 최신 보유 디렉터리가 남는다.
     {"name": "prune_reports", "func": _prune_reports, "args": (), "cron": "30 3 * * 0"},
 ]
 

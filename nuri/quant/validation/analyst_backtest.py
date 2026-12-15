@@ -164,14 +164,14 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="애널리스트 목표가 검증")
     parser.add_argument("--min-days", type=int, default=90, help="최소 경과일 (기본 90)")
+    parser.add_argument("--output-dir", type=Path, help="CSV 저장 폴더 (기본 data/reports/<오늘>)")
     args = parser.parse_args(argv)
 
     results = validate_estimates(min_elapsed_days=args.min_days)
     print_results(results)
 
     if results:
-        today = today_kst()
-        output_dir = REPORT_DIR / today
+        output_dir = args.output_dir or REPORT_DIR / today_kst()
         output_dir.mkdir(parents=True, exist_ok=True)
         pd.DataFrame([asdict(r) for r in results]).to_csv(output_dir / "analyst_results.csv", index=False)
     return 0

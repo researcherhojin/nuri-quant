@@ -244,14 +244,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="슈퍼투자자 추종 백테스트")
     parser.add_argument("--investor", help="특정 투자자")
     parser.add_argument("--hold-days", type=int, default=120, help="보유 기간 (일)")
+    parser.add_argument("--output-dir", type=Path, help="CSV 저장 폴더 (기본 data/reports/<오늘>)")
     args = parser.parse_args(argv)
 
     results = backtest_superinvestor(investor=args.investor, hold_days=args.hold_days)
     scorecards = generate_scorecard(results, args.hold_days)
     print_scorecard(scorecards)
 
-    today = today_kst()
-    output_dir = REPORT_DIR / today
+    output_dir = args.output_dir or REPORT_DIR / today_kst()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     if results:

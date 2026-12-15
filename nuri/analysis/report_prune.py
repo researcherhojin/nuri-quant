@@ -7,9 +7,9 @@
 `engine/gate.py` · `recommend/candidates.py` 는 최신 `signal_scorecard.csv`, `engine/memory.py` ·
 `regime/strategy_map.py` 는 최신 `signal_results.csv`.
 
-그 산출물은 **자동으로 다시 만들어지지 않는다** — 스케줄러에는 scorecard/results 를 쓰는 잡이 없고
-`make validate` / `make full-scan` (Phase C) 를 사람이 돌릴 때만 생긴다(dev 실측: scorecard 가 있는
-디렉터리는 08-17 · 08-30 · 10-06 셋뿐, 그 사이는 evidence 만). 그래서 "가장 최근 디렉터리" 만
+그 산출물은 **매일 만들어지지 않는다** — scorecard/results 는 주간 `memory_snapshot` 잡(#2211)이나
+`make validate` / `make full-scan` (Phase C) 때만 생기고, 주간 잡은 실패하면 아무것도 쓰지 않는다
+(dev 실측: scorecard 가 있는 디렉터리는 08-17 · 08-30 · 10-06 셋뿐, 그 사이는 evidence 만). 그래서 "가장 최근 디렉터리" 만
 남기면 scorecard 가 든 8월 디렉터리를 지우고 소비자가 빈손이 된다(Codex #1654 P1). 보존 규칙은
 두 겹이다: 보존 기간 안의 날짜 디렉터리, 그리고 **소비되는 산출물마다 그것이 있는 최신 디렉터리**.
 

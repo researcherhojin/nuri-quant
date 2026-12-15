@@ -326,13 +326,8 @@ analyze:
 # ═══════════════════════════════════════════════════════════════
 # VALIDATION (Phase C) — Gate 검증 후 실행
 # ═══════════════════════════════════════════════════════════════
-validate: ## Full signal validation suite — gate_check + signal/superinvestor/analyst backtest + scorecard + memory snapshot
-	$(PYTHON) scripts/verify/gate_check.py validate
-	$(PYTHON) -m nuri.quant.validation.signal_backtest
-	$(PYTHON) -m nuri.quant.validation.superinvestor_backtest
-	$(PYTHON) -m nuri.quant.validation.analyst_backtest
-	$(PYTHON) -m nuri.quant.validation.scorecard
-	$(PYTHON) -m nuri.trading.engine.memory --snapshot
+validate: ## Full signal validation suite — gate + signal/superinvestor/analyst backtest + scorecard + memory snapshot (same entry point as the weekly job)
+	$(PYTHON) -m nuri.trading.engine.validation_run
 
 
 # ═══════════════════════════════════════════════════════════════
