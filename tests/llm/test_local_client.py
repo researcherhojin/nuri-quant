@@ -108,7 +108,16 @@ class TestBeforeAnyRequest:
     def test_the_byte_bound_counts_utf8_bytes_plus_overhead(self, cfg):
         assert lc.byte_bound("가", cfg) == 3 + cfg["template_overhead_tokens"]
 
-    @pytest.mark.parametrize("url", ["http://10.0.0.5:11434", "http://example.com:11434", "http://:11434"])
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://10.0.0.5:11434",
+            "http://example.com:11434",
+            "http://:11434",
+            # 파서 불일치 — stdlib 은 127.0.0.1 로, 실제 연결(urllib3)은 example.invalid 로 읽는다
+            "http://example.invalid\\@127.0.0.1:11434",
+        ],
+    )
     def test_a_non_loopback_url_is_refused_without_a_request(self, cfg, url):
         s = FakeSession(cfg)
         cfg["base_url"] = url
@@ -130,6 +139,24 @@ class TestBeforeAnyRequest:
     @pytest.mark.parametrize("url", ["http://127.0.0.1:11434", "http://localhost:11434", "http://[::1]:11434"])
     def test_loopback_urls_pass(self, url):
         assert lc.is_loopback(url)
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://example.invalid\\@127.0.0.1:11434",  # stdlib → 127.0.0.1, urllib3 → example.invalid
+            "http://127.0.0.1:11434\\@example.invalid/",  # 반대 방향 불일치
+            "http://127.0.0.1\\.example.invalid/",
+            "http://user@127.0.0.1:11434",  # userinfo 는 loopback 이어도 거부
+            "http://127.0.0.1:11434@example.invalid",
+            "http://%31%32%37.0.0.1:11434",  # 퍼센트 인코딩 host
+            "ftp://127.0.0.1:11434",
+            "127.0.0.1:11434",  # scheme 없음
+            "http://[::1:11434",  # 파싱 실패
+            "",
+        ],
+    )
+    def test_ambiguous_or_non_http_urls_are_refused(self, url):
+        assert not lc.is_loopback(url)
 
     def test_the_session_ignores_environment_proxies(self):
         with lc._session() as s:

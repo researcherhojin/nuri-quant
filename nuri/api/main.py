@@ -53,11 +53,14 @@ from nuri.api.routes import (
     ticker_research,
     trades,
 )
+from nuri.core.log_hygiene import quiet_http_client_loggers
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("nuri.api")
 # yfinance 404/401 에러 로그 억제 (ETF/KS 종목에서 대량 발생)
 logging.getLogger("yfinance").setLevel(logging.CRITICAL)
+# httpx 요청 줄의 전체 URL(웹훅 토큰 경로 포함)을 INFO 로그에서 뺀다 (#2190)
+quiet_http_client_loggers()
 
 # ─── 보안 경고 ───
 if not os.getenv("API_SECRET_KEY"):

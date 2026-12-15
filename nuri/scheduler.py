@@ -22,6 +22,7 @@ from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.cron import CronTrigger
 
 from nuri.core.db import init_db
+from nuri.core.log_hygiene import quiet_http_client_loggers
 from nuri.scheduler_crontab import _crontab_dow
 
 
@@ -66,6 +67,8 @@ def _configure_logging() -> None:
     # (CRITICAL on universe); this is the global belt-and-suspenders.
     # MUST be set before any early-return so DISABLE_FILE / read-only paths still silence.
     logging.getLogger("yfinance").setLevel(logging.WARNING)
+    # httpx 요청 줄에는 웹훅 URL(토큰 경로 포함)이 그대로 찍힌다 — 파일 로그에 남기지 않는다 (#2190).
+    quiet_http_client_loggers()
 
     if os.environ.get("NURI_SCHEDULER_LOG_DISABLE_FILE", "0") == "1":
         return

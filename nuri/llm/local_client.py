@@ -39,6 +39,7 @@ from urllib.parse import urlsplit
 
 import requests
 import yaml
+from urllib3.util import parse_url
 
 from nuri.core.timezone import kst_now
 
@@ -83,8 +84,26 @@ def load_config(path: Path = CONFIG_PATH) -> dict[str, Any]:
 
 
 def is_loopback(url: str) -> bool:
-    host = urlsplit(url).hostname
-    if host is None:
+    """URL 의 host 가 이 머신(loopback)인가. 애매하거나 파싱이 안 되면 False.
+
+    host 는 실제로 연결하는 라이브러리(requests → urllib3 `parse_url`)의 해석으로 판정한다.
+    stdlib `urlsplit` 과 urllib3 는 역슬래시 · userinfo 를 다르게 읽어, 한쪽 기준으로만 보면
+    검사한 host 와 연결하는 host 가 달라질 수 있다. 그래서 두 파서가 같은 host 를 내야 하고,
+    로컬 LLM 주소에 쓸 일이 없는 `@` · `\\` · `%` 가 있으면 파싱 전에 거부한다.
+    """
+    if any(ch in url for ch in "@\\%"):
+        return False
+    try:
+        parsed = parse_url(url)
+        std_host = urlsplit(url).hostname
+    except ValueError:  # LocationParseError 도 ValueError 하위 클래스
+        return False
+    if parsed.scheme not in ("http", "https") or parsed.host is None:
+        return False
+    host = parsed.host.lower()
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    if host != std_host:
         return False
     if host == "localhost":
         return True
