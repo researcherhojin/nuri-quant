@@ -208,6 +208,7 @@ class TestApiMainRunpy:
         import sys
 
         monkeypatch.setenv("API_PORT", "9999")
+        monkeypatch.delenv("NURI_API_HOST", raising=False)
         # uvicorn 모듈 자체를 mock 으로 sys.modules 주입 → import uvicorn / uvicorn.run 호출 캡처
         fake_uvicorn = MagicMock()
         monkeypatch.setitem(sys.modules, "uvicorn", fake_uvicorn)
@@ -218,4 +219,18 @@ class TestApiMainRunpy:
         fake_uvicorn.run.assert_called_once()
         kwargs = fake_uvicorn.run.call_args.kwargs
         assert kwargs.get("port") == 9999
-        assert kwargs.get("host") == "0.0.0.0"
+        # 기본 바인딩은 loopback (#2192) — 0.0.0.0 이면 같은 네트워크에 API 가 열린다
+        assert kwargs.get("host") == "127.0.0.1"
+
+    def test_main_module_host_is_an_explicit_env_opt_in(self, monkeypatch):
+        import runpy
+        import sys
+
+        monkeypatch.setenv("NURI_API_HOST", "0.0.0.0")
+        fake_uvicorn = MagicMock()
+        monkeypatch.setitem(sys.modules, "uvicorn", fake_uvicorn)
+        monkeypatch.setattr(sys, "argv", ["main"])
+
+        runpy.run_module("nuri.api.main", run_name="__main__")
+
+        assert fake_uvicorn.run.call_args.kwargs.get("host") == "0.0.0.0"

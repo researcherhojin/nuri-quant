@@ -12,6 +12,8 @@ source "$(dirname "$0")/../_common.sh"
 banner "Nuri-Quant Service Starting"
 
 API_PORT="${API_PORT:-8001}"
+# 기본은 loopback — LAN 노출은 NURI_API_HOST=0.0.0.0 으로 명시적으로 켠다
+API_HOST="${NURI_API_HOST:-127.0.0.1}"
 FRONTEND_PORT="${FRONTEND_PORT:-3000}"
 
 # 포트 충돌 확인
@@ -24,8 +26,8 @@ for PORT in $API_PORT $FRONTEND_PORT; do
 done
 
 # Backend (FastAPI)
-echo -e "${GREEN}Starting FastAPI backend on :${API_PORT}...${NC}"
-$PYTHON -m uvicorn nuri.api.main:app --host 0.0.0.0 --port "$API_PORT" &
+echo -e "${GREEN}Starting FastAPI backend on ${API_HOST}:${API_PORT}...${NC}"
+$PYTHON -m uvicorn nuri.api.main:app --host "$API_HOST" --port "$API_PORT" &
 API_PID=$!
 echo "  API PID: $API_PID"
 
