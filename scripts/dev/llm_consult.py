@@ -31,7 +31,6 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures as cf
-import ipaddress
 import os
 import re
 import shutil
@@ -39,11 +38,11 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import requests
 
 from nuri.core.timezone import kst_now, today_kst
+from nuri.llm.local_client import is_loopback
 
 STRATA_URL = "http://127.0.0.1:8081/v1/chat/completions"
 LOCAL_URL = os.environ.get("NURI_LLM_LOCAL_URL") or os.environ.get("NURI_LLM_QWEN_URL", STRATA_URL)
@@ -78,19 +77,9 @@ def is_loopback_url(url: str) -> bool:
 
     `--local-only` 는 env 로 바꿀 수 있는 `LOCAL_URL` 이 다른 머신을 가리키면 거부한다 —
     `--qwen-only` 만으로는 `NURI_LLM_LOCAL_URL` 하나로 비공개 prompt 가 밖으로 나간다.
+    판정은 `local_client.is_loopback` 하나를 쓴다 — 두 곳이 따로 파싱하면 다시 어긋난다.
     """
-    try:
-        host = urlsplit(url).hostname
-    except ValueError:
-        return False
-    if host is None:
-        return False
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+    return is_loopback(url)
 
 
 def local_server_up() -> bool:
@@ -180,6 +169,8 @@ def consult_qwen(prompt: str, system: str = DEFAULT_SYSTEM_PROMPT, *, trust_env:
             "max_tokens": 8000,
         },
         timeout=LOCAL_TIMEOUT_S,
+        # loopback 서버가 307/308 을 주면 body 를 실은 채 다른 host 로 다시 보낸다 — 따라가지 않는다
+        allow_redirects=False,
     )
     resp.raise_for_status()
     result = resp.json()

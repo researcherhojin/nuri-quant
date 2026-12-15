@@ -45,6 +45,10 @@ class TestIsLoopbackUrl:
             "http://[::1/v1",  # 파싱 실패
             "not a url",
             "",
+            # 파서 불일치 — stdlib 은 127.0.0.1 로, 실제 연결(urllib3)은 example.invalid 로 읽는다
+            "http://example.invalid\\@127.0.0.1:8080/v1/chat/completions",
+            "http://127.0.0.1:1234\\@example.invalid/v1",
+            "http://%31%32%37.0.0.1:1234/v1",  # 퍼센트 인코딩 host
         ],
     )
     def test_rejects_everything_else(self, url: str) -> None:
@@ -90,6 +94,33 @@ class TestLocalRequestIgnoresEnvProxy:
         assert self._proxies_seen(monkeypatch, trust_env=True)
 
 
+class TestLocalRequestDoesNotFollowRedirects:
+    """loopback 서버가 307 을 주면 requests 는 prompt body 를 실은 채 Location 으로 다시 보낸다."""
+
+    @pytest.mark.parametrize("trust_env", [True, False])
+    def test_a_redirect_is_not_followed(self, monkeypatch: pytest.MonkeyPatch, trust_env: bool) -> None:
+        import requests
+        import requests.adapters
+
+        monkeypatch.setattr(llm_consult, "LOCAL_URL", "http://127.0.0.1:1234/v1/chat/completions")
+        sent: list[str] = []
+
+        def _send(_self, request, **_kwargs):
+            sent.append(request.url)
+            resp = requests.Response()
+            resp.status_code = 307
+            resp.headers["Location"] = "http://example.invalid/v1/chat/completions"
+            resp._content = b'{"choices":[{"message":{"content":"X"},"finish_reason":"stop"}]}'
+            resp.request = request
+            resp.url = request.url
+            return resp
+
+        monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", _send)
+        result = llm_consult.consult_qwen("synthetic", trust_env=trust_env)
+        assert sent == ["http://127.0.0.1:1234/v1/chat/completions"]
+        assert result["ok"] is False, "200 이 아닌 응답은 채택하지 않는다"
+
+
 def _argv(tmp_path: Path, *flags: str) -> list[str]:
     prompt = tmp_path / "prompt.txt"
     prompt.write_text("synthetic private context", encoding="utf-8")
@@ -97,11 +128,18 @@ def _argv(tmp_path: Path, *flags: str) -> list[str]:
 
 
 class TestLocalOnlyCli:
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://10.0.0.5:1234/v1/chat/completions",
+            "http://example.invalid\\@127.0.0.1:8080/v1/chat/completions",  # 파서 불일치
+        ],
+    )
     def test_non_loopback_url_is_refused_before_any_network(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, url: str
     ) -> None:
         # LOCAL_URL 은 import 시점에 정해지므로 모듈 속성을 바꾼다
-        monkeypatch.setattr(llm_consult, "LOCAL_URL", "http://10.0.0.5:1234/v1/chat/completions")
+        monkeypatch.setattr(llm_consult, "LOCAL_URL", url)
         monkeypatch.setattr(sys, "argv", _argv(tmp_path, "--local-only"))
         with (
             patch.object(llm_consult.requests, "post", side_effect=AssertionError("network")) as post,
@@ -113,7 +151,8 @@ class TestLocalOnlyCli:
         assert not list(tmp_path.glob("*_s.md")), "거부된 런은 archive 를 남기지 않는다"
         err = capsys.readouterr().err
         assert "refused" in err
-        assert "10.0.0.5" not in err, "URL 값은 로그로 새지 않는다"
+        assert url not in err, "URL 값은 로그로 새지 않는다"
+        assert "10.0.0.5" not in err and "example.invalid" not in err
 
     def test_loopback_url_runs_the_local_model_only(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(llm_consult, "LOCAL_URL", "http://127.0.0.1:1234/v1/chat/completions")
