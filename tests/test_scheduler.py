@@ -154,10 +154,10 @@ class TestScheduler:
         mock_collector.run.assert_called_once()
 
     def test_run_collector_memory_snapshot(self):
-        """_run_collector dispatches to memory save_snapshot."""
+        """_run_collector 가 스냅샷 단독이 아니라 재검증 전체로 보낸다 (#2211)."""
         from nuri.scheduler import _run_collector
 
-        with patch("nuri.trading.engine.memory.save_snapshot", return_value=5) as mock_snap:
+        with patch("nuri.trading.engine.validation_run.run_validation", return_value=5) as mock_snap:
             _run_collector("memory_snapshot")
         mock_snap.assert_called_once()
 

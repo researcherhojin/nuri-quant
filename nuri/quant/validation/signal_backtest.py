@@ -803,6 +803,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Nuri-Quant 시그널 백테스트")
     parser.add_argument("--ticker", help="특정 종목")
     parser.add_argument("--signal", help="특정 시그널 (예: rsi_oversold)")
+    parser.add_argument("--output-dir", type=Path, help="CSV 저장 폴더 (기본 data/reports/<오늘>)")
     args = parser.parse_args(argv)
 
     sigs = [args.signal] if args.signal else None
@@ -810,8 +811,7 @@ def main(argv: list[str] | None = None) -> int:
     scorecards = generate_scorecard(results)
     print_scorecard(scorecards)
 
-    today = today_kst()
-    output_dir = REPORT_DIR / today
+    output_dir = args.output_dir or REPORT_DIR / today_kst()
     output_dir.mkdir(parents=True, exist_ok=True)
 
     save_backtest_csvs(output_dir, results, scorecards)

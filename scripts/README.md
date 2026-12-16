@@ -41,7 +41,7 @@ scripts/
 | `check_orphan_imports.py` | first-party import 가 실제 모듈을 가리키는지 검사 | `verify_all.sh` 내부 |
 | `check_pyright_diff.py` | push 가 추가·변경한 줄의 pyright 오류만 검사 | `pre_push_check.sh` Section 2e |
 | `pre_push_check.sh` | pre-push gate (drift + lint + shellcheck + doc counts + spellcheck + pyright + test + privacy) | git pre-push hook (`--skip-tests`) / 수동 전체 실행 |
-| `gate_check.py` | pre-stage gate validation (Makefile 단계 실행 전 호출) | `make validate` / `make regime` / `make recommend` 내부 |
+| `gate_check.py` | pre-stage gate validation (Makefile 단계 실행 전 호출) | `make regime` / `make recommend` 내부 |
 
 ## deploy/ — deploy + sync between machines
 

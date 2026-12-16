@@ -93,14 +93,14 @@ class StrategyRecommendation:
 # ═══════════════════════════════════════════════════════
 
 
-def analyze_signal_by_regime(db_path=None) -> pd.DataFrame:
-    """C-1 시그널 결과 각 거래에 레짐 라벨을 붙여 교차분석.
+def analyze_signal_by_regime(db_path=None, results_csv: Path | None = None) -> pd.DataFrame:
+    """C-1 시그널 결과 각 거래에 레짐 라벨을 붙여 교차분석. `results_csv` 가 없으면 최신 파일을 쓴다.
 
     Returns:
         DataFrame: signal_id, regime, trades, win_rate, avg_return, profit_factor
     """
     # C-1 signal_results.csv 로드
-    results_csv = _find_latest_csv("signal_results.csv")
+    results_csv = results_csv or _find_latest_csv("signal_results.csv")
     if results_csv is None:
         return pd.DataFrame()
 

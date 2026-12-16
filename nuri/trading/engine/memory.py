@@ -38,12 +38,16 @@ class PerformanceDrift:
     detail: str
 
 
-def save_snapshot(db_path=None) -> int:
-    """현재 시그널 성과를 strategy_memory에 스냅샷 저장 (append-only)."""
+def save_snapshot(db_path=None, results_csv: Path | None = None) -> int:
+    """현재 시그널 성과를 strategy_memory에 스냅샷 저장 (append-only).
+
+    `results_csv` 를 주면 그 파일만 쓴다 — 재검증이 방금 만든 결과를 넘겨, 다른 날짜의 파일이
+    오늘 스냅샷으로 저장되지 않게 한다 (#2211). 없으면 가장 최근 파일을 찾는다.
+    """
     today = today_kst()
 
     # signal_results.csv에서 거래 데이터 로드
-    results_csv = _find_latest_csv("signal_results.csv")
+    results_csv = results_csv or _find_latest_csv("signal_results.csv")
     if results_csv is None:
         logger.warning("signal_results.csv 없음. make validate 먼저 실행.")
         return 0
@@ -56,7 +60,7 @@ def save_snapshot(db_path=None) -> int:
     try:
         from nuri.quant.regime.strategy_map import analyze_signal_by_regime
 
-        cross_df = analyze_signal_by_regime(db_path=db_path)
+        cross_df = analyze_signal_by_regime(db_path=db_path, results_csv=results_csv)
     except Exception:
         cross_df = pd.DataFrame()
 

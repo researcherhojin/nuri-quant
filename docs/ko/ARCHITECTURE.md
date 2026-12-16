@@ -126,7 +126,7 @@ verdict 는 규칙 기반이다. agent, consensus, 결정 기록은 LLM 을 호�
 
 ### 수동 리서치 경로
 
-`make validate`, `make regime`, `make strategy`, `make full-scan` 이 리서치 진입점이다. signal backtest(`make validate`)는 `signal_results.csv` 와 `signal_scorecard.csv` 를 `data/reports/YYYY-MM-DD/` 에 쓴다. strategy map(`make regime`)은 backtest 거래마다 진입 시점의 regime 라벨을 붙인다. strategy monitor(`make strategy`)는 `regime_transitions` 를 기록한다. `candidates.py` 는 이 regime 통계로 confidence 를 보정한다. `make full-scan` 은 backtest, strategy map, candidate screen 을 한 번에 실행한다. backtest 를 실행하는 scheduled job 은 없다. 주간 `memory_snapshot` job 은 최신 `signal_results.csv` 를 같은 시그널 × regime 분석을 거쳐 `strategy_memory` 로 읽어 들인다. 따라서 그 입력은 마지막 수동 실행 시점만큼만 최신이다.
+`make validate`, `make regime`, `make strategy`, `make full-scan` 이 리서치 진입점이다. signal backtest(`make validate`)는 `signal_results.csv` 와 `signal_scorecard.csv` 를 `data/reports/YYYY-MM-DD/` 에 쓴다. strategy map(`make regime`)은 backtest 거래마다 진입 시점의 regime 라벨을 붙인다. strategy monitor(`make strategy`)는 `regime_transitions` 를 기록한다. `candidates.py` 는 이 regime 통계로 confidence 를 보정한다. `make full-scan` 은 backtest, strategy map, candidate screen 을 한 번에 실행한다. 주간 `memory_snapshot` job(일요일 04:15 KST)은 `make validate` 와 같은 함수(`nuri/trading/engine/validation_run.py`)를 실행한다. 게이트, signal · superinvestor · analyst backtest, scorecard 순서로 돌고, 방금 만든 결과를 같은 시그널 × regime 분석을 거쳐 `strategy_memory` snapshot 으로 저장한다(#2211). 파일은 `data/reports/` 밖에서 만들고 모든 단계가 성공한 뒤에만 옮긴다. 게이트가 막거나 단계가 실패하거나 backtest 거래가 없으면 마지막 정상 scorecard 를 그대로 두고 그 주의 snapshot 은 저장하지 않으며, `collector_runs` 의 실패 행이 `collector_health` 를 거쳐 `#ops` 로 올라간다.
 
 매매 후보를 계산할 때는 한국시간 오늘까지의 날짜가 붙은 최신 스코어카드를 읽는다. 시그널 백테스트와 검증 명령은 모두 수익률 방향을 CSV에 기록한다. 검증 요약의 매수·매도 건수에는 근거 등급이 actionable이고 현재 시장 국면에 맞는 후보만 들어간다.
 
@@ -376,7 +376,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 ## Scheduler
 
-`nuri/scheduler.py` 는 57 cron jobs in the `SCHEDULES` list 를 정의하고, 여기에 1분 간격 `heartbeat` interval job 이 하나 더 있다. 시각은 호스트 로컬 시간이며(production 호스트에서는 KST), job 이 자기 timezone 을 지정한 경우만 다르다(`premarket_brief` 는 `US/Eastern` 으로 실행되고, `thesis_pilot` · `thesis_pilot_check` 는 UTC 호스트에서도 KST 시각을 지키도록 `Asia/Seoul` 로 고정한다). collector import 는 import 시점의 부작용을 피하려고 `_dispatch_collector()` 안으로 지연된다. job 의 pipeline 스테이지는 `_STAGE_OF_JOB` 에서 오며, 스테이지가 지정된 job 만 lifecycle event 를 기록한다. cron job 은 5분의 misfire grace 를 허용하며, 프로세스가 내려가 있는 동안 놓친 실행 시각은 나중에 실행되지 않는다. 매일 도는 `self_restart` job(08:40 KST)은 누수된 yfinance file descriptor 를 회수하려고 프로세스를 재기동한다. 주간 `prune_reports` job(일요일 03:30 KST)은 30일보다 오래된 `data/reports/` 날짜 디렉터리를 지운다. 단, 가장 최신 디렉터리, 소비되는 산출물(`signal_scorecard.csv`, `signal_results.csv`, `superinvestor_scorecard.csv`, `evidence/` — 이들은 수동 `make validate` / `make full-scan` 으로만 다시 생성된다)마다 그것을 담은 가장 최신 디렉터리, 그리고 날짜가 아닌 하위 디렉터리는 남긴다(#1654). `stock_us_freshness` job(06:10 과 06:40 KST, 화요일부터 토요일까지)은 SPY 측정 benchmark 와 `freshness_tickers` 를 최신으로 유지한다(§3.11).
+`nuri/scheduler.py` 는 57 cron jobs in the `SCHEDULES` list 를 정의하고, 여기에 1분 간격 `heartbeat` interval job 이 하나 더 있다. 시각은 호스트 로컬 시간이며(production 호스트에서는 KST), job 이 자기 timezone 을 지정한 경우만 다르다(`premarket_brief` 는 `US/Eastern` 으로 실행되고, `thesis_pilot` · `thesis_pilot_check` 는 UTC 호스트에서도 KST 시각을 지키도록 `Asia/Seoul` 로 고정한다). collector import 는 import 시점의 부작용을 피하려고 `_dispatch_collector()` 안으로 지연된다. job 의 pipeline 스테이지는 `_STAGE_OF_JOB` 에서 오며, 스테이지가 지정된 job 만 lifecycle event 를 기록한다. cron job 은 5분의 misfire grace 를 허용하며, 프로세스가 내려가 있는 동안 놓친 실행 시각은 나중에 실행되지 않는다. 매일 도는 `self_restart` job(08:40 KST)은 누수된 yfinance file descriptor 를 회수하려고 프로세스를 재기동한다. 주간 `prune_reports` job(일요일 03:30 KST)은 30일보다 오래된 `data/reports/` 날짜 디렉터리를 지운다. 단, 가장 최신 디렉터리, 소비되는 산출물(`signal_scorecard.csv`, `signal_results.csv`, `superinvestor_scorecard.csv`, `evidence/` — scorecard 와 results 는 주간 `memory_snapshot` job, `make validate`, `make full-scan` 으로만 다시 쓰인다)마다 그것을 담은 가장 최신 디렉터리, 그리고 날짜가 아닌 하위 디렉터리는 남긴다(#1654). `stock_us_freshness` job(06:10 과 06:40 KST, 화요일부터 토요일까지)은 SPY 측정 benchmark 와 `freshness_tickers` 를 최신으로 유지한다(§3.11).
 
 ## 환경 변수
 
@@ -441,7 +441,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 | `decision_outcomes` | forward-outcome ledger: 7/14/30일 시점의 실현 수익률, benchmark 수익률, alpha, hit threshold |
 | `positions` | Long/Short 전략 position |
 | `swing_trades` | 시장 전반 swing trade position |
-| `strategy_memory` | 날짜당 한 세트의 snapshot: 최신 `signal_results.csv` 기반 시그널 성과(주간 `memory_snapshot`). regime 이 `all` 인 `agent_<name>_accuracy` 행은 #1772 에서 은퇴한 주간 job 이 남긴 이력이다 |
+| `strategy_memory` | 날짜당 한 세트의 snapshot: 주간 `memory_snapshot` job 이 먼저 실행한 backtest 기반 시그널 성과(#2211; 그 전에는 이미 있던 최신 `signal_results.csv` 기반). regime 이 `all` 인 `agent_<name>_accuracy` 행은 #1772 에서 은퇴한 주간 job 이 남긴 이력이다 |
 | `analyst_ratings` | upgrade/downgrade 이력 |
 | `earnings_surprises` | EPS 실제치 vs 추정치 |
 | `insider_trades` | 내부자 매수/매도 거래 |
@@ -538,7 +538,7 @@ data/
 
 ## 테스트
 
-10,170 backend tests across 472 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-07 main CI 에서 Vitest 는 파일 118개의 테스트 1,489개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,187 backend tests across 473 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-07 main CI 에서 Vitest 는 파일 118개의 테스트 1,489개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 
