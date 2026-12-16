@@ -8,6 +8,7 @@ Nuri-Quant FastAPI — Phase A~E 분석 결과를 JSON API로 제공.
 보안:
     API_AUTH_ENABLED=true → JWT/API 키 인증 활성화 (/api 전 라우터 + /docs·/redoc·/openapi.json)
     NURI_API_HOST=0.0.0.0 → __main__ 실행 시 LAN 노출 (기본 127.0.0.1)
+    NURI_API_ALLOWED_HOSTS=name,... → localhost·IP 주소 외에 API 를 부를 수 있는 호스트 이름
     API_KEY=xxx → 간단한 API 키 인증
     API_SECRET_KEY=xxx → JWT 서명 키
 """
@@ -29,6 +30,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from slowapi.util import get_remote_address
 
 from nuri.api.auth import require_auth
+from nuri.api.request_guard import RequestGuardMiddleware
 from nuri.api.routes import (
     actions,
     agents,
@@ -99,6 +101,16 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
     allow_credentials=True,
+)
+
+# ─── 요청 가드 (Host · 출처) ───
+# CORS 보다 바깥, 보안 헤더보다 안쪽 — 모든 라우트와 404 를 덮고, 거부 응답에도 보안 헤더가 붙는다.
+_api_hosts_str = f"{os.getenv('NURI_API_ALLOWED_HOSTS', '')},{os.getenv('NURI_API_HOST', '')}"
+
+app.add_middleware(
+    RequestGuardMiddleware,
+    allowed_hosts=[h.strip() for h in _api_hosts_str.split(",") if h.strip()],
+    allowed_origins=_cors_origins,
 )
 
 
