@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { hashToken, timingSafeEqual } from "@/lib/auth-token";
+import { AUTH_TOKEN_MAX_AGE_SECONDS, createAuthToken, timingSafeEqual } from "@/lib/auth-token";
 import { isPlainObject, isString, type JsonValue } from "@/lib/types";
 
 const RATE_LIMIT_MAX_ATTEMPTS = 5;
@@ -51,14 +51,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Invalid password" }, { status: 401 });
   }
 
-  // 쿠키에 HMAC 토큰 저장 (서버 secret으로 키잉, 평문 아님)
-  const token = await hashToken(expected);
+  // 발급 시각을 서명한 토큰을 저장한다. 만료는 proxy 가 같은 기간으로 다시 검사한다.
+  const token = await createAuthToken(expected);
   const response = NextResponse.json({ ok: true });
   response.cookies.set("nuri-auth", token, {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
     sameSite: "strict",
-    maxAge: 60 * 60 * 24 * 7, // 7일
+    maxAge: AUTH_TOKEN_MAX_AGE_SECONDS,
     path: "/",
   });
 

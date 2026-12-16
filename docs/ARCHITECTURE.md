@@ -408,7 +408,7 @@ Configured in `.env` (see `.env.example`) unless noted otherwise. Every key is o
 
 - `API_SECRET_KEY`: JWT signing key (required in production, optional in dev). When unset, `nuri/api/auth.py` generates a new `secrets.token_hex(32)` at each start, so all outstanding JWTs become invalid on restart and dashboard users must log in again. Generate one with `python3 -c "import secrets; print(secrets.token_hex(32))"`. Because `make deploy-mini` copies the local `.env` onto the Mac mini, the same value must exist in both `.env` files; otherwise a deploy reverts production to a random per-start key.
 - `API_AUTH_ENABLED` (default `false`), `API_KEY`, `API_PORT`, `NURI_API_HOST` (default `127.0.0.1`), `CORS_ORIGINS`, `NURI_API_HEAVY_SLOTS`: API authentication (all `/api` routers plus `/docs`, `/redoc`, `/openapi.json`; `/api/health` and `/api/auth/token` stay open), port, development bind host, CORS and the heavy-route slot count
-- `DASHBOARD_PASSWORD`: Next.js auth (unset means public); `POST /api/auth/token` returns 503 while it is unset. The frontend's cookie signing key `AUTH_SECRET` lives in `frontend/.env.local`.
+- `DASHBOARD_PASSWORD`: Next.js auth (unset means public); `POST /api/auth/token` returns 503 while it is unset. The frontend's cookie signing secret `AUTH_SECRET` lives in `frontend/.env.local`.
 
 **Runtime and deployment**
 

@@ -1,5 +1,4 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { createHmac } from "node:crypto";
 import type { NextRequest } from "next/server";
 
 // Mock next/server
@@ -88,18 +87,12 @@ describe("proxy", () => {
     vi.stubEnv("AUTH_SECRET", "test-auth-secret");
     const { proxy } = await import("@/proxy");
 
-    // Generate the expected token using the same HMAC scheme as the
-    // production auth-token helper. The body of the hash is the static
-    // label "nuri-auth-token:v1" — password content is intentionally NOT
-    // mixed in (CodeQL would flag that as an insecure password hash
-    // regardless of the HMAC key).
-    const expectedToken = createHmac("sha256", "test-auth-secret")
-      .update("nuri-auth-token:v1")
-      .digest("hex");
+    const { createAuthToken } = await import("@/lib/auth-token");
+    const validToken = await createAuthToken("secret123");
 
     const request = {
       nextUrl: { pathname: "/dashboard" },
-      cookies: { get: (name: string) => name === "nuri-auth" ? { value: expectedToken } : undefined },
+      cookies: { get: (name: string) => name === "nuri-auth" ? { value: validToken } : undefined },
       url: "http://localhost:3000/dashboard",
     };
 
@@ -107,18 +100,17 @@ describe("proxy", () => {
     expect(result).toEqual({ type: "next" });
   });
 
-  it("falls back to DASHBOARD_PASSWORD as HMAC key when AUTH_SECRET is empty", async () => {
+  it("passes through with valid auth cookie when AUTH_SECRET is empty", async () => {
     vi.stubEnv("DASHBOARD_PASSWORD", "secret123");
     vi.stubEnv("AUTH_SECRET", "");
     const { proxy } = await import("@/proxy");
 
-    const expectedToken = createHmac("sha256", "secret123")
-      .update("nuri-auth-token:v1")
-      .digest("hex");
+    const { createAuthToken } = await import("@/lib/auth-token");
+    const validToken = await createAuthToken("secret123");
 
     const request = {
       nextUrl: { pathname: "/dashboard" },
-      cookies: { get: (name: string) => name === "nuri-auth" ? { value: expectedToken } : undefined },
+      cookies: { get: (name: string) => name === "nuri-auth" ? { value: validToken } : undefined },
       url: "http://localhost:3000/dashboard",
     };
 
@@ -132,7 +124,7 @@ describe("proxy", () => {
 
     const request = {
       nextUrl: { pathname: "/dashboard" },
-      cookies: { get: (name: string) => name === "nuri-auth" ? { value: "wrong-hash" } : undefined },
+      cookies: { get: (name: string) => name === "nuri-auth" ? { value: "wrong-token" } : undefined },
       url: "http://localhost:3000/dashboard",
     };
 
@@ -160,7 +152,7 @@ describe("proxy", () => {
 
     const request = {
       nextUrl: { pathname: "/api/health" },
-      cookies: { get: (name: string) => name === "nuri-auth" ? { value: "wrong-hash" } : undefined },
+      cookies: { get: (name: string) => name === "nuri-auth" ? { value: "wrong-token" } : undefined },
       url: "http://localhost:3000/api/health",
     };
 
@@ -173,13 +165,12 @@ describe("proxy", () => {
     vi.stubEnv("AUTH_SECRET", "test-auth-secret");
     const { proxy } = await import("@/proxy");
 
-    const expectedToken = createHmac("sha256", "test-auth-secret")
-      .update("nuri-auth-token:v1")
-      .digest("hex");
+    const { createAuthToken } = await import("@/lib/auth-token");
+    const validToken = await createAuthToken("secret123");
 
     const request = {
       nextUrl: { pathname: "/api/portfolio" },
-      cookies: { get: (name: string) => name === "nuri-auth" ? { value: expectedToken } : undefined },
+      cookies: { get: (name: string) => name === "nuri-auth" ? { value: validToken } : undefined },
       url: "http://localhost:3000/api/portfolio",
     };
 
