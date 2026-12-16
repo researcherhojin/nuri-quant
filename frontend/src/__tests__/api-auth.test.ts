@@ -92,7 +92,7 @@ describe("POST /api/auth", () => {
     expect((resp.cookies as unknown as MockCookies)._store["nuri-auth"].httpOnly).toBe(true);
   });
 
-  it("cookie value is SHA256 hash, not plaintext", async () => {
+  it("cookie value is a signed token, not plaintext", async () => {
     vi.stubEnv("DASHBOARD_PASSWORD", "mypass");
     const { POST } = await import("@/app/api/auth/route");
 
@@ -103,8 +103,8 @@ describe("POST /api/auth", () => {
 
     const resp = await POST(req);
     const cookie = (resp.cookies as unknown as MockCookies)._store["nuri-auth"];
-    expect(cookie.value).not.toBe("mypass");
-    expect(cookie.value.length).toBe(64); // SHA256 hex = 64 chars
+    expect(cookie.value).not.toContain("mypass");
+    expect(cookie.value).toMatch(/^v2\.\d{13}\.[0-9a-f]{64}$/);
   });
 
   it("returns 400 on malformed JSON body", async () => {

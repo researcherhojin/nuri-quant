@@ -1,79 +1,158 @@
 /**
- * Unit tests for auth-token helper.
- * Covers all branches of hashToken() and timingSafeEqual() — including the
- * length-mismatch fallback that the route-level tests don't reach.
+ * 대시보드 로그인 쿠키 테스트 — 발급(POST /api/auth) → 검사(proxy) 를 실제 Next 요청/응답으로 잇고,
+ * timingSafeEqual 의 분기를 따로 확인한다.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
-import { createHmac } from "node:crypto";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { NextRequest } from "next/server";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const ISSUED_AT = Date.UTC(2026, 0, 1);
+
+async function login(password: string) {
+  const { POST } = await import("@/app/api/auth/route");
+
+  const response = await POST(
+    new Request("http://localhost:3000/api/auth", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
+  );
+
+  const cookie = response.cookies.get("nuri-auth");
+
+  if (!cookie) throw new Error(`login failed: ${response.status}`);
+
+  return cookie;
+}
+
+async function visit(path: string, token: string) {
+  const { proxy } = await import("@/proxy");
+
+  return proxy(
+    new NextRequest(`http://localhost:3000${path}`, {
+      headers: { cookie: `nuri-auth=${token}` },
+    }),
+  );
+}
+
+async function expectSignedIn(token: string) {
+  expect((await visit("/decisions", token)).headers.get("x-middleware-next")).toBe("1");
+  expect((await visit("/api/portfolio", token)).headers.get("x-middleware-next")).toBe("1");
+}
+
+async function expectSignedOut(token: string) {
+  const page = await visit("/decisions", token);
+  expect(page.status).toBe(307);
+  expect(page.headers.get("location")).toBe("http://localhost:3000/login");
+
+  const api = await visit("/api/portfolio", token);
+  expect(api.status).toBe(401);
+  expect(await api.json()).toEqual({ error: "Unauthorized" });
+}
 
 describe("auth-token", () => {
   beforeEach(() => {
     vi.resetModules();
-    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    vi.useFakeTimers({ toFake: ["Date"], now: ISSUED_AT });
   });
 
-  describe("hashToken", () => {
-    it("derives the same value from the same secret regardless of password input", async () => {
-      vi.stubEnv("AUTH_SECRET", "shared-secret");
-      const { hashToken } = await import("@/lib/auth-token");
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+  });
 
-      const a = await hashToken("password-1");
-      const b = await hashToken("password-2");
-      const c = await hashToken("");
-
-      // Password is intentionally NOT mixed into the HMAC chain — all calls
-      // produce the same value because they share the same server secret.
-      expect(a).toBe(b);
-      expect(a).toBe(c);
-      // 64 hex chars = SHA-256 output length.
-      expect(a).toHaveLength(64);
+  describe.each([
+    ["with AUTH_SECRET", "test-auth-secret"],
+    ["without AUTH_SECRET", ""],
+  ])("session cookie %s", (_label, secret) => {
+    beforeEach(() => {
+      vi.stubEnv("DASHBOARD_PASSWORD", "password-1");
+      vi.stubEnv("AUTH_SECRET", secret);
     });
 
-    it("uses AUTH_SECRET in preference to DASHBOARD_PASSWORD", async () => {
-      vi.stubEnv("AUTH_SECRET", "primary-key");
-      vi.stubEnv("DASHBOARD_PASSWORD", "fallback-key");
-      const { hashToken } = await import("@/lib/auth-token");
+    it("is accepted until just before 7 days and refused from then on", async () => {
+      const { value, maxAge } = await login("password-1");
+      await expectSignedIn(value);
 
-      const tokenWithBoth = await hashToken("ignored");
+      vi.setSystemTime(ISSUED_AT + 7 * DAY_MS - 1);
+      await expectSignedIn(value);
 
-      // Compute the expected value with node:crypto (available in vitest/Node)
-      const expected = createHmac("sha256", "primary-key")
-        .update("nuri-auth-token:v1")
-        .digest("hex");
+      vi.setSystemTime(ISSUED_AT + 7 * DAY_MS);
+      await expectSignedOut(value);
 
-      expect(tokenWithBoth).toBe(expected);
+      // 브라우저 수명과 서버 수명이 같다.
+      expect(maxAge).toBe((7 * DAY_MS) / 1000);
     });
 
-    it("falls back to DASHBOARD_PASSWORD when AUTH_SECRET is unset", async () => {
-      vi.stubEnv("AUTH_SECRET", "");
-      vi.stubEnv("DASHBOARD_PASSWORD", "fallback-key");
-      const { hashToken } = await import("@/lib/auth-token");
+    it("is refused after the password changes", async () => {
+      const { value } = await login("password-1");
 
-      const token = await hashToken("ignored");
+      // 환경 변수는 재시작해야 바뀌므로 모듈도 새로 불러온다.
+      vi.resetModules();
+      vi.stubEnv("DASHBOARD_PASSWORD", "password-2");
+      await expectSignedOut(value);
 
-      const expected = createHmac("sha256", "fallback-key")
-        .update("nuri-auth-token:v1")
-        .digest("hex");
-
-      expect(token).toBe(expected);
+      vi.resetModules();
+      vi.stubEnv("DASHBOARD_PASSWORD", "password-1");
+      await expectSignedIn(value);
     });
 
-    it("falls back to fixed dev key when both env vars are unset", async () => {
-      vi.stubEnv("AUTH_SECRET", "");
-      vi.stubEnv("DASHBOARD_PASSWORD", "");
-      const { hashToken } = await import("@/lib/auth-token");
+    it("is refused when its issue time is in the future", async () => {
+      const { value } = await login("password-1");
 
-      // Should not throw — uses a fixed dev fallback key.
-      const token = await hashToken("ignored");
-      expect(token).toHaveLength(64);
-
-      // Verify it uses the dev fallback key
-      const expected = createHmac("sha256", "nuri-dev-key")
-        .update("nuri-auth-token:v1")
-        .digest("hex");
-
-      expect(token).toBe(expected);
+      vi.setSystemTime(ISSUED_AT - 1);
+      await expectSignedOut(value);
     });
+
+    it("is refused when altered or malformed", async () => {
+      const { value } = await login("password-1");
+      const [version, issuedAt, signature] = value.split(".");
+      const later = String(ISSUED_AT + DAY_MS);
+
+      vi.setSystemTime(ISSUED_AT + 2 * DAY_MS);
+      await expectSignedIn(value);
+
+      const refused = [
+        "",
+        ".",
+        "..",
+        "%E0%A4%A",
+        signature, // 옛 형식: 64자리 hex
+        `${version}.${later}.${signature}`,
+        `${version}.${issuedAt}.${"0".repeat(64)}`,
+        `${version}.${issuedAt}.${signature.slice(1)}`,
+        `${version}.${issuedAt}.`,
+        `${version}..${signature}`,
+        `${version}.NaN.${signature}`,
+        `${version}.-${issuedAt}.${signature}`,
+        `${version}.0${issuedAt}.${signature}`,
+        `${version}.${"9".repeat(400)}.${signature}`,
+        `v1.${issuedAt}.${signature}`,
+        `${value}.`,
+        `${value}0`,
+        `${value}${"a".repeat(100_000)}`,
+        "a".repeat(100_000),
+      ];
+
+      for (const token of refused) {
+        await expectSignedOut(token);
+      }
+    });
+  });
+
+  it("differs per login and changes with AUTH_SECRET", async () => {
+    vi.stubEnv("DASHBOARD_PASSWORD", "password-1");
+    vi.stubEnv("AUTH_SECRET", "test-auth-secret");
+    const first = await login("password-1");
+
+    vi.setSystemTime(ISSUED_AT + 1);
+    expect((await login("password-1")).value).not.toBe(first.value);
+
+    vi.resetModules();
+    vi.stubEnv("AUTH_SECRET", "other-auth-secret");
+    await expectSignedOut(first.value);
   });
 
   describe("timingSafeEqual", () => {

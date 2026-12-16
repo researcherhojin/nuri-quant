@@ -1,67 +1,98 @@
 /**
- * Dashboard auth helpers — HMAC-keyed token + constant-time compare.
+ * 대시보드 로그인 쿠키 — 발급 시각을 서명한 토큰과 상수 시간 비교.
  *
- * Uses the Web Crypto API instead of node:crypto. It was chosen when the auth
- * gate ran as Edge middleware, which has no Node.js built-ins; the gate is now
- * `src/proxy.ts` on the Node.js runtime (#1806), where Web Crypto works too.
+ * 형식: `v2.<발급 시각, epoch ms 13자리>.<HMAC-SHA256, hex 64자리>`
  *
- * Why HMAC instead of SHA256:
- *   The previous implementation stored sha256(password) as the auth cookie.
- *   CodeQL flagged this as "insufficient password hashing" because a stolen
- *   cookie value reveals the SHA-256 of the password, which can be brute-forced
- *   offline if the password is weak.
- *
- *   HMAC-SHA256 keyed with a server-side secret (AUTH_SECRET) is the standard
- *   primitive for this scenario: even if the cookie is exfiltrated, the
- *   attacker cannot recover the password without also knowing AUTH_SECRET,
- *   and they cannot forge cookies for a different password without it either.
- *
- * Server secret resolution:
- *   1. process.env.AUTH_SECRET (preferred — caller provides a stable value
- *      across restarts so cookies stay valid)
- *   2. process.env.DASHBOARD_PASSWORD as a fallback (acts as its own key —
- *      stable across restarts, doesn't need an additional env var)
- *
- *   Both options give the same property: the cookie value is not directly
- *   derivable from the password alone.
+ * - 만료: 서버가 발급 시각을 검사한다. 브라우저 maxAge 와 같은 상수를 쓰며 자동 연장은 없다.
+ * - 서명 키: PBKDF2(DASHBOARD_PASSWORD, salt = 고정 라벨 + AUTH_SECRET). 둘 중 하나만 바뀌어도
+ *   이전 쿠키가 모두 무효가 된다.
+ * - 느린 유도를 쓰는 이유: 비밀번호를 빠른 해시에 바로 넣으면 유출된 쿠키로 비밀번호를 싸게
+ *   추측할 수 있다 (CodeQL js/insufficient-password-hash).
+ * - AUTH_SECRET 이 있으면 쿠키만으로는 추측을 검증할 수 없다. 없으면 검증할 수 있고, PBKDF2 는
+ *   그 비용을 올릴 뿐이라 약한 비밀번호를 지켜 주지 못한다.
  */
+
+/** 로그인 유지 기간 7일 — 쿠키 maxAge 와 서버 만료 검사가 함께 쓴다. */
+export const AUTH_TOKEN_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
+
+// OWASP Password Storage Cheat Sheet 의 PBKDF2-HMAC-SHA256 권장값.
+const PBKDF2_ITERATIONS = 600_000;
+
+// 자릿수를 고정해 서명 입력의 표현이 하나뿐이고, 긴 값은 서명 계산 전에 걸러진다.
+const TOKEN_PATTERN = /^v2\.(\d{13})\.([0-9a-f]{64})$/;
 
 const encoder = new TextEncoder();
 
-function getSecret(): string {
-  // Web Crypto API requires non-empty keys, so use a fixed fallback
-  // for dev mode (no password configured). This is low-security but
-  // matches the behavior where auth is disabled anyway.
-  return process.env.AUTH_SECRET || process.env.DASHBOARD_PASSWORD || "nuri-dev-key";
+interface CachedKey {
+  password: string;
+  secret: string;
+  key: Promise<CryptoKey>;
 }
 
-/**
- * Compute the auth cookie value (async — Web Crypto API is promise-based).
- *
- * The `password` parameter is preserved in the signature for call-site
- * compatibility (middleware passes it but it's ignored here).
- * eslint config 의 argsIgnorePattern: '^_' 가 `_password` 통과시킴.
- */
-export async function hashToken(_password: string): Promise<string> {
-  const secret = getSecret();
+// 키 유도는 일부러 느리므로 요청마다 하지 않고 프로세스에서 한 번만 한다.
+let cachedKey: CachedKey | undefined;
 
-  const key = await crypto.subtle.importKey(
-    "raw",
-    encoder.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
+async function deriveSigningKey(password: string, secret: string): Promise<CryptoKey> {
+  const material = await crypto.subtle.importKey("raw", encoder.encode(password), "PBKDF2", false, [
+    "deriveKey",
+  ]);
+
+  return crypto.subtle.deriveKey(
+    {
+      name: "PBKDF2",
+      hash: "SHA-256",
+      salt: encoder.encode(`nuri-auth-key:v2:${secret}`),
+      iterations: PBKDF2_ITERATIONS,
+    },
+    material,
+    { name: "HMAC", hash: "SHA-256", length: 256 },
     false,
     ["sign"],
   );
+}
 
+function getSigningKey(password: string): Promise<CryptoKey> {
+  const secret = process.env.AUTH_SECRET || "";
+
+  if (cachedKey?.password !== password || cachedKey.secret !== secret) {
+    cachedKey = { password, secret, key: deriveSigningKey(password, secret) };
+  }
+
+  return cachedKey.key;
+}
+
+async function sign(issuedAt: string, password: string): Promise<string> {
   const signature = await crypto.subtle.sign(
     "HMAC",
-    key,
-    encoder.encode("nuri-auth-token:v1"),
+    await getSigningKey(password),
+    encoder.encode(`v2.${issuedAt}`),
   );
 
   return Array.from(new Uint8Array(signature))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+/** 현재 시각으로 로그인 토큰을 발급한다. */
+export async function createAuthToken(password: string): Promise<string> {
+  const issuedAt = String(Date.now());
+
+  return `v2.${issuedAt}.${await sign(issuedAt, password)}`;
+}
+
+/** 형식·서명·나이를 모두 검사한다. 형식이 틀리거나 발급 시각이 미래인 값도 예외 없이 false 다. */
+export async function verifyAuthToken(token: string, password: string): Promise<boolean> {
+  const match = TOKEN_PATTERN.exec(token);
+
+  if (!match) return false;
+
+  const [, issuedAt, signature] = match;
+
+  if (!timingSafeEqual(signature, await sign(issuedAt, password))) return false;
+
+  const age = Date.now() - Number(issuedAt);
+
+  return age >= 0 && age < AUTH_TOKEN_MAX_AGE_SECONDS * 1000;
 }
 
 /**

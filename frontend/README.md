@@ -18,8 +18,22 @@ for API liveness. [Fresh-clone walkthrough](../docs/FRESH_CLONE_SETUP.md)
 | Variable | Purpose |
 |----------|---------|
 | `NEXT_PUBLIC_API_URL` | Backend URL for the `/api/*` rewrite (default `http://localhost:8001`) |
-| `DASHBOARD_PASSWORD` | Enables cookie authentication when set. Read from `frontend/.env.local`, not the repository-root `.env` |
-| `AUTH_SECRET` | Cookie signing key (falls back to `DASHBOARD_PASSWORD`) |
+| `DASHBOARD_PASSWORD` | Enables cookie authentication when set. Changing it signs out every device. Read from `frontend/.env.local`, not the repository-root `.env` |
+| `AUTH_SECRET` | Optional secret mixed into the cookie signing key; changing it also signs out every device. Use a long random value, for example `openssl rand -hex 32`. See [Sign-in cookie](#sign-in-cookie) |
+
+### Sign-in cookie
+
+The login cookie carries its issue time and a signature. `src/proxy.ts` checks both
+on every request and refuses a cookie 7 days after login; using the dashboard does
+not extend it. The signing key is derived from `DASHBOARD_PASSWORD` and `AUTH_SECRET`
+(`src/lib/auth-token.ts`). Restart the server after changing either value. There is no
+server-side session list, so going back to an earlier pair of values makes its unexpired
+cookies valid again.
+
+Without `AUTH_SECRET`, or with a guessable one, the password is the only secret behind the signature. Someone
+who obtains a cookie can then test password guesses offline. The slow key derivation
+makes each guess expensive but does not protect a weak password, so set
+a random `AUTH_SECRET` or use a long random password.
 
 ## Architecture
 
