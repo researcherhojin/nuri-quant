@@ -79,7 +79,7 @@ print(f'  Imports: {len(modules)} modules OK')
 # API (TestClient — no network)
 from fastapi.testclient import TestClient
 from nuri.api.main import app
-c = TestClient(app)
+c = TestClient(app, base_url='http://localhost')
 # 가벼운 endpoints만 (consensus/scan은 캐시 의존)
 fast_eps = ['/api/health','/api/portfolio','/api/risk','/api/regime','/api/macro',
             '/api/scorecard','/api/gate','/api/memory','/api/tracking','/api/dashboard']
@@ -132,7 +132,7 @@ echo ""; echo "━━━ 4/5. Heavy Endpoints (cached) ━━━"
 if $PYTHON -c "
 from fastapi.testclient import TestClient
 from nuri.api.main import app
-c = TestClient(app)
+c = TestClient(app, base_url='http://localhost')
 heavy = ['/api/consensus/TSLA','/api/backtest','/api/ticker/TSLA','/api/report/context']
 ok = sum(1 for ep in heavy if c.get(ep).status_code == 200)
 print(f'  {ok}/{len(heavy)} heavy endpoints OK')

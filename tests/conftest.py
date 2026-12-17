@@ -8,6 +8,10 @@ from pathlib import Path
 
 import pytest
 
+# TestClient 의 기본 Host 는 `testserver` 다 — 운영 기본값에 넣지 않고 테스트에서만 허용한다.
+# 앱이 import 시점에 읽으므로 fixture 가 아니라 여기서 설정한다 (기본값 검증: tests/api/test_request_guard.py).
+os.environ["NURI_API_ALLOWED_HOSTS"] = "testserver"
+
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:

@@ -42,6 +42,7 @@ Predeclared
 Qcxzw
 RAISYF
 RAWHOLD
+Referer
 SHORTLIVED
 SHRT
 SIPROBE
@@ -146,6 +147,7 @@ nonleveraged
 nonpositive
 normalisation
 notalist
+notlocalhost
 onepkg
 orelse
 orthogonalises
@@ -189,3 +191,4 @@ userinfo
 vmod
 worktrees
 wrongpass
+xmybox

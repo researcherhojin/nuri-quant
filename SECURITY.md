@@ -175,5 +175,8 @@ The following are intentionally not part of the threat model:
   configuration) bind `127.0.0.1` too; `make api` and `make start` expose the
   API on the network only when `NURI_API_HOST` is set explicitly (for example
   `NURI_API_HOST=0.0.0.0`). They should not be used on a production host.
+  Independently of authentication, the API rejects host names it was not
+  configured for and state-changing requests from other web origins
+  (`nuri/api/request_guard.py`). This does not replace authentication.
   Restrict exposure at the network, firewall, or reverse-proxy layer rather
   than relying on application-level rate limiting.
