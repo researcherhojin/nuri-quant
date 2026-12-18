@@ -154,7 +154,9 @@ not precedent. Comments inside code may be Korean; identifiers are English.
 
 Dependabot opens weekly PRs for `uv` and npm and monthly ones for GitHub Actions (`.github/dependabot.yml`), and
 `dependabot-auto-merge.yml` enables auto-merge for patch and minor updates
-whose lock file stays inside the major boundary. Lock-file PRs that change the
+whose lock file stays inside the major boundary. An npm PR is not auto-merged
+when the Dependabot alerts API lists an open alert for one of its packages, or
+when that lookup fails; a person reviews it (#2223). Lock-file PRs that change the
 same part of a lock file conflict once one of them merges; Dependabot rebases
 those itself (`@dependabot rebase` asks for it sooner). `@dependabot recreate` force-pushes and turns
 auto-merge off. Auto-merged PRs start no workflows when they merge, so they get

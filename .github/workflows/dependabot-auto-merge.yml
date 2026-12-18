@@ -11,6 +11,9 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  # npm 보안 업데이트 판별용 (#2223) — Dependabot alerts 목록 API 는 이 권한이 필요하다.
+  # GitHub 문서: workflow `permissions` 의 `vulnerability-alerts` ("Read Dependabot alerts").
+  vulnerability-alerts: read
 
 # 한 PR 에 run 이 겹치지 않게 직렬화한다 (#1364). 직렬화가 없으면 오래된 run 의
 # "머지해도 됨" 판정이 나중 force-push 를 살아남는다 — #1355 한 건에서만 run 5개가 떴다.
@@ -79,10 +82,80 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # npm PR 이 **보안 업데이트인지** 판별한다 (#2223). 이 워크플로의 lock 게이트는
+      # uv.lock 만 읽는다. npm 쪽은 required check `package-lock.json Major Boundary`
+      # (#1367) 가 major 경계를 보지만, 0.x minor 는 **직접** 의존성에만 적용한다 (#1551)
+      # — #776 (@base-ui/utils 0.2.9→0.3.1) 같은 전이 0.x rider 와 같은 major 안의
+      # 파손은 그대로 지나간다. 보안 업데이트는 전이 트리를 고쳐 쓰는 일이 잦으므로
+      # npm 보안 PR 은 사람이 검토한다.
+      #
+      # 신호: 문서화된 REST `GET /repos/{owner}/{repo}/dependabot/alerts` 에서
+      # ecosystem=npm · state=open · package=<dependency-names> 로 열린 alert 가 있는가.
+      # 보안 업데이트는 정의상 열린 alert 를 고치려고 열린다. 같은 패키지에 열린 alert 가
+      # 있는 일반 version update 도 함께 걸리는데, 그건 사실상 보안 수정이라 보수적 방향이다.
+      #
+      # fetch-metadata 의 `alert-lookup` 을 쓰지 않는 이유: PAT/App 토큰이 필요하고, 상태
+      # 무관 첫 100건만 읽으며, 요구사항 문자열 정확 일치로 찾고, 못 찾으면 빈 값을 낸다 —
+      # "보안 PR 아님" 과 "조회 실패/누락" 이 구분되지 않는 fail-open 이다.
+      #
+      # ⚠️ 이 스텝은 실패해도 잡을 죽이지 않는다 — 에러는 `error` 판정으로 내보낸다. 스텝이
+      # 빨개지면 정책 스텝이 스킵돼 **uv PR 까지** 머지가 멈춘다. npm 쪽 거부는 정책이
+      # positive assertion (`=== "none"` 만 통과) 으로 한다.
+      # 잠금: tests/scripts/test_dependabot_automerge_policy.py::TestNpmSecurityUpdateHold
+      - name: Look up open Dependabot alerts (npm only)
+        id: alerts
+        uses: actions/github-script@v9
+        env:
+          PACKAGE_ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          DEPENDENCY_NAMES: ${{ steps.metadata.outputs.dependency-names }}
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const ecosystem = process.env.PACKAGE_ECOSYSTEM || "";
+            const names = (process.env.DEPENDENCY_NAMES || "")
+              .split(",")
+              .map((name) => name.trim())
+              .filter(Boolean);
+
+            if (ecosystem !== "npm" && ecosystem !== "npm_and_yarn") {
+              core.setOutput("verdict", "not-applicable");
+              return;
+            }
+            if (names.length === 0) {
+              // 조회할 이름이 없으면 "alert 없음" 을 증명할 수 없다 — 거부 쪽으로.
+              core.setOutput("verdict", "error");
+              core.setOutput("detail", "no dependency names to look up");
+              return;
+            }
+            try {
+              const alerts = await github.paginate("GET /repos/{owner}/{repo}/dependabot/alerts", {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ecosystem: "npm",
+                state: "open",
+                package: names.join(","),
+                per_page: 100,
+              });
+              if (!Array.isArray(alerts)) {
+                throw new Error("unexpected response shape");
+              }
+              const hits = alerts
+                .map((alert) => alert?.dependency?.package?.name || "unknown")
+                .filter((name, index, all) => all.indexOf(name) === index);
+              core.setOutput("verdict", hits.length > 0 ? "found" : "none");
+              core.setOutput("detail", hits.join(","));
+            } catch (error) {
+              core.warning(`Dependabot alert lookup failed: ${error.message}`);
+              core.setOutput("verdict", "error");
+              core.setOutput("detail", String(error.message || "unknown error"));
+            }
+
       - name: Evaluate merge policy
         id: policy
         uses: actions/github-script@v9
         env:
+          ALERT_VERDICT: ${{ steps.alerts.outputs.verdict }}
+          ALERT_DETAIL: ${{ steps.alerts.outputs.detail }}
           LOCK_VERDICT: ${{ steps.lockgate.outputs.verdict }}
           PACKAGE_ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
           UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
@@ -116,6 +189,9 @@ jobs:
               "github_actions",
             ]);
             const isGrouped = Boolean(dependencyGroup) || dependencyNames.length > 1;
+            const isNpm = ecosystem === "npm" || ecosystem === "npm_and_yarn";
+            const alertVerdict = process.env.ALERT_VERDICT || "";
+            const alertDetail = process.env.ALERT_DETAIL || "";
 
             let shouldMerge = false;
             let reason = "unsupported ecosystem";
@@ -129,6 +205,17 @@ jobs:
             } else if (!supportedEcosystems.has(ecosystem)) {
               shouldMerge = false;
               reason = `unsupported ecosystem: ${ecosystem || "unknown"}`;
+            } else if (isNpm && alertVerdict !== "none") {
+              // ⚠️ npm 보안 업데이트는 사람이 검토한다 (#2223). npm lock 검사(#1367)는
+              // 전이 0.x minor 를 안 본다(#1551) — 보안 PR 이 고쳐 쓰는 전이 트리가 바로
+              // 그 사각지대다. uv 는 lock 게이트가 전이 0.x 까지 보므로 그대로 둔다.
+              // positive assertion 이다 —
+              // `"none"` 만 통과하고, 조회 실패(`error`)·스텝 스킵(빈 값)은 전부 거부다.
+              shouldMerge = false;
+              reason =
+                alertVerdict === "found"
+                  ? `npm security update (open Dependabot alert: ${alertDetail || "unknown"}) requires manual review`
+                  : `npm Dependabot alert lookup unavailable (${alertVerdict || "missing"}${alertDetail ? `: ${alertDetail}` : ""}); manual review`;
             } else if (updateType === "version-update:semver-patch") {
               shouldMerge = true;
               reason = "patch update";
