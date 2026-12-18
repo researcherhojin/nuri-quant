@@ -19,7 +19,18 @@ _DESTRUCTIVE_GIT_RE = re.compile(
     r"|clean\s+(?:-[^\s;&|]+\s+)*(?:--force|-[a-z]*f[a-z]*))(?=\s|$|[;&|])",
     re.IGNORECASE,
 )
-_FILE_TOOLS = {"view_file", "write_to_file", "replace_file_content", "multi_replace_file_content"}
+# 도구 이름 → (경로 키, 내용 키 | None). 현재 이름은 https://antigravity.google/docs/hooks 기준.
+# matcher는 retired 이름을 현재 이름으로 바꾸지 않으므로 legacy 이름은 alias로만 남긴다.
+_FILE_TOOLS: dict[str, tuple[str, str | None]] = {
+    "read_file": ("Path", None),
+    "write_file": ("Path", "Content"),
+    "edit_file": ("Path", "Replacement"),
+    "view_file": ("AbsolutePath", None),
+    "write_to_file": ("TargetFile", "CodeContent"),
+    "replace_file_content": ("TargetFile", "ReplacementContent"),
+    "multi_replace_file_content": ("TargetFile", None),
+}
+_READ_TOOLS = frozenset({"read_file", "view_file"})
 _PRIVACY_SCANNER = Path("scripts/verify/check_privacy_leak.py")
 
 
@@ -96,7 +107,8 @@ def evaluate_hook(payload: dict[str, Any], repo_root: Path = _REPO_ROOT) -> dict
         return _allow()
 
     if name in _FILE_TOOLS:
-        path_key = "AbsolutePath" if name == "view_file" else "TargetFile"
+        path_key, content_key = _FILE_TOOLS[name]
+        is_read = name in _READ_TOOLS
         raw_path = str(args.get(path_key) or "")
         if not raw_path:
             return _allow()
@@ -106,7 +118,7 @@ def evaluate_hook(payload: dict[str, Any], repo_root: Path = _REPO_ROOT) -> dict
         requested = Path(os.path.abspath(target))
         resolved = target.resolve()
         if (
-            name != "view_file"
+            not is_read
             and requested == resolved == repo_root / ".env.new"
             and _is_gitignored(resolved, repo_root)
         ):
@@ -116,7 +128,7 @@ def evaluate_hook(payload: dict[str, Any], repo_root: Path = _REPO_ROOT) -> dict
             if path.is_relative_to(repo_root) and _is_protected(path.relative_to(repo_root)):
                 return _deny(f"Protected file cannot be accessed directly: {path.relative_to(repo_root)}")
 
-        if name == "view_file" or not resolved.is_relative_to(repo_root):
+        if is_read or not resolved.is_relative_to(repo_root):
             return _allow()
         rel = resolved.relative_to(repo_root)
         rel_posix = rel.as_posix()
@@ -124,7 +136,7 @@ def evaluate_hook(payload: dict[str, Any], repo_root: Path = _REPO_ROOT) -> dict
         if name == "multi_replace_file_content":
             content = "\n".join(chunk.get("ReplacementContent", "") for chunk in args.get("ReplacementChunks", []))
         else:
-            content = str(args.get("CodeContent") or args.get("ReplacementContent") or "")
+            content = str(args.get(content_key) or "")
         if not content:
             return _allow()
 
@@ -147,12 +159,12 @@ def evaluate_hook(payload: dict[str, Any], repo_root: Path = _REPO_ROOT) -> dict
 
 
 def main() -> int:
+    # 워크스페이스 PreToolUse 훅은 non-zero exit·timeout·잘못된 JSON에서 fail open 한다.
+    # matcher에 걸린 도구만 여기에 오므로 내부 오류는 exit 0 + deny 로 닫는다.
     try:
-        payload = json.load(sys.stdin)
-    except (json.JSONDecodeError, ValueError):
-        print(json.dumps(_allow()))
-        return 0
-    decision = evaluate_hook(payload)
+        decision = evaluate_hook(json.load(sys.stdin))
+    except Exception as exc:  # noqa: BLE001 - 어떤 오류든 deny 로 닫는다
+        decision = _deny(f"Guard error ({type(exc).__name__}); tool call blocked.")
     print(json.dumps(decision))
     return 0
 

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import io
 import json
 import subprocess
 from pathlib import Path
 
+import pytest
+
+from scripts.hooks import agy_pre_tool_guard
 from scripts.hooks.agy_pre_tool_guard import evaluate_hook
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -176,6 +180,7 @@ def test_cli_entrypoint_reads_stdin():
     entry = config["nuri-invariants"]["PreToolUse"][0]
     for name, args in (
         ("run_command", {"CommandLine": "git clean -fd"}),
+        ("read_file", {"Path": str(REPO_ROOT / "frontend/.env")}),
         ("view_file", {"AbsolutePath": str(REPO_ROOT / "frontend/.env")}),
     ):
         assert name in entry["matcher"].split("|")
@@ -188,3 +193,80 @@ def test_cli_entrypoint_reads_stdin():
             check=True,
         )
         assert json.loads(proc.stdout)["decision"] == "deny", name
+
+
+def _documented(name: str, args: dict) -> dict:
+    """https://antigravity.google/docs/hooks 의 PreToolUse 입력 형태."""
+    return {
+        "toolCall": {"id": "call-01", "name": name, "args": args},
+        "stepIdx": 3,
+        "hookEventName": "PreToolUse",
+        "cwd": str(REPO_ROOT),
+        "workspacePaths": [str(REPO_ROOT)],
+    }
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "decision"),
+    [
+        ("run_command", {"CommandLine": "git reset --hard HEAD", "WaitMsBeforeAsync": 0}, "deny"),
+        ("run_command", {"CommandLine": "git status", "WaitMsBeforeAsync": 0}, "allow"),
+        ("read_file", {"Path": str(REPO_ROOT / ".env")}, "deny"),
+        ("read_file", {"Path": str(REPO_ROOT / "config/portfolio.yaml"), "StartLine": 1}, "deny"),
+        ("read_file", {"Path": str(REPO_ROOT / ".env.example")}, "allow"),
+        ("read_file", {"Path": str(REPO_ROOT / ".env.new")}, "deny"),
+        ("write_file", {"Path": str(REPO_ROOT / "frontend/.env.local"), "Content": "X=1"}, "deny"),
+        ("write_file", {"Path": "nuri/llm/other.py", "Content": "import openai\n", "Overwrite": True}, "deny"),
+        ("write_file", {"Path": "nuri/core/rules.py", "Content": "x = datetime.now()\n", "Append": True}, "deny"),
+        ("write_file", {"Path": "notes.txt", "Content": "/".join(("", "Users", "sample_account", "a.txt"))}, "deny"),
+        ("write_file", {"Path": "nuri/core/db/connection.py", "Content": "import sqlite3\n"}, "allow"),
+        ("write_file", {"Path": "notes.txt", "Content": "plain text\n"}, "allow"),
+        ("edit_file", {"Path": str(REPO_ROOT / ".env"), "Target": "A=1", "Replacement": "A=2"}, "deny"),
+        ("edit_file", {"Path": "nuri/core/db.py", "Target": "pass", "Replacement": "import sqlite3\n"}, "deny"),
+        ("edit_file", {"Path": "nuri/core/db.py", "Target": "import sqlite3", "Replacement": "pass\n"}, "allow"),
+        ("edit_file", {"Path": "nuri/llm/openai_client.py", "Target": "x", "Replacement": "import openai\n"}, "allow"),
+        ("search_web", {"query": "import sqlite3"}, "allow"),
+    ],
+)
+def test_documented_tool_payloads(name, args, decision):
+    assert evaluate_hook(_documented(name, args), repo_root=REPO_ROOT)["decision"] == decision
+
+
+def test_matcher_covers_every_guarded_tool():
+    config = json.loads((REPO_ROOT / ".agents/hooks.json").read_text(encoding="utf-8"))
+    matcher = set(config["nuri-invariants"]["PreToolUse"][0]["matcher"].split("|"))
+    assert {"run_command", "read_file", "write_file", "edit_file"} <= matcher
+    assert set(agy_pre_tool_guard._FILE_TOOLS) <= matcher
+
+
+def _run_main(monkeypatch, capsys, stdin: str) -> tuple[int, dict]:
+    monkeypatch.setattr("sys.stdin", io.StringIO(stdin))
+    rc = agy_pre_tool_guard.main()
+    return rc, json.loads(capsys.readouterr().out)
+
+
+def test_main_denies_on_invalid_json(monkeypatch, capsys):
+    rc, out = _run_main(monkeypatch, capsys, "{not json")
+    assert rc == 0
+    assert out["decision"] == "deny"
+
+
+def test_main_denies_on_malformed_args(monkeypatch, capsys):
+    rc, out = _run_main(monkeypatch, capsys, json.dumps({"toolCall": {"name": "write_file", "args": ["x"]}}))
+    assert rc == 0
+    assert out == {"decision": "deny", "reason": "Guard error (AttributeError); tool call blocked."}
+
+
+def test_main_denies_when_evaluation_raises(monkeypatch, capsys):
+    def boom(payload):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(agy_pre_tool_guard, "evaluate_hook", boom)
+    rc, out = _run_main(monkeypatch, capsys, json.dumps(_documented("read_file", {"Path": "README.md"})))
+    assert rc == 0
+    assert out["decision"] == "deny"
+
+
+def test_main_allows_unrelated_tool(monkeypatch, capsys):
+    rc, out = _run_main(monkeypatch, capsys, json.dumps(_documented("search_web", {"query": "x"})))
+    assert (rc, out) == (0, {"decision": "allow"})
