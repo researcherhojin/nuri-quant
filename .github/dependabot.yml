@@ -7,9 +7,11 @@ version: 2
 # 범위를 넓히는 정책 변경**이다.
 #
 # 그룹에 넣어도 되는지의 기준은 패키지 간 결합도가 아니라 **lock 게이트가 그 생태계를
-# 읽는가** 다. `scripts/verify/check_lock_major_bump.py` (#1364) 는 `uv.lock` 만 읽고
-# `frontend/package-lock.json` 은 범위 밖이다. 그래서 uv 는 그룹을 넓혀도 안전망이
-# 있지만 npm 은 없다 — 실측 사례 3건이 전부 npm 의 ungrouped minor 였다:
+# 얼마나 읽는가** 다. `scripts/verify/check_lock_major_bump.py` (#1364) 는 auto-merge
+# 워크플로 안에서 `uv.lock` 만 읽는다. `frontend/package-lock.json` 은 required check
+# `package-lock.json Major Boundary` (#1367) 가 major 경계를 보지만 0.x minor 는 직접
+# 의존성에만 적용한다 (#1551) — 전이 0.x rider 는 지나간다. 그래서 uv 는 그룹을 넓혀도
+# 안전망이 있지만 npm 은 얇다 — 실측 사례 3건이 전부 npm 의 ungrouped minor 였다:
 #   #604 jsdom 29.0.2→29.1.1     → entities 6.0.1 → 8.0.0        (major)
 #   #776 @base-ui/react 1.5→1.6  → @base-ui/utils 0.2.9 → 0.3.1   (0.x breaking)
 #   #821 recharts 3.8.1→3.9.2    → immer 10.2.0 → 11.1.11         (major)
@@ -17,6 +19,11 @@ version: 2
 # (numpy 1.26→2.5 무인 머지) 를 npm 에서 세 번 반복했을 것이다.
 #
 # major bump 는 어느 그룹에도 안 들어간다 (`update-types: [minor, patch]`).
+#
+# 보안 업데이트 (#2223): npm PR 은 Dependabot alerts API 에 그 패키지의 **열린 alert** 가
+# 있으면 자동머지하지 않는다 — 보안 PR 은 전이 트리를 고쳐 쓰는 일이 잦아 위 사각지대에
+# 떨어진다. alert 조회가 실패해도 npm 은 머지하지 않는다 (fail closed). uv · GitHub
+# Actions 의 보안 PR 은 일반 PR 과 같은 semver 규칙을 따른다.
 updates:
   # ─── Python (uv) ────────────────────────────────────────
   # `pip` 이 아니라 `uv` 다 (#1349). dependabot-core 의 pip file fetcher 는

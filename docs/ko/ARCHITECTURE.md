@@ -539,7 +539,7 @@ data/
 
 ## 테스트
 
-10,304 backend tests across 474 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-07 main CI 에서 Vitest 는 파일 118개의 테스트 1,489개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,335 backend tests across 474 files (collection 기준) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-07 main CI 에서 Vitest 는 파일 118개의 테스트 1,489개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 
@@ -591,7 +591,7 @@ find frontend/src/app -name "page.tsx" | wc -l
 8. **Doc count 와 universe**: `Doc Count Drift Check` (`make verify-doc-counts`) 와 `Universe Coverage Validation`
 9. **Lock 경계**: `uv.lock Major Boundary` / `package-lock.json Major Boundary` 는 `lock-bump-reviewed` 라벨이 없는 major bump(또는 직접 의존성의 0.x minor bump)를 거부한다(#1364/#1367/#1551)
 
-PR 전용(`pr-discipline.yml`): commit 수 gate(최대 3 commit, escape 라벨 `scope-expand-approved`). 그 밖의 workflow: `auto-label.yml`, `dependabot-auto-merge.yml`, `stale.yml`.
+PR 전용(`pr-discipline.yml`): commit 수 gate(최대 3 commit, escape 라벨 `scope-expand-approved`). 그 밖의 workflow: `auto-label.yml`, `dependabot-auto-merge.yml`, `stale.yml`. `dependabot-auto-merge.yml` 은 `uv.lock` 이 major 경계 안에 머무는 Dependabot patch·minor 업데이트에 auto-merge 를 켠다. npm PR 은 그 패키지에 열린 Dependabot alert 가 있거나 alert 조회가 실패하면 사람이 검토한다(#2223).
 
 PR 종료 시(`cache-cleanup.yml`): 그 PR 의 `refs/pull/N/merge` ref 아래 저장된 GitHub Actions cache 를 지운다. 10GB repository cache 한도 안에서 살아 있는 `main` cache 를 밀어내지 않게 하기 위해서다. `GITHUB_TOKEN` 이 한 merge(Dependabot auto-merge)는 workflow 를 하나도 시작하지 않으므로, 같은 파일이 하루 한 번 닫힌 PR 전부의 cache 를 쓸어낸다(#1812).
 

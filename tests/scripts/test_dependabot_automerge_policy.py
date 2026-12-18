@@ -126,6 +126,8 @@ def run_policy(
     update_type: str = "version-update:semver-patch",
     group: str = "",
     names: str = "somepkg",
+    alert_verdict: str | None = "none",
+    alert_detail: str = "",
 ) -> dict[str, str]:
     """정책 스텝을 **node 로 실제 실행**하고 출력을 돌려준다.
 
@@ -159,7 +161,14 @@ def run_policy(
         "UPDATE_TYPE": update_type,
         "DEPENDENCY_GROUP": group,
         "DEPENDENCY_NAMES": names,
+        "ALERT_DETAIL": alert_detail,
     }
+    # 기본값 "none" 은 **의도적**이다 (#2223): 기존 판정표 테스트는 "보안 alert 가 없는
+    # npm PR" 을 뜻한다. None 은 env 자체가 없는 경우(스텝 스킵)를 흉내낸다.
+    if alert_verdict is None:
+        env.pop("ALERT_VERDICT", None)
+    else:
+        env["ALERT_VERDICT"] = alert_verdict
     with tempfile.TemporaryDirectory() as tmp:
         script = Path(tmp) / "policy.mjs"
         script.write_text(harness)
@@ -270,3 +279,149 @@ class TestMergePolicyBySemver:
             assert _merges(ecosystem=metadata_name, update_type="version-update:semver-patch"), (
                 f"{ecosystem} ({metadata_name}) 의 patch 가 자동머지되지 않는다"
             )
+
+
+def _workflow() -> dict:
+    return yaml.safe_load(AUTOMERGE_WORKFLOW.read_text())
+
+
+def _alerts_step() -> dict:
+    steps = _workflow()["jobs"]["enable-auto-merge"]["steps"]
+    hits = [step for step in steps if step.get("id") == "alerts"]
+    assert hits, "`id: alerts` 스텝을 못 찾았다 — npm 보안 업데이트 판별이 빠졌다 (#2223)"
+    return hits[0]
+
+
+def run_alert_lookup(*, ecosystem: str, names: str, response: object = None, error: str | None = None) -> dict:
+    """alert 조회 스텝을 **node 로 실제 실행**한다. `github.paginate` 만 스텁한다.
+
+    돌려주는 dict 에 `__calls` 로 요청 경로·파라미터를 남긴다 — 필터(ecosystem/state/
+    package)가 빠지면 다른 패키지·닫힌 alert 로 판정이 흔들린다.
+    """
+    node = shutil.which("node")
+    assert node, "node 를 찾을 수 없다 — 이 테스트는 skip 하지 않는다(dead gate 방지)"
+    harness = (
+        "const outputs = {}; const calls = [];\n"
+        "const core = {\n"
+        "  info: () => {}, debug: () => {}, notice: () => {}, error: () => {},\n"
+        "  warning: (m) => { outputs.__warning = String(m); },\n"
+        "  setOutput: (k, v) => { outputs[k] = String(v); },\n"
+        "  setFailed: (m) => { outputs.__failed = String(m); },\n"
+        "};\n"
+        "const context = { repo: { owner: 'o', repo: 'r' } };\n"
+        f"const RESPONSE = {json.dumps(response)}; const ERROR = {json.dumps(error)};\n"
+        "const github = { paginate: async (route, params) => {\n"
+        "  calls.push({ route, params });\n"
+        "  if (ERROR !== null) { throw new Error(ERROR); }\n"
+        "  return RESPONSE;\n"
+        "} };\n"
+        "(async () => {\n" + _alerts_step()["with"]["script"] + "\n})().then(() => {\n"
+        "  outputs.__calls = calls; console.log(JSON.stringify(outputs));\n"
+        "}, (e) => { console.error(e); process.exit(3); });\n"
+    )
+    env = {**os.environ, "PACKAGE_ECOSYSTEM": ecosystem, "DEPENDENCY_NAMES": names}
+    with tempfile.TemporaryDirectory() as tmp:
+        script = Path(tmp) / "alerts.mjs"
+        script.write_text(harness)
+        result = subprocess.run([node, str(script)], capture_output=True, text=True, env=env, timeout=30)
+    assert result.returncode == 0, f"alert 조회 스크립트가 죽었다:\n{result.stderr}"
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+class TestNpmSecurityUpdateHold:
+    """npm 보안 업데이트는 자동머지하지 않는다 (#2223).
+
+    이 워크플로의 lock 게이트는 `uv.lock` 만 읽는다. npm 은 required check
+    `package-lock.json Major Boundary`(#1367)가 major 를 보지만 0.x minor 는 **직접**
+    의존성에만 적용한다(#1551) — #776 같은 전이 0.x rider 는 지나간다. 보안 PR 은
+    전이 트리를 고쳐 쓰는 일이 잦아 그 사각지대에 정확히 떨어진다.
+    신호는 Dependabot alerts REST API 의 **열린 alert** 이고, 판정은 positive assertion
+    이다 — `none` 만 통과하고 조회 실패·스텝 스킵은 전부 거부다.
+    """
+
+    @pytest.mark.parametrize("ecosystem", ["npm_and_yarn", "npm"])
+    @pytest.mark.parametrize("update_type", ["version-update:semver-patch", "version-update:semver-minor"])
+    def test_npm_security_update_is_held(self, ecosystem, update_type):
+        out = run_policy(ecosystem=ecosystem, update_type=update_type, alert_verdict="found", alert_detail="semver")
+        assert out["should-merge"] == "false", out
+        assert "npm security update" in out["reason"] and "semver" in out["reason"], out
+
+    @pytest.mark.parametrize("verdict", ["error", "", None, "not-applicable", "garbage"])
+    def test_npm_lookup_failure_fails_closed(self, verdict):
+        """조회 실패 · 빈 출력 · env 부재 · 엉뚱한 값 — 전부 거부. `"found"` 비교로 바꾸면 FAIL."""
+        out = run_policy(ecosystem="npm_and_yarn", update_type="version-update:semver-patch", alert_verdict=verdict)
+        assert out["should-merge"] == "false", out
+        assert "lookup unavailable" in out["reason"], out
+
+    @pytest.mark.parametrize("update_type", ["version-update:semver-patch", "version-update:semver-minor"])
+    def test_npm_version_update_without_alert_is_unchanged(self, update_type):
+        assert _merges(ecosystem="npm_and_yarn", update_type=update_type, alert_verdict="none")
+
+    @pytest.mark.parametrize("verdict", ["found", "error", "", None])
+    @pytest.mark.parametrize("ecosystem", ["uv", "github_actions"])
+    def test_non_npm_ignores_the_alert_verdict(self, ecosystem, verdict):
+        """uv 보안 patch 는 지금처럼 머지된다 — uv lock 게이트는 전이 0.x 까지 본다."""
+        assert _merges(ecosystem=ecosystem, update_type="version-update:semver-patch", alert_verdict=verdict)
+
+    def test_lock_gate_still_wins_over_a_clean_alert_lookup(self):
+        assert not _merges(ecosystem="npm_and_yarn", lock_verdict="blocked", alert_verdict="none")
+
+
+class TestAlertLookupStep:
+    """조회 스텝 자체 — 실패를 `error` 로 내보내고 잡을 죽이지 않는가."""
+
+    def test_open_alert_is_found_with_filtered_request(self):
+        out = run_alert_lookup(
+            ecosystem="npm_and_yarn",
+            names="semver, @base-ui/react",
+            response=[{"dependency": {"package": {"name": "semver"}}}, {"dependency": {"package": {"name": "semver"}}}],
+        )
+        assert out["verdict"] == "found" and out["detail"] == "semver", out
+        (call,) = out["__calls"]
+        assert call["route"] == "GET /repos/{owner}/{repo}/dependabot/alerts", call
+        params = call["params"]
+        assert params["ecosystem"] == "npm" and params["state"] == "open", params
+        assert params["package"] == "semver,@base-ui/react", params
+
+    def test_no_open_alert_is_none(self):
+        out = run_alert_lookup(ecosystem="npm_and_yarn", names="vite", response=[])
+        assert out["verdict"] == "none", out
+
+    def test_api_error_becomes_error_verdict_not_a_failed_step(self):
+        """스텝이 빨개지면 정책 스텝이 스킵돼 uv PR 까지 멈춘다 — 그래서 setFailed 금지."""
+        out = run_alert_lookup(ecosystem="npm_and_yarn", names="vite", error="Resource not accessible by integration")
+        assert out["verdict"] == "error", out
+        assert "__failed" not in out, out
+        assert "Resource not accessible" in out["detail"], out
+
+    def test_unexpected_shape_is_error(self):
+        out = run_alert_lookup(ecosystem="npm_and_yarn", names="vite", response={"message": "nope"})
+        assert out["verdict"] == "error", out
+
+    def test_missing_names_is_error_without_a_call(self):
+        out = run_alert_lookup(ecosystem="npm_and_yarn", names="", response=[])
+        assert out["verdict"] == "error" and out["__calls"] == [], out
+
+    @pytest.mark.parametrize("ecosystem", ["uv", "github_actions", ""])
+    def test_non_npm_skips_the_api(self, ecosystem):
+        out = run_alert_lookup(ecosystem=ecosystem, names="numpy", response=[])
+        assert out["verdict"] == "not-applicable" and out["__calls"] == [], out
+
+
+class TestAlertLookupWiring:
+    def test_token_can_read_dependabot_alerts(self):
+        """`vulnerability-alerts: read` 가 없으면 조회가 403 → 모든 npm PR 이 수동이 된다."""
+        assert _workflow()["permissions"].get("vulnerability-alerts") == "read"
+
+    def test_policy_reads_the_lookup_verdict(self):
+        steps = _workflow()["jobs"]["enable-auto-merge"]["steps"]
+        ids = [step.get("id") for step in steps]
+        assert ids.index("metadata") < ids.index("alerts") < ids.index("policy"), ids
+        policy = steps[ids.index("policy")]
+        assert "steps.alerts.outputs.verdict" in str(policy["env"].get("ALERT_VERDICT")), policy["env"]
+        assert 'alertVerdict !== "none"' in policy["with"]["script"], "positive assertion 이 아니다"
+
+    def test_lookup_step_never_fails_the_job(self):
+        step = _alerts_step()
+        assert "setFailed" not in step["with"]["script"]
+        assert "continue-on-error" not in step, "에러 처리는 스크립트 안에서 한다 — 출력이 남아야 한다"

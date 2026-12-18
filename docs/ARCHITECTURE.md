@@ -539,7 +539,7 @@ data/
 
 ## Testing
 
-10,304 backend tests across 474 files (collection) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-07, main CI ran 1,489 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
+10,335 backend tests across 474 files (collection) + frontend vitest (118 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-07, main CI ran 1,489 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
 
 Tests run with `pytest-xdist`. The fast CI shards use `-n 8 --dist worksteal` because the suite is wait-bound (2x oversubscription on 4-core runners, #1414); the slow shards and local runs keep `-n auto`. In CI, tests marked `@pytest.mark.slow` run only in the slow shards of `main` runs, push or the catch-up's dispatch (#1812) (PR CI and `make test-fast` use `-m "not slow and not integration"`; locally `make test` includes them and `make test-slow` selects them), and tests marked `integration` are deselected by default (`addopts`) because they call real services.
 
@@ -591,7 +591,7 @@ Open the run for the commit you want to verify and inspect the individual jobs. 
 8. **Doc counts and universe**: `Doc Count Drift Check` (`make verify-doc-counts`) and `Universe Coverage Validation`
 9. **Lock boundaries**: `uv.lock Major Boundary` / `package-lock.json Major Boundary` reject a major (or direct-dependency 0.x minor) bump without the `lock-bump-reviewed` label (#1364/#1367/#1551)
 
-PR-specific (`pr-discipline.yml`): commit-count gate (at most 3 commits; escape label `scope-expand-approved`). Other workflows: `auto-label.yml`, `dependabot-auto-merge.yml` and `stale.yml`.
+PR-specific (`pr-discipline.yml`): commit-count gate (at most 3 commits; escape label `scope-expand-approved`). Other workflows: `auto-label.yml`, `dependabot-auto-merge.yml` and `stale.yml`. `dependabot-auto-merge.yml` enables auto-merge for Dependabot patch and minor updates whose `uv.lock` stays inside the major boundary; an npm PR with an open Dependabot alert on one of its packages, or whose alert lookup fails, waits for a person (#2223).
 
 On PR close (`cache-cleanup.yml`): deletes the GitHub Actions caches stored under that PR's `refs/pull/N/merge` ref so they do not crowd live `main` caches out of the 10GB repository cache limit. A merge made with `GITHUB_TOKEN` (Dependabot auto-merge) starts no workflows, so the same file also sweeps the caches of every closed PR once a day (#1812).
 
