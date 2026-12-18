@@ -15,6 +15,20 @@
 /** 로그인 유지 기간 7일 — 쿠키 maxAge 와 서버 만료 검사가 함께 쓴다. */
 export const AUTH_TOKEN_MAX_AGE_SECONDS = 60 * 60 * 24 * 7;
 
+/**
+ * 로그인 쿠키에 Secure 를 붙일지 — 요청이 https 로 들어왔는지로 정한다.
+ *
+ * 브라우저는 localhost 가 아닌 http 주소에서 받은 Secure 쿠키를 버린다. 그래서 NODE_ENV 로
+ * 정하면 plain http 로 띄운 production 서버에서 로그인이 유지되지 않는다 (#2221).
+ * TLS 를 끝내는 proxy 뒤라면 첫 번째 `X-Forwarded-Proto` 값을 본다. 이 헤더는 요청한 쪽만
+ * 조작할 수 있어서, 위조해도 자기 쿠키의 Secure 만 바뀐다.
+ */
+export function isHttpsRequest(request: Request): boolean {
+  const forwarded = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim().toLowerCase();
+
+  return forwarded === "https" || new URL(request.url).protocol === "https:";
+}
+
 // OWASP Password Storage Cheat Sheet 의 PBKDF2-HMAC-SHA256 권장값.
 const PBKDF2_ITERATIONS = 600_000;
 
