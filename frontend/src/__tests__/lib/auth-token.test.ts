@@ -155,6 +155,30 @@ describe("auth-token", () => {
     await expectSignedOut(first.value);
   });
 
+  describe("isHttpsRequest", () => {
+    async function check(url: string, forwardedProto?: string) {
+      const { isHttpsRequest } = await import("@/lib/auth-token");
+      const headers: Record<string, string> = forwardedProto ? { "x-forwarded-proto": forwardedProto } : {};
+
+      return isHttpsRequest(new Request(url, { headers }));
+    }
+
+    it("is false for plain http without a forwarded scheme", async () => {
+      expect(await check("http://localhost:3000/login")).toBe(false);
+      expect(await check("http://192.0.2.10:3000/login")).toBe(false);
+    });
+
+    it("is true for an https request URL", async () => {
+      expect(await check("https://dashboard.example/login")).toBe(true);
+    });
+
+    it("uses the first X-Forwarded-Proto value, case-insensitively", async () => {
+      expect(await check("http://localhost:3000/login", "https")).toBe(true);
+      expect(await check("http://localhost:3000/login", " HTTPS , http")).toBe(true);
+      expect(await check("http://localhost:3000/login", "http, https")).toBe(false);
+    });
+  });
+
   describe("timingSafeEqual", () => {
     it("returns true for identical strings", async () => {
       const { timingSafeEqual } = await import("@/lib/auth-token");

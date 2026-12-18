@@ -122,41 +122,43 @@ describe("POST /api/auth — branch coverage", () => {
     expect(resp.body).toEqual({ error: "Invalid password" });
   });
 
-  // 올바른 비밀번호 + NODE_ENV !== production → line 22 binary false-arm,
-  // line 8 / line 13 falsy-arm, `?? ""` non-null arm.
-  it("returns ok and sets non-secure cookie when NODE_ENV is not production", async () => {
-    vi.stubEnv("DASHBOARD_PASSWORD", "secret123");
-    vi.stubEnv("NODE_ENV", "test");
-    const { POST } = await import("@/app/api/auth/route");
-
-    const req = new Request("http://localhost:3000/api/auth", {
-      method: "POST",
-      body: JSON.stringify({ password: "secret123" }),
-    });
-
-    const resp = await POST(req);
-    expect(resp.status).toBe(200);
-    expect(resp.body).toEqual({ ok: true });
-    const cookie = (resp.cookies as unknown as MockCookies)._store["nuri-auth"];
-    expect(cookie).toBeDefined();
-    expect(cookie.httpOnly).toBe(true);
-    expect(cookie.secure).toBe(false);
-  });
-
-  // 올바른 비밀번호 + NODE_ENV === production → line 22 binary true-arm.
-  it("sets secure cookie when NODE_ENV is production", async () => {
+  // Secure 는 NODE_ENV 가 아니라 요청 scheme 으로 정한다 (#2221). production 이어도
+  // plain http 요청이면 Secure 를 붙이지 않는다 — 브라우저가 쿠키를 버리기 때문이다.
+  async function loginCookie(url: string, headers: Record<string, string> = {}) {
     vi.stubEnv("DASHBOARD_PASSWORD", "secret123");
     vi.stubEnv("NODE_ENV", "production");
     const { POST } = await import("@/app/api/auth/route");
 
-    const req = new Request("http://localhost:3000/api/auth", {
-      method: "POST",
-      body: JSON.stringify({ password: "secret123" }),
-    });
+    const resp = await POST(
+      new Request(url, { method: "POST", headers, body: JSON.stringify({ password: "secret123" }) }),
+    );
 
-    const resp = await POST(req);
     expect(resp.status).toBe(200);
+    expect(resp.body).toEqual({ ok: true });
     const cookie = (resp.cookies as unknown as MockCookies)._store["nuri-auth"];
-    expect(cookie.secure).toBe(true);
+    expect(cookie).toBeDefined();
+    // 나머지 속성은 scheme 과 무관하게 그대로다.
+    expect(cookie.httpOnly).toBe(true);
+    expect(cookie.sameSite).toBe("strict");
+    expect(cookie.path).toBe("/");
+    expect(cookie.maxAge).toBe(60 * 60 * 24 * 7);
+
+    return cookie;
+  }
+
+  it("sets a non-secure cookie for a plain http request even in production", async () => {
+    expect((await loginCookie("http://localhost:3000/api/auth")).secure).toBe(false);
+    expect((await loginCookie("http://192.0.2.10:3000/api/auth")).secure).toBe(false);
+  });
+
+  it("sets a secure cookie for an https request", async () => {
+    expect((await loginCookie("https://dashboard.example/api/auth")).secure).toBe(true);
+  });
+
+  it("sets a secure cookie when a proxy forwards X-Forwarded-Proto: https", async () => {
+    const url = "http://localhost:3000/api/auth";
+
+    expect((await loginCookie(url, { "x-forwarded-proto": "https" })).secure).toBe(true);
+    expect((await loginCookie(url, { "x-forwarded-proto": "http" })).secure).toBe(false);
   });
 });

@@ -30,6 +30,11 @@ not extend it. The signing key is derived from `DASHBOARD_PASSWORD` and `AUTH_SE
 server-side session list, so going back to an earlier pair of values makes its unexpired
 cookies valid again.
 
+The cookie is `HttpOnly`, `SameSite=Strict`, `Path=/` and lasts 7 days. It is `Secure`
+only when the login request arrived over https or carries `X-Forwarded-Proto: https`
+from a TLS-terminating proxy. Browsers drop a `Secure` cookie set over plain http on any
+host other than `localhost`, so a plain-http address gets a cookie without `Secure`.
+
 Without `AUTH_SECRET`, or with a guessable one, the password is the only secret behind the signature. Someone
 who obtains a cookie can then test password guesses offline. The slow key derivation
 makes each guess expensive but does not protect a weak password, so set

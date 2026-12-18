@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { AUTH_TOKEN_MAX_AGE_SECONDS, createAuthToken, timingSafeEqual } from "@/lib/auth-token";
+import {
+  AUTH_TOKEN_MAX_AGE_SECONDS,
+  createAuthToken,
+  isHttpsRequest,
+  timingSafeEqual,
+} from "@/lib/auth-token";
 import { isPlainObject, isString, type JsonValue } from "@/lib/types";
 
 const RATE_LIMIT_MAX_ATTEMPTS = 5;
@@ -56,7 +61,7 @@ export async function POST(request: Request) {
   const response = NextResponse.json({ ok: true });
   response.cookies.set("nuri-auth", token, {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
+    secure: isHttpsRequest(request),
     sameSite: "strict",
     maxAge: AUTH_TOKEN_MAX_AGE_SECONDS,
     path: "/",
