@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$(git rev-parse --show-toplevel)/scripts/hooks/agy_pre_tool_guard.py\"",
+            "command": "r=$(git rev-parse --show-toplevel 2>/dev/null); s=scripts/hooks/agy_pre_tool_guard.py; [ -f \"$r/$s\" ] || r=..; o=$(python3 \"$r/$s\") || o=; case $o in '{\"decision\"'*) printf '%s\\n' \"$o\" ;; *) printf '%s\\n' '{\"decision\": \"deny\", \"reason\": \"Antigravity guard did not run; tool call blocked.\"}' ;; esac",
             "timeout": 10
           }
         ]

@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -176,23 +179,125 @@ def test_allows_the_scanner_to_document_its_own_patterns():
 
 
 def test_cli_entrypoint_reads_stdin():
-    config = json.loads((REPO_ROOT / ".agents/hooks.json").read_text(encoding="utf-8"))
-    entry = config["nuri-invariants"]["PreToolUse"][0]
+    entry = _hook_entry()
     for name, args in (
         ("run_command", {"CommandLine": "git clean -fd"}),
         ("read_file", {"Path": str(REPO_ROOT / "frontend/.env")}),
         ("view_file", {"AbsolutePath": str(REPO_ROOT / "frontend/.env")}),
     ):
         assert name in entry["matcher"].split("|")
-        proc = subprocess.run(
-            ["sh", "-c", entry["hooks"][0]["command"]],
-            input=json.dumps({"toolCall": {"name": name, "args": args}}),
-            text=True,
-            capture_output=True,
-            cwd=REPO_ROOT / "scripts",
-            check=True,
-        )
-        assert json.loads(proc.stdout)["decision"] == "deny", name
+        rc, out = _run_hook_command(_payload(name, args), cwd=REPO_ROOT / "scripts")
+        assert (rc, out["decision"]) == (0, "deny"), name
+
+
+# 워크스페이스 훅은 non-zero exit·빈 출력·잘못된 JSON·실행 파일 없음에서 fail open 한다.
+# hooks.json 의 명령 문자열을 그대로 sh 로 돌려, 가드가 못 뜨는 경우마다 exit 0 + deny 인지 본다.
+_POSIX_SH = shutil.which("dash") or "/bin/sh"
+_SHELLS = [
+    pytest.param(["/bin/bash", "-O", "xpg_echo", "-c"], id="macos-sh-equivalent"),
+    pytest.param([_POSIX_SH, "-c"], id="posix-sh"),
+]
+_SQLITE_REASON = "sqlite3 may only be imported in nuri/core/db/connection.py (AGENTS.md Rule #1)."
+
+
+def _hook_entry() -> dict:
+    config = json.loads((REPO_ROOT / ".agents/hooks.json").read_text(encoding="utf-8"))
+    return config["nuri-invariants"]["PreToolUse"][0]
+
+
+def _payload(name: str, args: dict) -> dict:
+    return {"toolCall": {"name": name, "args": args}}
+
+
+def _run_hook_command(
+    payload: dict, cwd: Path, path: str | None = None, shell: list[str] | None = None
+) -> tuple[int, dict]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    if path is not None:
+        env["PATH"] = path
+    proc = subprocess.run(
+        [*(shell or ["/bin/sh", "-c"]), _hook_entry()["hooks"][0]["command"]],
+        input=json.dumps(payload),
+        text=True,
+        capture_output=True,
+        cwd=cwd,
+        env=env,
+        check=False,
+    )
+    return proc.returncode, json.loads(proc.stdout)
+
+
+def _bin_dir(tmp_path: Path, *, git: bool, python3: str | None = "real") -> str:
+    """git·python3 만 골라 담은 PATH (macOS 는 둘 다 /usr/bin 이라 PATH 로는 따로 뺄 수 없다)."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    if git:
+        git_path = shutil.which("git")
+        assert git_path
+        (bin_dir / "git").symlink_to(git_path)
+    if python3 == "real":
+        (bin_dir / "python3").symlink_to(sys.executable)
+    elif python3 is not None:
+        fake = bin_dir / "python3"
+        fake.write_text(f"#!/bin/sh\n{python3}\n", encoding="utf-8")
+        fake.chmod(0o755)
+    return str(bin_dir)
+
+
+_MULTILINE_SQLITE = _payload("write_file", {"Path": "nuri/x.py", "Content": "import os\nimport sqlite3\n"})
+
+
+@pytest.mark.parametrize("shell", _SHELLS)
+def test_hook_command_allows_and_denies_end_to_end(shell, tmp_path):
+    path = _bin_dir(tmp_path, git=True)
+    rc, out = _run_hook_command(_payload("run_command", {"CommandLine": "git status"}), REPO_ROOT, path, shell)
+    assert (rc, out) == (0, {"decision": "allow"})
+    # 개행을 품은 payload 가 python 까지 그대로 가야 sqlite3 사유로 막힌다.
+    rc, out = _run_hook_command(_MULTILINE_SQLITE, REPO_ROOT, path, shell)
+    assert (rc, out) == (0, {"decision": "deny", "reason": _SQLITE_REASON})
+
+
+@pytest.mark.parametrize("shell", _SHELLS)
+def test_hook_command_runs_from_agents_dir_without_git(shell, tmp_path):
+    # ACP 문서: 훅 명령은 hooks.json 이 있는 디렉터리에서 시작한다.
+    path = _bin_dir(tmp_path, git=False)
+    rc, out = _run_hook_command(_payload("read_file", {"Path": "README.md"}), REPO_ROOT / ".agents", path, shell)
+    assert (rc, out) == (0, {"decision": "allow"})
+    rc, out = _run_hook_command(_MULTILINE_SQLITE, REPO_ROOT / ".agents", path, shell)
+    assert (rc, out) == (0, {"decision": "deny", "reason": _SQLITE_REASON})
+
+
+_DID_NOT_RUN = {"decision": "deny", "reason": "Antigravity guard did not run; tool call blocked."}
+_SAFE = _payload("run_command", {"CommandLine": "git status"})
+
+
+@pytest.mark.parametrize("shell", _SHELLS)
+@pytest.mark.parametrize("git", [True, False], ids=["git", "no-git"])
+def test_hook_command_denies_outside_a_checkout(shell, git, tmp_path):
+    work = tmp_path / "work"
+    work.mkdir()
+    assert _run_hook_command(_SAFE, work, _bin_dir(tmp_path, git=git), shell) == (0, _DID_NOT_RUN)
+
+
+@pytest.mark.parametrize("shell", _SHELLS)
+def test_hook_command_denies_when_script_is_missing(shell, tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".agents").mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    path = _bin_dir(tmp_path, git=True)
+    for cwd in (repo, repo / ".agents"):
+        assert _run_hook_command(_SAFE, cwd, path, shell) == (0, _DID_NOT_RUN), cwd
+
+
+@pytest.mark.parametrize("shell", _SHELLS)
+@pytest.mark.parametrize(
+    "python3",
+    [None, "exit 1", "kill -9 $$", "exit 0", "echo oops", 'printf \'{"decision": "allow"}\'; exit 1'],
+    ids=["missing", "exit-1", "killed", "no-output", "garbage", "allow-then-fail"],
+)
+def test_hook_command_denies_when_interpreter_fails(shell, python3, tmp_path):
+    path = _bin_dir(tmp_path, git=True, python3=python3)
+    assert _run_hook_command(_SAFE, REPO_ROOT, path, shell) == (0, _DID_NOT_RUN)
 
 
 def _documented(name: str, args: dict) -> dict:

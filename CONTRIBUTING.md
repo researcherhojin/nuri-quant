@@ -91,7 +91,9 @@ the next human merge. A PR that conflicts with `main` still needs a rebase.
   `import sqlite3` outside `nuri/core/db/connection.py`, `datetime.now()`,
   destructive git commands and privacy-leaking writes. They do not run for
   every tool; `tests/core/test_sqlite3_sole_importer.py` and the timezone /
-  privacy checks in CI are the repo-enforced backstops.
+  privacy checks in CI are the repo-enforced backstops. The `.agents/hooks.json`
+  command denies the call when the guard cannot start or fails, but a hook
+  timeout still lets the call through.
 
 ## Workflow: one issue, one PR
 

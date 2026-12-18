@@ -177,7 +177,7 @@ Uninstall: `bash scripts/launchd/uninstall_crons.sh [--only X]`
 |---|---|
 | `pre-commit` | 스테이지된 `.py` 에 `ruff check --fix` + `ruff format`, `frontend/` 의 JS/TS 에 `eslint --fix` 후 재스테이징. 비차단 |
 | `pre-push` | `scripts/verify/pre_push_check.sh --skip-tests` 실행. 실패 시 push 차단 |
-| `agy_pre_tool_guard.py` | Antigravity의 `PreToolUse` 훅. 일부 파괴적 Git 명령과 보호 파일 열람·편집을 차단하고, 편집 내용의 코드·개인정보 규칙을 검사 |
+| `agy_pre_tool_guard.py` | Antigravity의 `PreToolUse` 훅. 일부 파괴적 Git 명령과 보호 파일 열람·편집을 차단하고, 편집 내용의 코드·개인정보 규칙을 검사. `.agents/hooks.json` 의 명령은 저장소 루트·`python3`·스크립트를 못 찾거나 가드가 실패·무출력이면 exit 0 + deny 를 출력한다 (Antigravity 워크스페이스 훅은 non-zero exit 에서 fail open). timeout(10초)은 여전히 fail open |
 
 Git 훅은 `make setup-hooks`로 설치한다.
 
