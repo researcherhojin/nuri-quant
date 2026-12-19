@@ -35,7 +35,7 @@
 
 ## Quick start
 
-The development setup uses Python 3.12, uv, TA-Lib and Node.js 22.18 or newer. On macOS, run `brew install uv ta-lib fnm && fnm install 22`. [uv documentation](https://docs.astral.sh/uv/) · [Node.js releases](https://nodejs.org/en/about/previous-releases)
+The development setup uses Python 3.12, uv, TA-Lib and Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (the `engines` range of the locked jsdom). On macOS, run `brew install uv ta-lib fnm && fnm install 22`. [uv documentation](https://docs.astral.sh/uv/) · [Node.js releases](https://nodejs.org/en/about/previous-releases)
 
 Install:
 

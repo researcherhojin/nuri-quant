@@ -13,7 +13,7 @@ Use the [architecture reference](docs/ARCHITECTURE.md) for runtime behavior and 
 ## Quick start
 
 ```bash
-# Prerequisites: Python 3.12, uv, Node.js 22.18+, TA-Lib (C library)
+# Prerequisites: Python 3.12, uv, Node.js ^22.22.2 || ^24.15.0 || >=26.0.0, TA-Lib (C library)
 brew install ta-lib                                      # macOS; CI builds it from source
 cp config/portfolio.example.yaml config/portfolio.yaml   # make setup imports it into the DB
 make setup                      # .venv + dependencies, migrations, portfolio import, git hooks

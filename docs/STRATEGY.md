@@ -450,7 +450,7 @@ The historical 2026-09-29 `make ci-cov` baseline was 99% statements (150/25,528 
 | Item | Standard |
 |---|---|
 | Secrets | `.env`; never committed to git |
-| Authentication | When DASHBOARD_PASSWORD is set, an HMAC-SHA256 keyed token cookie, checked by `frontend/src/proxy.ts` |
+| Authentication | When DASHBOARD_PASSWORD is set, an HMAC-SHA256-signed cookie carrying its issue time; `frontend/src/proxy.ts` checks the signature and rejects it 7 days after login (`frontend/src/lib/auth-token.ts`) |
 | CI | Trivy CRITICAL → merge blocked |
 | LLM | Sending data to an external LLM is limited to the §4.4.3 whitelist: only public data (Tier 0) is allowed; portfolio (Tier 2), narrative and decision-making (Tier 1) data are forbidden. Everything else uses a local LLM (Ollama / llama.cpp). |
 | **Personal financial data** | Never exposed in commits, PRs, issues, comments, fixtures or CI logs. `config/portfolio.yaml` is gitignored, and its contents must not be tracked either. This covers brokers, quantities, average costs, balances and trade history. |
