@@ -15,6 +15,7 @@ describe("backendAuthHeaders", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("returns a Bearer header when the key and dashboard login are set", () => {
@@ -32,12 +33,20 @@ describe("backendAuthHeaders", () => {
   });
 
   it("fetchAPI sends the Bearer to the backend", async () => {
-    global.fetch = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }));
 
     await fetchAPI("/api/portfolio");
     expect(fetch).toHaveBeenCalledWith(
       `${API_BASE}/api/portfolio`,
       expect.objectContaining({ headers: { Authorization: "Bearer backend-key" } }),
     );
+  });
+
+  it("fetchAPI sends no Authorization without the key", async () => {
+    vi.stubEnv("API_KEY", "");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve({}) }));
+
+    await fetchAPI("/api/portfolio");
+    expect(fetch).toHaveBeenCalledWith(`${API_BASE}/api/portfolio`, expect.objectContaining({ headers: {} }));
   });
 });

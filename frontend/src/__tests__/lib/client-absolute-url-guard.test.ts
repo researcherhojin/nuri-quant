@@ -73,13 +73,15 @@ describe('"use client" modules never build request URLs from API_BASE', () => {
   it.each(clientModules.map(({ path, src }) => [relative(srcRoot, path), src]))(
     "%s does not touch the backend API key",
     (_name, src) => {
-      expect(src).not.toMatch(/process\.env\.API_KEY|@\/lib\/backend-auth/);
+      expect(src).not.toMatch(/\bAPI_KEY\b|backend-auth/);
     },
   );
 
-  it("never exposes the backend API key as a NEXT_PUBLIC_ variable", () => {
+  it("never exposes the backend API key as a NEXT_PUBLIC_ variable or a next.config env entry", () => {
     const offenders = walk(srcRoot).filter((path) => /NEXT_PUBLIC_API_KEY/.test(readFileSync(path, "utf8")));
     expect(offenders).toEqual([]);
+    // next.config 의 env 항목은 값을 클라이언트 번들에 인라인한다
+    expect(readFileSync(resolve(srcRoot, "../next.config.ts"), "utf8")).not.toMatch(/\bAPI_KEY\b/);
   });
 
   it("keeps the two SSE hooks on relative paths", () => {

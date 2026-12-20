@@ -34,7 +34,8 @@ export async function proxy(request: NextRequest) {
   const authCookie = request.cookies.get("nuri-auth")?.value;
 
   if (authCookie && await verifyAuthToken(authCookie, password)) {
-    return pathname.startsWith("/api/") ? withBackendAuth(request) : NextResponse.next();
+    // rewrite 는 대소문자를 구분하지 않는다 (/API/... 도 백엔드로 간다)
+    return pathname.toLowerCase().startsWith("/api/") ? withBackendAuth(request) : NextResponse.next();
   }
 
   // 미인증 → API는 401 JSON, 페이지 라우트는 로그인 페이지로 리다이렉트

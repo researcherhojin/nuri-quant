@@ -224,6 +224,8 @@ describe("proxy", () => {
       const { proxy } = await import("@/proxy");
       const { NextResponse } = await import("next/server");
 
+      vi.mocked(NextResponse.next).mockClear();
+
       const request = {
         nextUrl: { pathname },
         cookies: { get: (name: string) => name === "nuri-auth" && cookie ? { value: cookie } : undefined },
@@ -252,7 +254,7 @@ describe("proxy", () => {
       const { result, next } = await proxyWith("/api/portfolio", await validCookie());
 
       expect(result).toEqual({ type: "next" });
-      const init = next.mock.calls.at(-1)?.[0] as { request: { headers: Headers }; headers?: unknown };
+      const init = next.mock.calls[0]?.[0] as { request: { headers: Headers }; headers?: unknown };
       expect(init.request.headers.get("authorization")).toBe("Bearer backend-key");
       // 응답 헤더 (브라우저로 가는 쪽) 에는 싣지 않는다
       expect(init.headers).toBeUndefined();
@@ -264,16 +266,25 @@ describe("proxy", () => {
         accept: "text/event-stream",
       });
 
-      const init = next.mock.calls.at(-1)?.[0] as { request: { headers: Headers } };
+      const init = next.mock.calls[0]?.[0] as { request: { headers: Headers } };
       expect(init.request.headers.get("authorization")).toBe("Bearer backend-key");
       expect(init.request.headers.get("accept")).toBe("text/event-stream");
+    });
+
+    it("matches /api/ case-insensitively like the rewrite", async () => {
+      const { next } = await proxyWith("/API/portfolio", await validCookie());
+
+      expect(next).toHaveBeenCalledTimes(1);
+      const init = next.mock.calls[0]?.[0] as { request: { headers: Headers } };
+      expect(init.request.headers.get("authorization")).toBe("Bearer backend-key");
     });
 
     it("does not attach the key to page routes", async () => {
       const { result, next } = await proxyWith("/signals", await validCookie());
 
       expect(result).toEqual({ type: "next" });
-      expect(next.mock.calls.at(-1)).toEqual([]);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(next.mock.calls[0]).toEqual([]);
     });
 
     it("does not attach the key without a valid cookie", async () => {
@@ -288,14 +299,16 @@ describe("proxy", () => {
       const { result, next } = await proxyWith("/api/portfolio", undefined);
 
       expect(result).toEqual({ type: "next" });
-      expect(next.mock.calls.at(-1)).toEqual([]);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(next.mock.calls[0]).toEqual([]);
     });
 
     it("passes the request unchanged when API_KEY is unset", async () => {
       vi.stubEnv("API_KEY", "");
       const { next } = await proxyWith("/api/portfolio", await validCookie());
 
-      expect(next.mock.calls.at(-1)).toEqual([]);
+      expect(next).toHaveBeenCalledTimes(1);
+      expect(next.mock.calls[0]).toEqual([]);
     });
   });
 

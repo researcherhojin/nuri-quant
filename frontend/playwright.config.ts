@@ -36,6 +36,10 @@ export default defineConfig({
     {
       command: "cd .. && .venv/bin/python -m uvicorn nuri.api.main:app --host 127.0.0.1 --port 8001",
       port: 8001,
+      // 루트 .env 에 API_AUTH_ENABLED=true 가 있어도 E2E 백엔드는 인증 없이 띄운다 — 스위트는
+      // 대시보드 로그인 없이 돌기 때문에 Next 가 API 키를 붙이지 않는다 (src/lib/backend-auth.ts).
+      // load_dotenv 는 이미 있는 환경 변수를 덮어쓰지 않는다.
+      env: { API_AUTH_ENABLED: "false" },
       timeout: 15000,
       reuseExistingServer: true,
     },
