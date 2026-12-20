@@ -58,7 +58,7 @@ class Candidate:
     regime_fit: bool
     price: float
     notes: str
-    drift_status: str = ""  # "stable", "degrading", "critical" (from Learning Memory)
+    drift_status: str = ""  # "stable", "degrading", "critical", "insufficient" (from Learning Memory)
     conflict: str = ""  # "" or "direction_conflict" (from Conflict Detection)
     scoring_detail: dict | None = None  # confidence 계산 요인 기록
     unscored: bool = False  # True = signal 이 scorecard 에 없음 → 통계 미검증
@@ -136,12 +136,22 @@ def _get_drift_map(db_path=None) -> dict[str, dict]:
         from nuri.trading.engine.memory import detect_drift
 
         drifts = detect_drift(db_path=db_path)
-        return {d.signal_id: {"status": d.status, "drift_pct": d.drift_pct} for d in drifts}
+        return {
+            d.signal_id: {
+                "status": d.status,
+                "drift_pct": d.drift_pct,
+                "recent_trades": d.recent_trades,
+                "recent_entry_dates": d.recent_entry_dates,
+                # 기준선 판정은 %p, 기준선 없는 옛 스냅샷의 상대 변화는 %
+                "unit": "%p" if d.all_time_excess is not None else "%",
+            }
+            for d in drifts
+        }
     except Exception:
         return {}
 
 
-# drift 상태별 confidence 배수
+# drift 상태별 confidence 배수. "insufficient"(기준선 있는 최근 표본이 하한 미달)는 판정 보류 → 배수 없음
 DRIFT_MULTIPLIERS = {
     "critical": 0.3,  # 성과 급락 → 70% 할인
     "degrading": 0.6,  # 성과 하락 → 40% 할인
@@ -378,6 +388,10 @@ def screen_candidates(lookback_days: int = 5, db_path=None) -> list[Candidate]:
                     confidence *= drift_multiplier
                 scoring["drift_multiplier"] = drift_multiplier
                 scoring["drift_status"] = drift_status
+                if drift_info:
+                    # 판정 보류(insufficient) 여부를 표본 크기와 함께 남긴다
+                    scoring["drift_recent_trades"] = drift_info.get("recent_trades", 0)
+                    scoring["drift_recent_entry_dates"] = drift_info.get("recent_entry_dates", 0)
 
                 notes_parts = []
                 if unscored:
@@ -396,7 +410,8 @@ def screen_candidates(lookback_days: int = 5, db_path=None) -> list[Candidate]:
                 if regime_note:
                     notes_parts.append(regime_note)
                 if drift_status in ("critical", "degrading"):
-                    notes_parts.append(f"성과{drift_status}({drift_info.get('drift_pct', 0):+.0f}%)")
+                    unit = drift_info.get("unit", "%")
+                    notes_parts.append(f"성과{drift_status}({drift_info.get('drift_pct', 0):+.1f}{unit})")
 
                 # 최종 confidence 기록
                 scoring["final_confidence"] = round(confidence, 2)

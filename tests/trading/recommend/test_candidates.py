@@ -789,3 +789,29 @@ class TestScorecardStaleness:
             assert age_days is None
         finally:
             cand_module.REPORT_DIR = original_report_dir
+
+
+class TestDriftInsufficientRecorded:
+    def test_insufficient_drift_has_no_multiplier_and_is_recorded(self, rich_db):
+        """최근 표본 하한 미달 → 배수 없음, scoring_detail 에 판정 보류와 표본 크기."""
+        from nuri.quant.validation.signal_backtest import SIGNAL_DEFINITIONS
+        from nuri.trading.recommend.candidates import screen_candidates
+
+        drift_map = {
+            sid: {"status": "insufficient", "drift_pct": -20.0, "recent_trades": 12, "recent_entry_dates": 9}
+            for sid in SIGNAL_DEFINITIONS
+        }
+        with patch("nuri.trading.recommend.candidates._load_scorecard", return_value=({}, None)):
+            with patch("nuri.trading.recommend.candidates._get_regime_context", return_value=None):
+                with patch("nuri.trading.recommend.candidates._get_drift_map", return_value=drift_map):
+                    with patch("nuri.trading.engine.conflicts.detect_conflicts", return_value=[]):
+                        candidates = screen_candidates(lookback_days=500, db_path=rich_db)
+
+        assert candidates
+        for c in candidates:
+            assert c.drift_status == "insufficient"
+            detail = c.scoring_detail
+            assert detail is not None
+            assert detail["drift_multiplier"] == 1.0
+            assert detail["drift_recent_trades"] == 12
+            assert detail["drift_recent_entry_dates"] == 9
