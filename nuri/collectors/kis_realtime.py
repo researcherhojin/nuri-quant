@@ -26,6 +26,7 @@ import argparse
 import json
 import logging
 import os
+import tempfile
 import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -198,6 +199,36 @@ def _token_cache_path(creds: KISCredentials) -> Path:
     return TOKEN_CACHE_DIR / f"token_{creds.mode}.json"
 
 
+# 토큰 발급 실패 로그에 남길 응답 필드 (#2237). 나머지 필드는 로그에 쓰지 않는다.
+_TOKEN_ERROR_FIELDS = ("error_code", "error_description", "msg_cd", "msg1")
+# 필드 값 길이 상한 — 중첩 객체나 긴 본문이 통째로 로그에 남지 않게 한다
+_TOKEN_ERROR_VALUE_MAX = 200
+
+
+def _token_error_summary(payload: object) -> dict:
+    """토큰 응답에서 에러 코드 · 메시지 필드만 문자열로 잘라 꺼낸다 (dict 가 아니면 빈 dict)."""
+    if not isinstance(payload, dict):
+        return {}
+    return {k: str(payload[k])[:_TOKEN_ERROR_VALUE_MAX] for k in _TOKEN_ERROR_FIELDS if k in payload}
+
+
+def _write_token_cache(cache_file: Path, data: dict) -> None:
+    """토큰 캐시를 소유자 전용(0600)으로 쓴다 (#2237).
+
+    같은 디렉토리의 임시 파일을 fchmod 로 0600 에 고정한 뒤 os.replace 로 바꾸므로, 기존 0644 캐시도
+    0600 파일로 교체된다. 쓰기가 실패하면 토큰이 담긴 임시 파일을 지우고 예외를 다시 올린다.
+    """
+    fd, tmp_path = tempfile.mkstemp(dir=cache_file.parent, prefix=f".{cache_file.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o600)
+            json.dump(data, f)
+        os.replace(tmp_path, cache_file)
+    except BaseException:
+        Path(tmp_path).unlink(missing_ok=True)
+        raise
+
+
 def get_access_token(creds: KISCredentials) -> str | None:
     """KIS access token 발급. 디스크 캐시 + 1분 cooldown 회피.
 
@@ -234,22 +265,21 @@ def get_access_token(creds: KISCredentials) -> str | None:
             logger.warning("KIS 토큰 1분 cooldown — 캐시 대기 또는 1분 후 재시도")
             return None
         if resp.status_code != 200:
-            logger.error("KIS 토큰 HTTP %d: %s", resp.status_code, resp_payload)
+            logger.error("KIS 토큰 HTTP %d: %s", resp.status_code, _token_error_summary(resp_payload))
             return None
         token = resp_payload.get("access_token")
         if token:
             TOKEN_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            cache_file.write_text(
-                json.dumps(
-                    {
-                        "access_token": token,
-                        "issued_at": time.time(),
-                        "expires_in": resp_payload.get("expires_in", 86400),
-                    }
-                )
+            _write_token_cache(
+                cache_file,
+                {
+                    "access_token": token,
+                    "issued_at": time.time(),
+                    "expires_in": resp_payload.get("expires_in", 86400),
+                },
             )
             return token
-        logger.error("KIS 토큰 응답에 access_token 없음: %s", resp_payload)
+        logger.error("KIS 토큰 응답에 access_token 없음: %s", _token_error_summary(resp_payload))
     except Exception as e:
         logger.error("KIS 토큰 발급 실패: %s", e)
     return None

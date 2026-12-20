@@ -13,6 +13,9 @@ Issue: https://github.com/researcherhojin/nuri-quant/issues/532
 from __future__ import annotations
 
 import json
+import logging
+import os
+import stat
 import time
 from unittest.mock import MagicMock, patch
 
@@ -21,6 +24,7 @@ import pytest
 from nuri.collectors.kis_realtime import (
     KISCredentials,
     _resolve_token_cache_dir,
+    _token_error_summary,
     get_access_token,
 )
 
@@ -204,3 +208,102 @@ class TestModeSeparation:
 
         assert (project_cache_dir / "token_prod.json").exists()
         assert (project_cache_dir / "token_paper.json").exists()
+
+
+# ═══════════════════════════════════════════════════════
+# 캐시 파일 권한 + 실패 로그 축소 (#2237, L-5 · L-6)
+# ═══════════════════════════════════════════════════════
+
+
+def _post_response(status_code: int, payload: object) -> MagicMock:
+    resp = MagicMock()
+    resp.status_code = status_code
+    resp.json.return_value = payload
+    return resp
+
+
+class TestTokenCachePermissions:
+    """토큰 캐시는 umask 와 무관하게 소유자 전용(0600)이어야 한다."""
+
+    @pytest.mark.parametrize("preexisting", [False, True])
+    def test_cache_file_is_owner_only(self, fake_creds, project_cache_dir, preexisting):
+        project_cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_file = project_cache_dir / "token_prod.json"
+        old_umask = os.umask(0o022)
+        try:
+            if preexisting:
+                # 수정 전 코드가 남긴 0644 의 만료된 캐시 → 재발급 시 0600 으로 교체돼야 한다
+                cache_file.write_text(json.dumps({"access_token": "OLD", "issued_at": 0}))
+                cache_file.chmod(0o644)
+            with (
+                patch("nuri.collectors.kis_realtime.TOKEN_CACHE_DIR", project_cache_dir),
+                patch(
+                    "nuri.collectors.kis_realtime.requests.post",
+                    return_value=_post_response(200, {"access_token": "NEW", "expires_in": 86400}),
+                ),
+            ):
+                assert get_access_token(fake_creds) == "NEW"
+        finally:
+            os.umask(old_umask)
+
+        assert stat.S_IMODE(cache_file.stat().st_mode) == 0o600
+        assert json.loads(cache_file.read_text())["access_token"] == "NEW"
+        # 임시 파일이 남지 않는다
+        assert [p.name for p in project_cache_dir.iterdir()] == ["token_prod.json"]
+
+
+class TestTokenFailureLogging:
+    """발급 실패 로그에는 에러 코드 · 메시지 필드만 남고 나머지 응답 필드는 빠진다."""
+
+    @pytest.mark.parametrize(
+        "status_code, payload, expected",
+        [
+            (
+                500,
+                {"error_code": "EGW00002", "error_description": "server error", "echo": "LEAKED_VALUE"},
+                "EGW00002",
+            ),
+            (200, {"msg_cd": "EGW00123", "msg1": "invalid", "token_hint": "LEAKED_VALUE"}, "EGW00123"),
+            (500, ["LEAKED_VALUE"], "{}"),
+        ],
+    )
+    def test_failure_log_keeps_only_error_fields(
+        self, fake_creds, project_cache_dir, caplog, status_code, payload, expected
+    ):
+        with (
+            patch("nuri.collectors.kis_realtime.TOKEN_CACHE_DIR", project_cache_dir),
+            patch(
+                "nuri.collectors.kis_realtime.requests.post",
+                return_value=_post_response(status_code, payload),
+            ),
+            caplog.at_level(logging.ERROR, logger="nuri.collectors.kis_realtime"),
+        ):
+            assert get_access_token(fake_creds) is None
+
+        assert expected in caplog.text
+        assert "LEAKED_VALUE" not in caplog.text
+
+
+class TestTokenCacheWriteFailure:
+    """캐시 쓰기가 실패해도 토큰이 담긴 임시 파일이 남지 않는다."""
+
+    def test_failed_replace_removes_temp_file(self, fake_creds, project_cache_dir):
+        project_cache_dir.mkdir(parents=True, exist_ok=True)
+        with (
+            patch("nuri.collectors.kis_realtime.TOKEN_CACHE_DIR", project_cache_dir),
+            patch(
+                "nuri.collectors.kis_realtime.requests.post",
+                return_value=_post_response(200, {"access_token": "NEW", "expires_in": 86400}),
+            ),
+            patch("nuri.collectors.kis_realtime.os.replace", side_effect=OSError("disk full")),
+        ):
+            # 기존 동작 유지: 캐시 쓰기 실패는 발급 실패로 처리된다
+            assert get_access_token(fake_creds) is None
+
+        assert list(project_cache_dir.iterdir()) == []
+
+
+def test_error_summary_stringifies_and_truncates_values():
+    """중첩 객체 · 긴 본문은 문자열로 바뀌고 상한 길이에서 잘린다."""
+    summary = _token_error_summary({"msg1": "x" * 500, "error_description": {"nested": 1}, "other": "drop"})
+    assert summary == {"error_description": "{'nested': 1}", "msg1": "x" * 200}
