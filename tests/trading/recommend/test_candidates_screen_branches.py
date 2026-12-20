@@ -29,6 +29,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import pytest
 
 from nuri.core.db import init_db, upsert_portfolio, upsert_prices
 
@@ -447,3 +448,124 @@ class TestConflictDetectionBranches:
         cands = [c for c in result if c.signal_id == "rsi_oversold"]
         assert cands
         assert cands[0].conflict == ""  # exception 으로 미설정
+
+
+# ═══════════════════════════════════════════════════════
+# 레짐 교차분석 stats 사용 vs 폴백 — scoring_detail 기록
+# ═══════════════════════════════════════════════════════
+
+
+class TestRegimeStatsProvenance:
+    """신뢰도가 교차분석 stats 를 썼는지, 폴백했다면 왜인지 scoring_detail 에 남는다."""
+
+    _SCORECARD = {"rsi_oversold": {"win_rate": 0.6, "profit_factor": 2.0, "avg_return": 1.0, "total_trades": 50}}
+
+    def _run(self, tmp_path, regime_ctx) -> dict:
+        from nuri.trading.recommend.candidates import screen_candidates
+
+        p = tmp_path / "prov.db"
+        init_db(p)
+        _seed_minimal_ticker(p, "PROV", n_days=100)
+        with TestScreenCandidatesNotesAndScoring()._force_signal_entry():
+            with patch("nuri.core.signal_config.is_actionable", return_value=True):
+                with patch("nuri.trading.engine.conflicts.detect_conflicts", return_value=[]):
+                    with TestPriceDataInsufficient._stack(
+                        _patch_helpers(scorecard=self._SCORECARD, age=1, regime_ctx=regime_ctx)
+                    ):
+                        result = screen_candidates(lookback_days=200, db_path=p)
+        cands = [c for c in result if c.signal_id == "rsi_oversold"]
+        assert cands
+        sd = cands[0].scoring_detail
+        assert sd is not None
+        return sd
+
+    @staticmethod
+    def _ctx(regime_stats, stats_regime="sideways_high_vol", reason=""):
+        return {
+            "regime": "sector_rotation",
+            "recommended": [],
+            "avoid": [],
+            "position": "normal",
+            "regime_stats": regime_stats,
+            "stats_regime": stats_regime,
+            "stats_fallback_reason": reason,
+        }
+
+    def test_special_regime_uses_base_regime_stats(self, tmp_path):
+        stats = {"rsi_oversold": {"win_rate": 0.8, "pf": 2.5, "trades": 12, "avg_return": 2.0}}
+        sd = self._run(tmp_path, self._ctx(stats))
+        assert sd["regime"] == "sector_rotation"
+        assert sd["stats_regime"] == "sideways_high_vol"
+        assert sd["confidence_source"] == "base_regime_stats"
+        assert "fallback_reason" not in sd
+        # 0.8×60 + min(2.5/5,1)×40 = 68
+        assert sd["base_confidence"] == 68.0
+
+    def test_base_regime_uses_own_stats(self, tmp_path):
+        stats = {"rsi_oversold": {"win_rate": 0.8, "pf": 2.5, "trades": 12, "avg_return": 2.0}}
+        ctx = self._ctx(stats) | {"regime": "sideways_high_vol"}
+        sd = self._run(tmp_path, ctx)
+        assert sd["confidence_source"] == "regime_stats"
+
+    def test_base_regime_unavailable_records_fallback(self, tmp_path):
+        sd = self._run(tmp_path, self._ctx({}, stats_regime="", reason="base_regime_unavailable"))
+        assert sd["confidence_source"] == "fallback"
+        assert sd["fallback_reason"] == "base_regime_unavailable"
+        assert sd["stats_regime"] == ""
+
+    def test_signal_missing_from_regime_stats_records_fallback(self, tmp_path):
+        stats = {"bb_bounce": {"win_rate": 0.8, "pf": 2.5, "trades": 12, "avg_return": 2.0}}
+        sd = self._run(tmp_path, self._ctx(stats))
+        assert sd["confidence_source"] == "fallback"
+        assert sd["fallback_reason"] == "signal_not_in_regime_stats"
+
+    def test_empty_cross_analysis_records_fallback(self, tmp_path):
+        sd = self._run(tmp_path, self._ctx({}))
+        assert sd["fallback_reason"] == "no_cross_analysis_stats"
+
+    def test_no_regime_context_records_fallback(self, tmp_path):
+        sd = self._run(tmp_path, None)
+        assert sd["fallback_reason"] == "no_regime_context"
+        assert sd["stats_regime"] == ""
+
+
+@pytest.mark.parametrize("special", ["euphoria", "stagflation", "recovery", "sector_rotation"])
+def test_regime_context_carries_base_regime_stats(special):
+    """_get_regime_context → map_regime_to_strategy 실경로: 특수 레짐마다 기본 레짐 stats 가 ctx 로 온다."""
+    from nuri.quant.regime import strategy_map as sm
+    from nuri.quant.regime.classifier import RegimeState
+    from nuri.trading.recommend.candidates import _get_regime_context
+
+    rs = RegimeState(
+        date="2026-12-18",
+        trend="sideways",
+        volatility="high",
+        regime=special,
+        confidence=0.5,
+        details={"base_regime": "sideways_high_vol", "special_regime": special},
+    )
+    cross = pd.DataFrame(
+        [
+            {
+                "signal_id": "rsi_oversold",
+                "regime": "sideways_high_vol",
+                "trades": 12,
+                "win_rate": 0.75,
+                "avg_return": 3.1,
+                "profit_factor": 2.4,
+            }
+        ]
+    )
+    macro = MagicMock(total_score=50, interpretation="Neutral")
+    with (
+        patch("nuri.quant.regime.classifier.classify_regime", return_value=rs),
+        patch.object(sm, "analyze_signal_by_regime", return_value=cross),
+        patch.object(sm, "compute_macro_score", return_value=macro),
+    ):
+        ctx = _get_regime_context()
+
+    assert ctx is not None
+    assert ctx["regime"] == special
+    assert ctx["stats_regime"] == "sideways_high_vol"
+    assert ctx["stats_fallback_reason"] == ""
+    assert ctx["regime_stats"]["rsi_oversold"]["trades"] == 12

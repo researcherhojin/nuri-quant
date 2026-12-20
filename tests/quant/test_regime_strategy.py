@@ -697,3 +697,166 @@ class TestMapStrategySpecialAndFallback:
         rec = sm.map_regime_to_strategy(regime_state=regime, macro_score=macro)
         assert rec is not None
         assert rec.position_sizing == "normal"
+
+
+def _neutral_macro():
+    from nuri.quant.regime.macro_score import MacroScore
+
+    return MacroScore(
+        date="2026-12-18",
+        total_score=50,
+        yield_curve_score=50,
+        vix_score=50,
+        sentiment_score=50,
+        employment_score=50,
+        inflation_score=50,
+        monetary_score=50,
+        yield_spread_3m10y_score=50,
+        put_call_ratio_score=50,
+        event_score=0,
+        interpretation="Neutral",
+        warnings=[],
+        details={},
+    )
+
+
+def _cross_df_for(regime: str) -> pd.DataFrame:
+    """기본 레짐 라벨만 가진 교차분석 표 (실제 analyze_signal_by_regime 출력과 같은 꼴)."""
+    return pd.DataFrame(
+        [
+            {
+                "signal_id": "rsi_oversold",
+                "regime": regime,
+                "trades": 12,
+                "win_rate": 0.75,
+                "avg_return": 3.1,
+                "profit_factor": 2.4,
+            },
+            {
+                "signal_id": "macd_dead",
+                "regime": regime,
+                "trades": 8,
+                "win_rate": 0.25,
+                "avg_return": -2.0,
+                "profit_factor": 0.5,
+            },
+        ]
+    )
+
+
+class TestSpecialRegimeStatsLookup:
+    """특수 레짐은 교차분석 표에 라벨이 없다 → 그 밑의 기본 레짐 stats 를 써야 한다.
+
+    과거엔 `regime == "sector_rotation"` 으로 표를 조회해 항상 빈 stats 를 얻었고,
+    candidates 신뢰도가 레짐 무관 폴백 식으로 조용히 떨어졌다.
+    """
+
+    @pytest.fixture(autouse=True)
+    def _isolate_db(self, db_path_mp):
+        """실 DB 무접근 (TestMapStrategySpecialAndFallback 와 같은 이유)."""
+
+    @pytest.mark.parametrize("special", ["euphoria", "stagflation", "recovery", "sector_rotation"])
+    def test_special_regimes_enumerated(self, special):
+        """하드코딩 목록이 classifier 의 SPECIAL_REGIMES 와 일치 (새 특수 레짐 추가 시 테스트도 갱신)."""
+        from nuri.quant.regime.classifier import SPECIAL_REGIMES
+
+        assert special in SPECIAL_REGIMES
+        assert len(SPECIAL_REGIMES) == 4
+
+    @pytest.mark.parametrize("special", ["euphoria", "stagflation", "recovery", "sector_rotation"])
+    def test_resolve_uses_details_base_regime(self, special):
+        from nuri.quant.regime.classifier import RegimeState
+        from nuri.quant.regime.strategy_map import resolve_stats_regime
+
+        rs = RegimeState(
+            date="2026-12-18",
+            trend="sideways",
+            volatility="high",
+            regime=special,
+            confidence=0.5,
+            details={"base_regime": "sideways_high_vol", "special_regime": special},
+        )
+        assert resolve_stats_regime(rs) == ("sideways_high_vol", "")
+
+    def test_resolve_derives_from_trend_vol_without_details(self):
+        from nuri.quant.regime.classifier import RegimeState
+        from nuri.quant.regime.strategy_map import resolve_stats_regime
+
+        rs = RegimeState(
+            date="2026-12-18", trend="bull", volatility="low", regime="recovery", confidence=0.5, details={}
+        )
+        assert resolve_stats_regime(rs) == ("bull_low_vol", "")
+
+    def test_resolve_base_regime_is_itself(self):
+        from nuri.quant.regime.classifier import BASE_REGIMES, RegimeState
+        from nuri.quant.regime.strategy_map import resolve_stats_regime
+
+        for base in BASE_REGIMES:
+            trend, vol, _ = base.split("_")
+            rs = RegimeState(date="2026-12-18", trend=trend, volatility=vol, regime=base, confidence=0.5, details={})
+            assert resolve_stats_regime(rs) == (base, "")
+
+    @pytest.mark.parametrize("regime", ["sector_rotation", "unknown_label"])
+    def test_resolve_unavailable(self, regime):
+        """기본 레짐 라벨도 trend/vol 도 유효하지 않으면 조회 불가 + 사유."""
+        from nuri.quant.regime.classifier import RegimeState
+        from nuri.quant.regime.strategy_map import STATS_FALLBACK_BASE_REGIME_UNAVAILABLE, resolve_stats_regime
+
+        rs = RegimeState(
+            date="2026-12-18",
+            trend="?",
+            volatility="?",
+            regime=regime,
+            confidence=0.5,
+            details={"base_regime": None},
+        )
+        assert resolve_stats_regime(rs) == ("", STATS_FALLBACK_BASE_REGIME_UNAVAILABLE)
+
+    @pytest.mark.parametrize("special", ["euphoria", "stagflation", "recovery", "sector_rotation"])
+    def test_map_strategy_uses_base_regime_stats(self, special, monkeypatch):
+        from nuri.quant.regime import strategy_map as sm
+        from nuri.quant.regime.classifier import RegimeState
+
+        monkeypatch.setattr(sm, "analyze_signal_by_regime", lambda db_path=None: _cross_df_for("bull_low_vol"))
+        rs = RegimeState(
+            date="2026-12-18",
+            trend="bull",
+            volatility="low",
+            regime=special,
+            confidence=0.5,
+            details={"base_regime": "bull_low_vol", "special_regime": special},
+        )
+        rec = sm.map_regime_to_strategy(regime_state=rs, macro_score=_neutral_macro())
+
+        assert rec is not None
+        assert rec.regime == special  # 표시 레짐은 특수 레짐 그대로
+        assert rec.stats_regime == "bull_low_vol"
+        assert rec.stats_fallback_reason == ""
+        assert rec.signal_regime_stats["rsi_oversold"] == {
+            "win_rate": 0.75,
+            "pf": 2.4,
+            "trades": 12,
+            "avg_return": 3.1,
+        }
+        assert "macd_dead" in rec.avoid_signals
+        assert "데이터 부족" not in rec.notes
+        assert "기본 레짐 bull_low_vol" in rec.notes
+
+    def test_map_strategy_unresolvable_skips_cross_analysis(self, monkeypatch):
+        from nuri.quant.regime import strategy_map as sm
+        from nuri.quant.regime.classifier import RegimeState
+
+        def _boom(db_path=None):
+            raise AssertionError("기본 레짐이 없으면 교차분석을 조회하지 않는다")
+
+        monkeypatch.setattr(sm, "analyze_signal_by_regime", _boom)
+        rs = RegimeState(
+            date="2026-12-18", trend="?", volatility="?", regime="sector_rotation", confidence=0.5, details={}
+        )
+        rec = sm.map_regime_to_strategy(regime_state=rs, macro_score=_neutral_macro())
+
+        assert rec is not None
+        assert rec.signal_regime_stats == {}
+        assert rec.stats_regime == ""
+        assert rec.stats_fallback_reason == sm.STATS_FALLBACK_BASE_REGIME_UNAVAILABLE
+        assert "규칙 기반 폴백" in rec.notes

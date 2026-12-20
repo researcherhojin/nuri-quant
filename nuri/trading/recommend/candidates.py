@@ -182,10 +182,24 @@ def _get_regime_context(db_path=None) -> dict | None:
             "avoid": strategy.avoid_signals if strategy else [],
             "position": strategy.position_sizing if strategy else "normal",
             "regime_stats": regime_stats,
+            # 교차분석 조회 레짐 (특수 레짐이면 그 밑의 기본 레짐) + 조회 불가 사유
+            "stats_regime": strategy.stats_regime if strategy else "",
+            "stats_fallback_reason": strategy.stats_fallback_reason if strategy else "no_strategy",
         }
     except Exception as e:
         logger.warning(f"레짐 컨텍스트 로드 실패: {e}")
         return None
+
+
+def _stats_fallback_reason(regime_ctx: dict | None, regime_stats: dict) -> str:
+    """신뢰도가 레짐 무관 폴백 식으로 떨어진 이유."""
+    if not regime_ctx:
+        return "no_regime_context"
+    if regime_ctx.get("stats_fallback_reason"):
+        return regime_ctx["stats_fallback_reason"]
+    if not regime_stats:
+        return "no_cross_analysis_stats"
+    return "signal_not_in_regime_stats"
 
 
 def _check_vix_gate(db_path=None) -> dict:
@@ -341,6 +355,7 @@ def screen_candidates(lookback_days: int = 5, db_path=None) -> list[Candidate]:
                     "total_trades": total_trades,
                     # A-4: SELL 경로의 catalyst 체크 결과 (empty string = BUY 또는 non-actionable SELL)
                     "catalyst_note": catalyst_note,
+                    "stats_regime": regime_ctx.get("stats_regime", "") if regime_ctx else "",
                 }
 
                 if tier in (TIER_ADVISORY, TIER_AVOID):
@@ -358,8 +373,14 @@ def screen_candidates(lookback_days: int = 5, db_path=None) -> list[Candidate]:
                     scoring["base_confidence"] = round(confidence, 2)
                     scoring["regime_win_rate"] = round(regime_wr, 4)
                     scoring["regime_pf"] = round(regime_pf, 2)
+                    # 특수 레짐이면 그 밑 기본 레짐에서 빌려온 stats 임을 구분해 남긴다
+                    borrowed = scoring["stats_regime"] and scoring["stats_regime"] != scoring["regime"]
+                    scoring["confidence_source"] = "base_regime_stats" if borrowed else "regime_stats"
                 else:
                     # 전체 승률 기반 (레짐 무관). win_rate/pf 는 scorecard 실측.
+                    # 폴백 사실과 이유를 남긴다 — 조용한 폴백 금지
+                    scoring["confidence_source"] = "fallback"
+                    scoring["fallback_reason"] = _stats_fallback_reason(regime_ctx, regime_stats)
                     pf_normalized = min(pf / 5.0, 1.0)
                     regime_bonus = 1.0 if regime_fit else 0.3
                     confidence = win_rate * 40 + pf_normalized * 30 + regime_bonus * 30
