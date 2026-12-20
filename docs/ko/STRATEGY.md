@@ -172,8 +172,8 @@ base = regime_win_rate × 60% + profit_factor × 40%
      × vix_gate (0x if blocked, 0.5x caution)
 ```
 
-- `regime_win_rate` 와 `profit_factor` 는 시그널이 그 레짐에서 거래 5건 이상일 때 시그널 × 레짐 교차분석에서 가져온다. 특수 레짐(euphoria, stagflation, recovery, sector_rotation)이면 그 밑의 기본 레짐으로 조회한다(#2242). 그 밖에는 레짐 무관 식 `win_rate × 40 + min(pf / 5, 1) × 30 + regime_bonus × 30` 을 쓴다. `scoring_detail` 에 `stats_regime`, `confidence_source`(`regime_stats` · `base_regime_stats` · `fallback`), 폴백 경로에서는 `fallback_reason` 이 남는다(`nuri/trading/recommend/candidates.py`).
-- drift 는 초과 승률의 변화(최근 90일 − 전체)다. 초과 승률은 승률에서 같은 종목을 진입일 앞뒤 30거래일의 모든 날에 같은 보유기간으로 진입했을 때의 승률을 뺀 값이다. −15%p 미만은 `critical`(×0.3), −7.5%p 미만은 `degrading`(×0.6), +7.5%p 초과는 `improving`(×1.1)이다. 기준선 있는 최근 거래가 30건 미만이거나 진입일이 15일 미만이면 `insufficient` 로 판정을 보류하고 배수는 1.0 이다(`nuri/trading/engine/memory.py`, #2241). migration 81 의 기준선 열이 없는 스냅샷은 기존 상대 승률 변화 규칙을 그대로 쓴다.
+- advisory·avoid tier 시그널은 confidence 0 이다. 나머지는 `regime_win_rate` 와 `profit_factor` 를 시그널이 그 레짐에서 거래 5건 이상일 때 시그널 × 레짐 교차분석에서 가져온다. 특수 레짐(euphoria, stagflation, recovery, sector_rotation)이면 그 밑의 기본 레짐으로 조회한다(#2242). 그 밖에는 레짐 무관 식 `win_rate × 40 + min(pf / 5, 1) × 30 + regime_bonus × 30` 을 쓴다. `scoring_detail` 에 `stats_regime`, `confidence_source`(`regime_stats` · `base_regime_stats` · `fallback`), 폴백 경로에서는 `fallback_reason` 이 남는다(`nuri/trading/recommend/candidates.py`).
+- drift 는 초과 승률의 변화(최근 90일 − 전체)다. 초과 승률은 승률에서 같은 종목을 진입일 앞뒤 30거래일의 모든 날에 같은 보유기간(상한 30일)으로 진입했을 때의 승률을 뺀 값이다. −15%p 미만은 `critical`(×0.3), −7.5%p 미만은 `degrading`(×0.6), +7.5%p 초과는 `improving`(×1.1)이다. 기준선이 없거나, 기준선 있는 최근 거래가 30건 미만이거나 진입일이 15일 미만이면 `insufficient` 로 판정을 보류하고 배수는 1.0 이다(`nuri/trading/engine/memory.py`, #2241). migration 81 의 기준선 열이 없는 스냅샷은 기존 상대 승률 변화 규칙을 그대로 쓴다.
 
 **이유**: 단순 승률로는 부족하다. 현재 레짐 성과, drift, 충돌 여부를 모두 반영해야 신뢰도 있는 점수가 된다.
 
