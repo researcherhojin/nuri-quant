@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { publicBriefingSchema } from "./public-briefing-schema";
 import { API_BASE, fetchAPI } from "@/lib/api";
+import { backendAuthHeaders } from "@/lib/backend-auth";
 import { actionsSchema } from "@/app/(overview)/data";
 import { ScoringDetailSchema } from "@/app/decisions/verdict-path";
 
@@ -77,7 +78,7 @@ export const researchSchema = z.object({
 async function readResearch(symbol: string) {
   try {
     // 명시적 수집 직후 브리핑을 다시 읽을 때 이전 캐시를 보여주지 않는다.
-    const response = await fetch(`${API_BASE}/api/ticker/${encodeURIComponent(symbol)}/research`, { cache: "no-store" });
+    const response = await fetch(`${API_BASE}/api/ticker/${encodeURIComponent(symbol)}/research`, { cache: "no-store", headers: backendAuthHeaders() });
 
     if (!response.ok) return null;
 

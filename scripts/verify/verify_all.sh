@@ -80,10 +80,13 @@ print(f'  Imports: {len(modules)} modules OK')
 from fastapi.testclient import TestClient
 from nuri.api.main import app
 c = TestClient(app, base_url='http://localhost')
+# API_AUTH_ENABLED=true 면 /api 가 Bearer 를 요구한다 — .env 의 API_KEY 로 부른다 (nuri.api.main 이 .env 를 읽었다)
+import os
+auth = {'Authorization': 'Bearer ' + os.environ['API_KEY']} if os.environ.get('API_KEY') else {}
 # 가벼운 endpoints만 (consensus/scan은 캐시 의존)
 fast_eps = ['/api/health','/api/portfolio','/api/risk','/api/regime','/api/macro',
             '/api/scorecard','/api/gate','/api/memory','/api/tracking','/api/dashboard']
-ok = sum(1 for ep in fast_eps if c.get(ep).status_code == 200)
+ok = sum(1 for ep in fast_eps if c.get(ep, headers=auth).status_code == 200)
 print(f'  API: {ok}/{len(fast_eps)} fast endpoints OK')
 
 # Business Logic
@@ -132,9 +135,11 @@ echo ""; echo "━━━ 4/5. Heavy Endpoints (cached) ━━━"
 if $PYTHON -c "
 from fastapi.testclient import TestClient
 from nuri.api.main import app
+import os
 c = TestClient(app, base_url='http://localhost')
+auth = {'Authorization': 'Bearer ' + os.environ['API_KEY']} if os.environ.get('API_KEY') else {}
 heavy = ['/api/consensus/TSLA','/api/backtest','/api/ticker/TSLA','/api/report/context']
-ok = sum(1 for ep in heavy if c.get(ep).status_code == 200)
+ok = sum(1 for ep in heavy if c.get(ep, headers=auth).status_code == 200)
 print(f'  {ok}/{len(heavy)} heavy endpoints OK')
 assert ok == len(heavy)
 " 2>&1; then
