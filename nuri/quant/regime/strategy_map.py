@@ -19,6 +19,8 @@ import pandas as pd
 
 from nuri.core.brief_scope import brief_scope
 from nuri.quant.regime.classifier import (
+    BASE_REGIMES,
+    SPECIAL_REGIMES,
     RegimeState,
     _classify_single,
     _get_vix,
@@ -86,6 +88,10 @@ class StrategyRecommendation:
     sector_preference: list[str]
     signal_regime_stats: dict  # 시그널별 레짐 내 실제 성과
     notes: str
+    # 교차분석 조회에 실제로 쓴 레짐 라벨. 특수 레짐이면 그 밑의 기본 레짐 (`""` = 조회 불가)
+    stats_regime: str = ""
+    # 기본 레짐을 구할 수 없어 교차분석을 건너뛴 이유 (`""` = 조회함)
+    stats_fallback_reason: str = ""
 
 
 # ═══════════════════════════════════════════════════════
@@ -177,6 +183,31 @@ def _find_latest_csv(filename: str) -> Path | None:
 # ═══════════════════════════════════════════════════════
 
 
+#: `resolve_stats_regime` 이 기본 레짐을 구하지 못했을 때 남기는 이유
+STATS_FALLBACK_BASE_REGIME_UNAVAILABLE = "base_regime_unavailable"
+
+
+def resolve_stats_regime(regime_state: RegimeState) -> tuple[str, str]:
+    """교차분석 표를 조회할 기본 레짐 라벨을 구한다. 반환: (stats_regime, fallback_reason).
+
+    교차분석 표(`analyze_signal_by_regime`)는 거래 진입일을 `f"{trend}_{vol}_vol"`
+    기본 레짐 6개로만 라벨링한다. 특수 레짐(`SPECIAL_REGIMES`) 라벨로 조회하면
+    항상 빈 결과가 나와 신뢰도가 레짐 무관 폴백 식으로 조용히 떨어졌다.
+    특수 레짐은 기본 레짐 위에 덧씌운 것이므로 그 밑의 기본 레짐으로 조회한다.
+    """
+    regime = regime_state.regime
+    if regime in BASE_REGIMES:
+        return regime, ""
+    if regime in SPECIAL_REGIMES:
+        base = (regime_state.details or {}).get("base_regime")
+        if base in BASE_REGIMES:
+            return base, ""
+        derived = f"{regime_state.trend}_{regime_state.volatility}_vol"
+        if derived in BASE_REGIMES:
+            return derived, ""
+    return "", STATS_FALLBACK_BASE_REGIME_UNAVAILABLE
+
+
 def _build_data_driven_strategy(regime: str, cross_df: pd.DataFrame) -> dict:
     """교차분석 데이터에서 특정 레짐의 추천/비추천 시그널 도출."""
     if cross_df.empty or "regime" not in cross_df.columns:
@@ -245,14 +276,21 @@ def _map_regime_to_strategy(
     else:
         position = POSITION_RULES.get((trend, vol), "defensive")
 
-    # 교차분석 데이터 시도
-    cross_df = analyze_signal_by_regime(db_path)
-    data_strategy = _build_data_driven_strategy(regime, cross_df)
+    # 교차분석 데이터 시도 — 특수 레짐은 그 밑의 기본 레짐 라벨로 조회한다
+    stats_regime, stats_fallback_reason = resolve_stats_regime(regime_state)
+    if stats_regime:
+        cross_df = analyze_signal_by_regime(db_path)
+        data_strategy = _build_data_driven_strategy(stats_regime, cross_df)
+    else:
+        logger.warning("교차분석 조회 불가: 레짐 %s 의 기본 레짐을 구할 수 없음", regime)
+        data_strategy = {"recommended": [], "avoid": [], "stats": {}}
 
     recommended = data_strategy["recommended"]
     avoid = data_strategy["avoid"]
     stats = data_strategy["stats"]
     notes_parts = []
+    if stats_regime and stats_regime != regime:
+        notes_parts.append(f"교차분석: 기본 레짐 {stats_regime} 기준")
 
     if recommended:
         notes_parts.append(f"데이터 검증: {len(recommended)}개 시그널 PF>{PF_RECOMMEND_THRESHOLD}")
@@ -306,6 +344,8 @@ def _map_regime_to_strategy(
         sector_preference=sectors,
         signal_regime_stats=stats,
         notes="; ".join(notes_parts),
+        stats_regime=stats_regime,
+        stats_fallback_reason=stats_fallback_reason,
     )
 
 
