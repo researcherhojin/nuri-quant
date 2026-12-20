@@ -68,6 +68,20 @@ describe('"use client" modules never build request URLs from API_BASE', () => {
     },
   );
 
+  // 백엔드 API 키는 Next 서버 측에서만 붙인다 (src/lib/backend-auth.ts). 클라이언트 모듈이
+  // 읽으면 브라우저에서는 undefined 이고, NEXT_PUBLIC_ 로 바꾸면 번들에 인라인돼 키가 샌다.
+  it.each(clientModules.map(({ path, src }) => [relative(srcRoot, path), src]))(
+    "%s does not touch the backend API key",
+    (_name, src) => {
+      expect(src).not.toMatch(/process\.env\.API_KEY|@\/lib\/backend-auth/);
+    },
+  );
+
+  it("never exposes the backend API key as a NEXT_PUBLIC_ variable", () => {
+    const offenders = walk(srcRoot).filter((path) => /NEXT_PUBLIC_API_KEY/.test(readFileSync(path, "utf8")));
+    expect(offenders).toEqual([]);
+  });
+
   it("keeps the two SSE hooks on relative paths", () => {
     const stream = readFileSync(resolve(srcRoot, "lib/use-stream.ts"), "utf8");
     const trace = readFileSync(resolve(srcRoot, "lib/use-trace-stream.ts"), "utf8");

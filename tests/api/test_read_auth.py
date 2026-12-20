@@ -59,6 +59,40 @@ class TestReadRoutesRequireAuth:
         assert "/api/portfolio" in resp.json()["paths"]
 
 
+class TestWriteAndStreamWithAuthOn:
+    """대시보드가 쓰는 쓰기 · SSE 도 같은 Bearer 로 동작해야 한다 (보안 점검 H-1).
+
+    Next 서버가 로그인 쿠키가 유효한 /api 요청에 API 키를 붙인다 (frontend/src/proxy.ts).
+    """
+
+    TRADE = {"ticker": "AAA", "action": "BUY", "executed_at": "2026-12-01", "entry_price": 10.0, "shares": 1}
+
+    @pytest.fixture()
+    def finite_stream(self, monkeypatch):
+        # 실제 생성기는 30초 주기로 끝없이 돈다 — 이벤트 하나로 끝나는 생성기로 바꾼다
+        async def one_event():
+            yield 'data: {"regime": "test"}\n\n'
+
+        monkeypatch.setattr("nuri.api.routes.stream._event_generator", one_event)
+
+    def test_write_without_token_is_401(self, client, auth_on):
+        assert client.post("/api/trades", json=self.TRADE).status_code == 401
+
+    def test_write_with_api_key_is_served(self, client, auth_on):
+        resp = client.post("/api/trades", json=self.TRADE, headers={"Authorization": "Bearer test-api-key"})
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+
+    def test_stream_without_token_is_401(self, client, auth_on, finite_stream):
+        assert client.get("/api/stream").status_code == 401
+
+    def test_stream_with_api_key_is_served(self, client, auth_on, finite_stream):
+        resp = client.get("/api/stream", headers={"Authorization": "Bearer test-api-key"})
+        assert resp.status_code == 200
+        assert resp.headers["content-type"].startswith("text/event-stream")
+        assert "regime" in resp.text
+
+
 class TestEveryApiRouteIsCovered:
     """새 라우터를 require_auth 없이 붙이면 FAIL. allowlist 의 낡은 항목도 FAIL (양방향)."""
 

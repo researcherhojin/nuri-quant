@@ -201,6 +201,7 @@ describe("proxy", () => {
   it("passes through /api/ routes with valid auth cookie", async () => {
     vi.stubEnv("DASHBOARD_PASSWORD", "secret123");
     vi.stubEnv("AUTH_SECRET", "test-auth-secret");
+    vi.stubEnv("API_KEY", "");
     const { proxy } = await import("@/proxy");
 
     const { createAuthToken } = await import("@/lib/auth-token");
@@ -214,6 +215,88 @@ describe("proxy", () => {
 
     const result = await proxy(request as unknown as NextRequest);
     expect(result).toEqual({ type: "next" });
+  });
+
+  // API_AUTH_ENABLED=true 백엔드용 (보안 점검 H-1): 로그인 쿠키가 유효한 /api 요청에만
+  // 서버 측에서 API 키 Bearer 를 붙인다. 브라우저 응답 헤더로는 넘기지 않는다.
+  describe("backend API key bearer", () => {
+    async function proxyWith(pathname: string, cookie: string | undefined, headers: Record<string, string> = {}) {
+      const { proxy } = await import("@/proxy");
+      const { NextResponse } = await import("next/server");
+
+      const request = {
+        nextUrl: { pathname },
+        cookies: { get: (name: string) => name === "nuri-auth" && cookie ? { value: cookie } : undefined },
+        headers: new Headers(headers),
+        url: `http://localhost:3000${pathname}`,
+      };
+
+      const result = await proxy(request as unknown as NextRequest);
+
+      return { result, next: vi.mocked(NextResponse.next) };
+    }
+
+    async function validCookie() {
+      const { createAuthToken } = await import("@/lib/auth-token");
+
+      return createAuthToken("secret123");
+    }
+
+    beforeEach(() => {
+      vi.stubEnv("DASHBOARD_PASSWORD", "secret123");
+      vi.stubEnv("AUTH_SECRET", "test-auth-secret");
+      vi.stubEnv("API_KEY", "backend-key");
+    });
+
+    it("forwards Authorization upstream for /api/ with a valid cookie", async () => {
+      const { result, next } = await proxyWith("/api/portfolio", await validCookie());
+
+      expect(result).toEqual({ type: "next" });
+      const init = next.mock.calls.at(-1)?.[0] as { request: { headers: Headers }; headers?: unknown };
+      expect(init.request.headers.get("authorization")).toBe("Bearer backend-key");
+      // 응답 헤더 (브라우저로 가는 쪽) 에는 싣지 않는다
+      expect(init.headers).toBeUndefined();
+    });
+
+    it("overwrites a browser-supplied Authorization and keeps other headers", async () => {
+      const { next } = await proxyWith("/api/stream", await validCookie(), {
+        authorization: "Bearer from-browser",
+        accept: "text/event-stream",
+      });
+
+      const init = next.mock.calls.at(-1)?.[0] as { request: { headers: Headers } };
+      expect(init.request.headers.get("authorization")).toBe("Bearer backend-key");
+      expect(init.request.headers.get("accept")).toBe("text/event-stream");
+    });
+
+    it("does not attach the key to page routes", async () => {
+      const { result, next } = await proxyWith("/signals", await validCookie());
+
+      expect(result).toEqual({ type: "next" });
+      expect(next.mock.calls.at(-1)).toEqual([]);
+    });
+
+    it("does not attach the key without a valid cookie", async () => {
+      const { result, next } = await proxyWith("/api/portfolio", "wrong-token");
+
+      expect(result).toEqual({ type: "json", body: { error: "Unauthorized" }, status: 401 });
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("does not attach the key when dashboard login is off", async () => {
+      vi.stubEnv("DASHBOARD_PASSWORD", "");
+      const { result, next } = await proxyWith("/api/portfolio", undefined);
+
+      expect(result).toEqual({ type: "next" });
+      expect(next.mock.calls.at(-1)).toEqual([]);
+    });
+
+    it("passes the request unchanged when API_KEY is unset", async () => {
+      vi.stubEnv("API_KEY", "");
+      const { next } = await proxyWith("/api/portfolio", await validCookie());
+
+      expect(next.mock.calls.at(-1)).toEqual([]);
+    });
   });
 
   it("exports correct matcher config", async () => {

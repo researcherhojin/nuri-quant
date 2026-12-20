@@ -30,7 +30,7 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 function respond(body: unknown, ok = true) {
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok, json: async () => body })));
@@ -38,11 +38,17 @@ function respond(body: unknown, ok = true) {
 
 describe("loadTicker research guard", () => {
   it("keeps research that belongs to the requested symbol and reads it without a cache", async () => {
+    // API_AUTH_ENABLED=true 백엔드용 Bearer 도 함께 보낸다 (src/lib/backend-auth.ts)
+    vi.stubEnv("DASHBOARD_PASSWORD", "pw");
+    vi.stubEnv("API_KEY", "backend-key");
     respond(research());
     const data = await loadTicker("DEMO");
 
     expect(data.research?.dossier?.profile.name).toBe("Demo Company");
-    expect(fetch).toHaveBeenCalledWith("http://localhost:8001/api/ticker/DEMO/research", { cache: "no-store" });
+    expect(fetch).toHaveBeenCalledWith("http://localhost:8001/api/ticker/DEMO/research", {
+      cache: "no-store",
+      headers: { Authorization: "Bearer backend-key" },
+    });
   });
 
   it.each([
