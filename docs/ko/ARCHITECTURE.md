@@ -303,7 +303,7 @@ risk veto 는 `alpha_action` 을 읽는다(alpha action 이 없는 verdict 에 �
 
 regime 은 scheduled job 이 저장하지 않고 각 소비처가 필요할 때 계산한다(`classify_regime()`, scope 단위 memoize). live 모드에서는 가장 최근 SPY bar 가 120시간보다 오래됐거나 SPY bar 가 200개 미만이면 `None` 을 반환하며, 소비처는 이를 `unknown` 으로 보고한다.
 
-`RegimeState.trend` 와 `.volatility` 는 항상 기본 분류를 반영한다. `details["special_regime"]` 은 `None` 이거나 특수 regime 이름이고, `details["base_regime"]` 에는 항상 기본 regime 이름이 들어 있다.
+`RegimeState.trend` 와 `.volatility` 는 항상 기본 분류를 반영한다. `details["special_regime"]` 은 `None` 이거나 특수 regime 이름이고, `details["base_regime"]` 에는 항상 기본 regime 이름이 들어 있다. 시그널 × regime 교차분석은 거래를 기본 regime 6개로만 라벨링하므로, 특수 regime 에서는 `nuri/quant/regime/strategy_map.py::resolve_stats_regime` 이 그 밑의 기본 regime(`details["base_regime"]`, 없으면 trend × volatility)으로 stats 를 조회한다(#2242).
 
 `REGIME_ALLOCATION` 은 regime 10개를 모두 다룬다. `position.py` 는 `REGIME_ALLOCATION` 에서 regime 을 찾는다. 등록되지 않은 regime 은 fail closed 로 처리된다(진입이 misaligned 로 취급된다).
 
@@ -407,9 +407,9 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 **API 와 dashboard**
 
 - `API_SECRET_KEY`: JWT 서명 key(production 에서는 필수, 개발에서는 선택). 설정하지 않으면 `nuri/api/auth.py` 가 시작할 때마다 새 `secrets.token_hex(32)` 를 만들므로, 재시작하면 발급된 JWT 가 모두 무효가 되고 dashboard 사용자는 다시 로그인해야 한다. `python3 -c "import secrets; print(secrets.token_hex(32))"` 로 생성한다. `make deploy-mini` 가 로컬 `.env` 를 Mac mini 로 복사하므로 두 `.env` 파일에 같은 값이 있어야 한다. 그렇지 않으면 배포가 production 을 시작마다 바뀌는 임의 key 로 되돌린다.
-- `API_AUTH_ENABLED`(기본 `false`), `API_KEY`, `API_PORT`, `NURI_API_HOST`(기본 `127.0.0.1`), `CORS_ORIGINS`, `NURI_API_HEAVY_SLOTS`: API 인증(`/api` 전 라우터와 `/docs`·`/redoc`·`/openapi.json`; `/api/health`·`/api/auth/token` 은 열림), 포트, 개발 기동 바인딩 주소, CORS, heavy route slot 수
+- `API_AUTH_ENABLED`(기본 `false`), `API_KEY`, `API_PORT`, `NURI_API_HOST`(기본 `127.0.0.1`), `CORS_ORIGINS`, `NURI_API_HEAVY_SLOTS`: API 인증(`/api` 전 라우터와 `/docs`·`/redoc`·`/openapi.json`; `/api/health`·`/api/auth/token` 은 열림), 포트, 개발 기동 바인딩 주소, CORS, heavy route slot 수. `API_AUTH_ENABLED=true` 이면 dashboard 도 `frontend/.env.local` 에 같은 `API_KEY` 와 `DASHBOARD_PASSWORD` 가 있어야 한다: Next.js 서버가 로그인 쿠키가 유효한 `/api/*` 요청과 Server Component 호출에 이 키를 Bearer 로 붙이고(`frontend/src/lib/backend-auth.ts`), `DASHBOARD_PASSWORD` 가 없는 동안에는 붙이지 않는다
 - `NURI_API_ALLOWED_HOSTS`(기본 빈 값): API 를 부를 때 쓸 수 있는 추가 호스트 이름. 쉼표로 구분하고 포트는 적지 않는다. `nuri/api/request_guard.py` 는 `API_AUTH_ENABLED` 와 무관하게 모든 route 에 적용된다. `localhost`, IP 주소, `NURI_API_HOST` 값은 항상 받고 그 밖의 `Host` 는 400 이다. 상태를 바꾸는 요청의 `Origin` 이 `CORS_ORIGINS` 에 없고 요청을 받은 주소와도 다르면 403 이다. curl·스크립트처럼 `Origin` 이 없는 호출은 통과한다. Next.js rewrite 를 거치면 그 주소는 `X-Forwarded-Host` 이므로 dashboard 주소는 설정하지 않아도 된다. `NEXT_PUBLIC_API_URL` 이나 LAN client 가 이름으로 API 에 직접 접속할 때 설정한다. `CORS_ORIGINS=*` 는 출처 검사도 끈다.
-- `DASHBOARD_PASSWORD`: Next.js 인증(설정하지 않으면 공개). 설정되지 않은 동안 `POST /api/auth/token` 은 503 을 반환한다. frontend 의 cookie 서명용 secret `AUTH_SECRET` 은 `frontend/.env.local` 에 있다.
+- `DASHBOARD_PASSWORD`: Next.js 인증. 설정되지 않은 동안 `next dev` 는 로그인 없이 dashboard 를 열고, `next start` 는 proxy matcher 가 건너뛰는 정적 자산을 뺀 모든 경로에 503 을 반환하며(`frontend/src/proxy.ts`), `POST /api/auth/token` 은 503 을 반환한다. frontend 의 cookie 서명용 secret `AUTH_SECRET` 은 `frontend/.env.local` 에 있다.
 
 **런타임과 배포**
 

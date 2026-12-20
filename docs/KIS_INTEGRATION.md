@@ -165,6 +165,8 @@ KIS limits token issuance to once per minute and rejects back-to-back requests.
 | `config/kis/cache/token_paper.json` | Same | Same | Same |
 | `~/KIS/cache/token_*.json` | Same | Same | Not used (legacy location — `make clean-all` only cleans it up) |
 
+`_write_token_cache` writes a temporary file in the same directory, fixes it at 0600 with `fchmod` and swaps it in with `os.replace`, so the cache is owner-only regardless of umask and an older 0644 cache is replaced on the next refresh (#2237). When issuance fails, the log carries only the `error_code`, `error_description`, `msg_cd` and `msg1` fields of the response, each cut to 200 characters.
+
 ### Cooldown response detection
 
 `_is_token_cooldown(payload, status_code)`:
@@ -207,7 +209,7 @@ KIS distinguishes US tickers by exchange.
 | Test | Result |
 |---|---|
 | **Collection of 23 held tickers** | 100% (KIS 21 + yfinance fallback 2) |
-| **Unit tests** | 62 collected across `tests/collectors/test_kis_realtime.py` · `test_kis_realtime_branches.py` · `test_kis_token_cache.py` · `test_kis_us_session_date.py` (2026-10-06) |
+| **Unit tests** | 71 collected across `tests/collectors/test_kis_realtime.py` · `test_kis_realtime_branches.py` · `test_kis_token_cache.py` · `test_kis_us_session_date.py` (2026-12-20) |
 | **Functions verified** | `_is_rate_limit`, `_is_token_cooldown`, `load_credentials`, `inquire_price_kr/us` |
 
 ## Known limitations
