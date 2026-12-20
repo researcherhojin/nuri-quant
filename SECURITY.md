@@ -171,8 +171,8 @@ The following are intentionally not part of the threat model:
   binds `127.0.0.1` (`scripts/launchd/com.nuri-quant.api.plist`) and is
   reachable only through the Next.js `/api/*` rewrite proxy on `:3000`,
   which is protected by `DASHBOARD_PASSWORD`; with `API_AUTH_ENABLED=true` the
-  API also requires the Bearer `API_KEY` that the Next.js server attaches
-  (`frontend/src/lib/backend-auth.ts`). The developer entry points
+  API also requires a Bearer (`API_KEY` or a JWT from `POST /api/auth/token`);
+  the Next.js server attaches `API_KEY` (`frontend/src/lib/backend-auth.ts`). The developer entry points
   (`make api`, `make start`, `.vscode/launch.json`, the Playwright
   configuration) bind `127.0.0.1` too; `make api` and `make start` expose the
   API on the network only when `NURI_API_HOST` is set explicitly (for example
