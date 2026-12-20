@@ -307,10 +307,8 @@ def _gather_context(db_path=None) -> ReportContext:
         if drifts:
             lines = ["시그널 성과 변화 (전체 기간 vs 최근 90일):"]
             for d in drifts:
-                lines.append(
-                    f"  {d.signal_id}: {d.status} "
-                    f"(전체 {d.all_time_wr:.0%} → 최근 {d.recent_wr:.0%}, {d.drift_pct:+.1f}%)"
-                )
+                # detail 이 판정 근거(기준선 대비 초과 승률 변화 %p 또는 옛 스냅샷의 상대 변화 %)를 담는다
+                lines.append(f"  {d.signal_id}: {d.status} ({d.detail})")
             critical = [d for d in drifts if d.status in ("critical", "degrading")]
             if critical:
                 lines.append(f"  ⚠ 성과 급락 시그널: {', '.join(d.signal_id for d in critical)}")

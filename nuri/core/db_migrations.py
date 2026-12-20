@@ -2549,4 +2549,13 @@ _MIGRATIONS: list[tuple[int, str, str]] = [
         END;
         """,
     ),
+    (
+        81,
+        "strategy_memory baseline-adjusted drift columns",
+        """
+        ALTER TABLE strategy_memory ADD COLUMN excess_win_rate REAL;
+        ALTER TABLE strategy_memory ADD COLUMN baseline_trades INTEGER;
+        ALTER TABLE strategy_memory ADD COLUMN entry_dates INTEGER;
+        """,
+    ),
 ]

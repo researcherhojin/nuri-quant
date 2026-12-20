@@ -409,7 +409,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 - `API_SECRET_KEY`: JWT 서명 key(production 에서는 필수, 개발에서는 선택). 설정하지 않으면 `nuri/api/auth.py` 가 시작할 때마다 새 `secrets.token_hex(32)` 를 만들므로, 재시작하면 발급된 JWT 가 모두 무효가 되고 dashboard 사용자는 다시 로그인해야 한다. `python3 -c "import secrets; print(secrets.token_hex(32))"` 로 생성한다. `make deploy-mini` 가 로컬 `.env` 를 Mac mini 로 복사하므로 두 `.env` 파일에 같은 값이 있어야 한다. 그렇지 않으면 배포가 production 을 시작마다 바뀌는 임의 key 로 되돌린다.
 - `API_AUTH_ENABLED`(기본 `false`), `API_KEY`, `API_PORT`, `NURI_API_HOST`(기본 `127.0.0.1`), `CORS_ORIGINS`, `NURI_API_HEAVY_SLOTS`: API 인증(`/api` 전 라우터와 `/docs`·`/redoc`·`/openapi.json`; `/api/health`·`/api/auth/token` 은 열림), 포트, 개발 기동 바인딩 주소, CORS, heavy route slot 수
 - `NURI_API_ALLOWED_HOSTS`(기본 빈 값): API 를 부를 때 쓸 수 있는 추가 호스트 이름. 쉼표로 구분하고 포트는 적지 않는다. `nuri/api/request_guard.py` 는 `API_AUTH_ENABLED` 와 무관하게 모든 route 에 적용된다. `localhost`, IP 주소, `NURI_API_HOST` 값은 항상 받고 그 밖의 `Host` 는 400 이다. 상태를 바꾸는 요청의 `Origin` 이 `CORS_ORIGINS` 에 없고 요청을 받은 주소와도 다르면 403 이다. curl·스크립트처럼 `Origin` 이 없는 호출은 통과한다. Next.js rewrite 를 거치면 그 주소는 `X-Forwarded-Host` 이므로 dashboard 주소는 설정하지 않아도 된다. `NEXT_PUBLIC_API_URL` 이나 LAN client 가 이름으로 API 에 직접 접속할 때 설정한다. `CORS_ORIGINS=*` 는 출처 검사도 끈다.
-- `DASHBOARD_PASSWORD`: Next.js 인증(설정하지 않으면 `next dev` 에서는 공개, `next start` 에서는 모든 요청이 503). 설정되지 않은 동안 `POST /api/auth/token` 은 503 을 반환한다. frontend 의 cookie 서명용 secret `AUTH_SECRET` 은 `frontend/.env.local` 에 있다.
+- `DASHBOARD_PASSWORD`: Next.js 인증(설정하지 않으면 공개). 설정되지 않은 동안 `POST /api/auth/token` 은 503 을 반환한다. frontend 의 cookie 서명용 secret `AUTH_SECRET` 은 `frontend/.env.local` 에 있다.
 
 **런타임과 배포**
 
@@ -421,7 +421,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 ## DB 스키마 (SQLite, WAL 모드)
 
-전체 테이블 수는 [런타임 토폴로지](#런타임-토폴로지) 다이어그램에 한 번만 나오며, `make verify-doc-counts` 가 그곳에서 검사한다(80 migrations as of 2026-12-01). 주요 테이블:
+전체 테이블 수는 [런타임 토폴로지](#런타임-토폴로지) 다이어그램에 한 번만 나오며, `make verify-doc-counts` 가 그곳에서 검사한다(81 migrations as of 2026-12-20). 주요 테이블:
 
 | 테이블 | 용도 |
 |-------|---------|
@@ -442,7 +442,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 | `decision_outcomes` | forward-outcome ledger: 7/14/30일 시점의 실현 수익률, benchmark 수익률, alpha, hit threshold |
 | `positions` | Long/Short 전략 position |
 | `swing_trades` | 시장 전반 swing trade position |
-| `strategy_memory` | 날짜당 한 세트의 snapshot: 주간 `memory_snapshot` job 이 먼저 실행한 backtest 기반 시그널 성과(#2211; 그 전에는 이미 있던 최신 `signal_results.csv` 기반). regime 이 `all` 인 `agent_<name>_accuracy` 행은 #1772 에서 은퇴한 주간 job 이 남긴 이력이다 |
+| `strategy_memory` | 날짜당 한 세트의 snapshot: 주간 `memory_snapshot` job 이 먼저 실행한 backtest 기반 시그널 성과(#2211; 그 전에는 이미 있던 최신 `signal_results.csv` 기반). migration 81 부터 각 행은 `excess_win_rate`(같은 종목에서 진입일 앞뒤 30거래일의 모든 날에 같은 보유기간으로 진입했을 때보다 높은 승률), `baseline_trades`(그 기준선이 있는 거래 수), `entry_dates` 도 저장한다. 시그널 drift 는 초과 승률의 변화(최근 90일 − 전체)이며, 기준선 있는 최근 거래 30건 이상·진입일 15일 이상일 때만 판정한다(#2241). regime 이 `all` 인 `agent_<name>_accuracy` 행은 #1772 에서 은퇴한 주간 job 이 남긴 이력이다 |
 | `analyst_ratings` | upgrade/downgrade 이력 |
 | `earnings_surprises` | EPS 실제치 vs 추정치 |
 | `insider_trades` | 내부자 매수/매도 거래 |
@@ -539,7 +539,7 @@ data/
 
 ## 테스트
 
-10,390 backend tests across 474 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-07 main CI 에서 Vitest 는 파일 118개의 테스트 1,489개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,405 backend tests across 474 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-07 main CI 에서 Vitest 는 파일 118개의 테스트 1,489개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 

@@ -205,7 +205,7 @@ def test_legacy_upgrade_backfills_deadlines_quarantines_uncertainty_and_can_retr
         calls = [pool.submit(upgrade) for _ in range(2)]
         for call in calls:
             call.result()
-    assert db.get_schema_version(path) == 80
+    assert db.get_schema_version(path) == 81
     result = {
         r["dedupe_key"]: (r["status"], r["expires_at"])
         for r in db.query("SELECT dedupe_key,status,expires_at FROM discord_outbox", db_path=path)
@@ -287,8 +287,8 @@ def test_malformed_future_migration_rolls_back_preceding_statements(path, monkey
     invalid_sql = (
         "CREATE TABLE synthetic (v TEXT); INSERT INTO synthetic VALUES ('a;b'); INSERT INTO synthetic VALUES ('"
     )
-    monkeypatch.setattr(connection, "_MIGRATIONS", [(81, "synthetic", invalid_sql)])
+    monkeypatch.setattr(connection, "_MIGRATIONS", [(82, "synthetic", invalid_sql)])
     with pytest.raises(db.DatabaseError):
         db.init_db(path)
-    assert db.get_schema_version(path) == 80
+    assert db.get_schema_version(path) == 81
     assert db.query("SELECT name FROM sqlite_master WHERE name='synthetic'", db_path=path) == []

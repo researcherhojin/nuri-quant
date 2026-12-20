@@ -409,7 +409,7 @@ Configured in `.env` (see `.env.example`) unless noted otherwise. Every key is o
 - `API_SECRET_KEY`: JWT signing key (required in production, optional in dev). When unset, `nuri/api/auth.py` generates a new `secrets.token_hex(32)` at each start, so all outstanding JWTs become invalid on restart and dashboard users must log in again. Generate one with `python3 -c "import secrets; print(secrets.token_hex(32))"`. Because `make deploy-mini` copies the local `.env` onto the Mac mini, the same value must exist in both `.env` files; otherwise a deploy reverts production to a random per-start key.
 - `API_AUTH_ENABLED` (default `false`), `API_KEY`, `API_PORT`, `NURI_API_HOST` (default `127.0.0.1`), `CORS_ORIGINS`, `NURI_API_HEAVY_SLOTS`: API authentication (all `/api` routers plus `/docs`, `/redoc`, `/openapi.json`; `/api/health` and `/api/auth/token` stay open), port, development bind host, CORS and the heavy-route slot count. With `API_AUTH_ENABLED=true` the dashboard needs the same `API_KEY` and `DASHBOARD_PASSWORD` in `frontend/.env.local`: the Next.js server adds the key as a Bearer to `/api/*` requests with a valid login cookie and to Server Component calls (`frontend/src/lib/backend-auth.ts`), and adds nothing while `DASHBOARD_PASSWORD` is unset
 - `NURI_API_ALLOWED_HOSTS` (default empty): extra host names, comma-separated without ports, that callers may use to reach the API. `nuri/api/request_guard.py` applies to every route regardless of `API_AUTH_ENABLED`: `localhost`, IP addresses and the `NURI_API_HOST` value are always accepted and any other `Host` gets 400. A state-changing request whose `Origin` is neither in `CORS_ORIGINS` nor the address it was sent to gets 403; calls without an `Origin`, such as curl and scripts, pass. Through the Next.js rewrite that address is `X-Forwarded-Host`, so dashboard addresses need no setting. Set this variable when `NEXT_PUBLIC_API_URL` or a LAN client reaches the API directly by name. `CORS_ORIGINS=*` also turns the origin check off.
-- `DASHBOARD_PASSWORD`: Next.js auth (unset means public under `next dev` and 503 on every request under `next start`); `POST /api/auth/token` returns 503 while it is unset. The frontend's cookie signing secret `AUTH_SECRET` lives in `frontend/.env.local`.
+- `DASHBOARD_PASSWORD`: Next.js auth (unset means public); `POST /api/auth/token` returns 503 while it is unset. The frontend's cookie signing secret `AUTH_SECRET` lives in `frontend/.env.local`.
 
 **Runtime and deployment**
 
@@ -421,7 +421,7 @@ Configured in `.env` (see `.env.example`) unless noted otherwise. Every key is o
 
 ## DB Schema (SQLite, WAL mode)
 
-The total table count appears once, in the [Runtime Topology](#runtime-topology) diagram, where `make verify-doc-counts` checks it (80 migrations as of 2026-12-01). Key tables:
+The total table count appears once, in the [Runtime Topology](#runtime-topology) diagram, where `make verify-doc-counts` checks it (81 migrations as of 2026-12-20). Key tables:
 
 | Table | Purpose |
 |-------|---------|
@@ -442,7 +442,7 @@ The total table count appears once, in the [Runtime Topology](#runtime-topology)
 | `decision_outcomes` | Forward-outcome ledger: realized return, benchmark return, alpha and hit threshold at 7/14/30 days |
 | `positions` | Long/Short strategy positions |
 | `swing_trades` | Market-wide swing trade positions |
-| `strategy_memory` | Snapshots, one set per date: signal performance from the backtest the weekly `memory_snapshot` job runs first (#2211; before that, from the newest existing `signal_results.csv`). The `agent_<name>_accuracy` rows with regime `all` are history from a weekly job retired in #1772 |
+| `strategy_memory` | Snapshots, one set per date: signal performance from the backtest the weekly `memory_snapshot` job runs first (#2211; before that, from the newest existing `signal_results.csv`). Since migration 81 each row also stores `excess_win_rate` (win rate minus the rate of entering the same ticker on every day of a ±30-trading-day window with the same holding period), `baseline_trades` (trades that had such a baseline) and `entry_dates`; signal drift is the change in excess win rate, last 90 days minus all time, judged only with 30 or more recent trades with a baseline on 15 or more entry dates (#2241). The `agent_<name>_accuracy` rows with regime `all` are history from a weekly job retired in #1772 |
 | `analyst_ratings` | Upgrade/downgrade history |
 | `earnings_surprises` | EPS actual vs estimate |
 | `insider_trades` | Insider buy/sell transactions |
@@ -539,7 +539,7 @@ data/
 
 ## Testing
 
-10,390 backend tests across 474 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-07, main CI ran 1,489 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
+10,405 backend tests across 474 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-07, main CI ran 1,489 Vitest tests across 118 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
 
 Tests run with `pytest-xdist`. The fast CI shards use `-n 8 --dist worksteal` because the suite is wait-bound (2x oversubscription on 4-core runners, #1414); the slow shards and local runs keep `-n auto`. In CI, tests marked `@pytest.mark.slow` run only in the slow shards of `main` runs, push or the catch-up's dispatch (#1812) (PR CI and `make test-fast` use `-m "not slow and not integration"`; locally `make test` includes them and `make test-slow` selects them), and tests marked `integration` are deselected by default (`addopts`) because they call real services.
 
