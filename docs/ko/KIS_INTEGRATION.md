@@ -165,6 +165,8 @@ KIS 는 토큰 발급을 1분당 1회로 제한하며, 연속 호출은 거부�
 | `config/kis/cache/token_paper.json` | 동일 | 동일 | 동일 |
 | `~/KIS/cache/token_*.json` | 동일 | 동일 | 사용하지 않음 (legacy 위치 — `make clean-all` 이 정리만 한다) |
 
+`_write_token_cache` 는 같은 디렉토리에 임시 파일을 만들어 `fchmod` 로 0600 에 고정한 뒤 `os.replace` 로 바꾼다. 그래서 umask 와 무관하게 캐시는 소유자만 읽을 수 있고, 예전 0644 캐시도 다음 갱신 때 교체된다(#2237). 발급이 실패하면 로그에는 응답의 `error_code`, `error_description`, `msg_cd`, `msg1` 필드만 각각 200자까지 남는다.
+
 ### Cooldown 응답 감지
 
 `_is_token_cooldown(payload, status_code)`:
@@ -207,7 +209,7 @@ KIS 는 미국 종목을 거래소별로 구분한다.
 | 테스트 | 결과 |
 |---|---|
 | **23개 보유 종목 수집** | 100% (KIS 21 + yfinance fallback 2) |
-| **단위 테스트** | 62 collected across `tests/collectors/test_kis_realtime.py` · `test_kis_realtime_branches.py` · `test_kis_token_cache.py` · `test_kis_us_session_date.py` (2026-10-06) |
+| **단위 테스트** | 71 collected across `tests/collectors/test_kis_realtime.py` · `test_kis_realtime_branches.py` · `test_kis_token_cache.py` · `test_kis_us_session_date.py` (2026-12-20) |
 | **검증 함수** | `_is_rate_limit`, `_is_token_cooldown`, `load_credentials`, `inquire_price_kr/us` |
 
 ## 알려진 한계

@@ -172,6 +172,9 @@ base = regime_win_rate × 60% + profit_factor × 40%
      × vix_gate (0x if blocked, 0.5x caution)
 ```
 
+- `regime_win_rate` 와 `profit_factor` 는 시그널이 그 레짐에서 거래 5건 이상일 때 시그널 × 레짐 교차분석에서 가져온다. 특수 레짐(euphoria, stagflation, recovery, sector_rotation)이면 그 밑의 기본 레짐으로 조회한다(#2242). 그 밖에는 레짐 무관 식 `win_rate × 40 + min(pf / 5, 1) × 30 + regime_bonus × 30` 을 쓴다. `scoring_detail` 에 `stats_regime`, `confidence_source`(`regime_stats` · `base_regime_stats` · `fallback`), 폴백 경로에서는 `fallback_reason` 이 남는다(`nuri/trading/recommend/candidates.py`).
+- drift 는 초과 승률의 변화(최근 90일 − 전체)다. 초과 승률은 승률에서 같은 종목을 진입일 앞뒤 30거래일의 모든 날에 같은 보유기간으로 진입했을 때의 승률을 뺀 값이다. −15%p 미만은 `critical`(×0.3), −7.5%p 미만은 `degrading`(×0.6), +7.5%p 초과는 `improving`(×1.1)이다. 기준선 있는 최근 거래가 30건 미만이거나 진입일이 15일 미만이면 `insufficient` 로 판정을 보류하고 배수는 1.0 이다(`nuri/trading/engine/memory.py`, #2241). migration 81 의 기준선 열이 없는 스냅샷은 기존 상대 승률 변화 규칙을 그대로 쓴다.
+
 **이유**: 단순 승률로는 부족하다. 현재 레짐 성과, drift, 충돌 여부를 모두 반영해야 신뢰도 있는 점수가 된다.
 
 ### 3.4 투자 규칙의 출처
@@ -450,7 +453,7 @@ PR 전에 확인한다.
 | 항목 | 기준 |
 |---|---|
 | 시크릿 | `.env`, git 커밋 금지 |
-| 인증 | DASHBOARD_PASSWORD 설정 시 발급 시각을 담은 HMAC-SHA256 서명 쿠키. `frontend/src/proxy.ts` 가 서명을 검사하고 로그인 7일 후에는 거부한다 (`frontend/src/lib/auth-token.ts`) |
+| 인증 | DASHBOARD_PASSWORD 설정 시 발급 시각을 담은 HMAC-SHA256 서명 쿠키. `frontend/src/proxy.ts` 가 서명을 검사하고 로그인 7일 후에는 거부한다 (`frontend/src/lib/auth-token.ts`). 미설정이면 production 서버(`next start`)는 모든 경로에 503 을 반환한다. `API_AUTH_ENABLED=true` 이면 API 도 Bearer `API_KEY` 를 요구하며, Next.js 서버가 쿠키 인증된 `/api/*` 요청에 이를 붙인다 (`frontend/src/lib/backend-auth.ts`) |
 | CI | Trivy CRITICAL → 머지 차단 |
 | LLM | 외부 LLM 전송은 §4.4.3 화이트리스트 한정: 공개 데이터(Tier 0)만 허용, portfolio(Tier 2)·narrative·의사결정(Tier 1) 금지. 그 밖은 local LLM (Ollama / llama.cpp). |
 | **개인 금융 데이터** | commit·PR·issue·주석·fixture·CI 로그 절대 노출 금지. `config/portfolio.yaml` gitignored 지만 내용도 추적 대상 금지. broker/수량/평단/잔고/매매이력 모두 해당. |
