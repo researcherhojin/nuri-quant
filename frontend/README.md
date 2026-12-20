@@ -18,7 +18,7 @@ for API liveness. [Fresh-clone walkthrough](../docs/FRESH_CLONE_SETUP.md)
 | Variable | Purpose |
 |----------|---------|
 | `NEXT_PUBLIC_API_URL` | Backend URL for the `/api/*` rewrite (default `http://localhost:8001`). A host name other than `localhost` must be listed in the API's `NURI_API_ALLOWED_HOSTS` |
-| `DASHBOARD_PASSWORD` | Enables cookie authentication when set. Changing it signs out every device. Read from `frontend/.env.local`, not the repository-root `.env` |
+| `DASHBOARD_PASSWORD` | Enables cookie authentication when set. When unset, `next dev` serves the dashboard without sign-in and `next start` answers 503 on every request. Changing it signs out every device. Read from `frontend/.env.local`, not the repository-root `.env` |
 | `AUTH_SECRET` | Optional secret mixed into the cookie signing key; changing it also signs out every device. Use a long random value, for example `openssl rand -hex 32`. See [Sign-in cookie](#sign-in-cookie) |
 
 ### Sign-in cookie

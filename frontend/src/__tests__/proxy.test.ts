@@ -38,6 +38,44 @@ describe("proxy", () => {
     expect(result).toEqual({ type: "next" });
   });
 
+  // #2237 (M-4): production 에서 비밀번호가 빠지면 공개가 아니라 503 으로 막는다
+  it.each(["/", "/login", "/api/auth", "/api/portfolio"])(
+    "fails closed with 503 on %s in production when DASHBOARD_PASSWORD is unset",
+    async (pathname) => {
+      vi.stubEnv("NODE_ENV", "production");
+      vi.stubEnv("DASHBOARD_PASSWORD", "");
+      const { proxy } = await import("@/proxy");
+
+      const request = {
+        nextUrl: { pathname },
+        cookies: { get: () => undefined },
+        url: `http://localhost:3000${pathname}`,
+      };
+
+      const result = await proxy(request as unknown as NextRequest);
+      expect(result).toEqual({
+        type: "json",
+        body: { error: "DASHBOARD_PASSWORD not configured" },
+        status: 503,
+      });
+    },
+  );
+
+  it("passes through in development when DASHBOARD_PASSWORD is unset", async () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("DASHBOARD_PASSWORD", "");
+    const { proxy } = await import("@/proxy");
+
+    const request = {
+      nextUrl: { pathname: "/" },
+      cookies: { get: () => undefined },
+      url: "http://localhost:3000/",
+    };
+
+    const result = await proxy(request as unknown as NextRequest);
+    expect(result).toEqual({ type: "next" });
+  });
+
   it("passes through for /login path", async () => {
     vi.stubEnv("DASHBOARD_PASSWORD", "secret123");
     const { proxy } = await import("@/proxy");

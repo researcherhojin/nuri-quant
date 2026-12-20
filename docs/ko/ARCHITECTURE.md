@@ -409,7 +409,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 - `API_SECRET_KEY`: JWT 서명 key(production 에서는 필수, 개발에서는 선택). 설정하지 않으면 `nuri/api/auth.py` 가 시작할 때마다 새 `secrets.token_hex(32)` 를 만들므로, 재시작하면 발급된 JWT 가 모두 무효가 되고 dashboard 사용자는 다시 로그인해야 한다. `python3 -c "import secrets; print(secrets.token_hex(32))"` 로 생성한다. `make deploy-mini` 가 로컬 `.env` 를 Mac mini 로 복사하므로 두 `.env` 파일에 같은 값이 있어야 한다. 그렇지 않으면 배포가 production 을 시작마다 바뀌는 임의 key 로 되돌린다.
 - `API_AUTH_ENABLED`(기본 `false`), `API_KEY`, `API_PORT`, `NURI_API_HOST`(기본 `127.0.0.1`), `CORS_ORIGINS`, `NURI_API_HEAVY_SLOTS`: API 인증(`/api` 전 라우터와 `/docs`·`/redoc`·`/openapi.json`; `/api/health`·`/api/auth/token` 은 열림), 포트, 개발 기동 바인딩 주소, CORS, heavy route slot 수
 - `NURI_API_ALLOWED_HOSTS`(기본 빈 값): API 를 부를 때 쓸 수 있는 추가 호스트 이름. 쉼표로 구분하고 포트는 적지 않는다. `nuri/api/request_guard.py` 는 `API_AUTH_ENABLED` 와 무관하게 모든 route 에 적용된다. `localhost`, IP 주소, `NURI_API_HOST` 값은 항상 받고 그 밖의 `Host` 는 400 이다. 상태를 바꾸는 요청의 `Origin` 이 `CORS_ORIGINS` 에 없고 요청을 받은 주소와도 다르면 403 이다. curl·스크립트처럼 `Origin` 이 없는 호출은 통과한다. Next.js rewrite 를 거치면 그 주소는 `X-Forwarded-Host` 이므로 dashboard 주소는 설정하지 않아도 된다. `NEXT_PUBLIC_API_URL` 이나 LAN client 가 이름으로 API 에 직접 접속할 때 설정한다. `CORS_ORIGINS=*` 는 출처 검사도 끈다.
-- `DASHBOARD_PASSWORD`: Next.js 인증(설정하지 않으면 공개). 설정되지 않은 동안 `POST /api/auth/token` 은 503 을 반환한다. frontend 의 cookie 서명용 secret `AUTH_SECRET` 은 `frontend/.env.local` 에 있다.
+- `DASHBOARD_PASSWORD`: Next.js 인증(설정하지 않으면 `next dev` 에서는 공개, `next start` 에서는 모든 요청이 503). 설정되지 않은 동안 `POST /api/auth/token` 은 503 을 반환한다. frontend 의 cookie 서명용 secret `AUTH_SECRET` 은 `frontend/.env.local` 에 있다.
 
 **런타임과 배포**
 
