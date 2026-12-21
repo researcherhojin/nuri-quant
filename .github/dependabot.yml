@@ -65,9 +65,18 @@ updates:
     # 해결 불가가 조용한 no-op 이 아니라 job failure 로 뜨는 열린 버그가 있어
     # (dependabot-core#15603) 명시 ignore 가 더 싸다. cap 이 풀리면 이 ignore 와
     # pyproject.toml 의 정확 핀을 같이 올릴 것.
+    #
+    # pandas 3 · vectorbt 1: pykrx 는 전 버전이 `pandas>=2.2.0,<3.0` 으로 pandas 3 을
+    # 막고, vectorbt 1.x 는 pandas 3 을 요구한다. 둘 다 해결 불가라 매주 uv job 이
+    # dependency_file_not_resolvable 로 실패했다 (2026-12-07~12-21 실측, 위 #15603 과
+    # 같은 경로). pykrx 가 pandas 3 을 허용하면 이 두 ignore 를 함께 제거할 것.
     ignore:
       - dependency-name: "ruff"
         versions: [">=0.16.0"]
+      - dependency-name: "pandas"
+        versions: [">=3.0.0"]
+      - dependency-name: "vectorbt"
+        versions: [">=1.0.0"]
     groups:
       # Bundle all dev tooling (ruff/pytest/coverage) into one PR
       python-dev:
