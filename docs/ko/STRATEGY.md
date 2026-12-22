@@ -594,7 +594,7 @@ Deferred (필요 시점에 추가):
 
 | 레이어 | 역할 | 구현 |
 |--------|------|------|
-| **Context Files** | 프로젝트 규칙 | `CLAUDE.md` 루트 + 13 scoped + `AGENTS.md` + `docs/STRATEGY.md` |
+| **Context Files** | 프로젝트 규칙 | `CLAUDE.md` 루트 + 18 scoped + `AGENTS.md` + `docs/STRATEGY.md` |
 | **MCP Servers** | 외부 도구 연결 | 로컬 `nuri-read` 등록 (stdio · 전 쿼리 `readonly=True` 엔진 강제 · ALLOWED 컬럼만, #1306). raw SQLite는 머신별 직접 등록 대상이다. 임의 SQL이 portfolio/trades에 접근할 수 있다(§4.4 Tier 2). |
 | **Skill Files** | 반복 작업 | `scripts/deploy/deploy_remote.sh`, `scripts/verify/verify.py`, `scripts/db/migrate.py` |
 | **Mechanical Enforcement** | 시스템 강제 | ruff · main-ci-cd.yml · pr-discipline.yml · `make verify-*` · `scripts/verify/gate_check.py`(Makefile 단계 게이트) |
@@ -610,7 +610,7 @@ Deferred (필요 시점에 추가):
 | Config drift | `config/*.yaml` 중앙 | 하드코딩 금지 |
 | Number drift | `grep -ri` 전수 | 커밋 메시지 숫자 명시 |
 
-**Context Files 설계**: 거대 단일 파일 ✕ → 디렉토리별 scoped ✓ (루트 + 13개). 코드에서 유추 가능한 정보 ✕ → 결정의 "왜" 만. `STRATEGY.md` 는 `CLAUDE.md` 가 on-demand load 대상으로 가리킨다.
+**Context Files 설계**: 거대 단일 파일 ✕ → 디렉토리별 scoped ✓ (루트 + 18개). 코드에서 유추 가능한 정보 ✕ → 결정의 "왜" 만. `STRATEGY.md` 는 `CLAUDE.md` 가 on-demand load 대상으로 가리킨다.
 
 ### 5.8 harness 원칙 요약 (2026-04-14 #272 반영, 7개)
 

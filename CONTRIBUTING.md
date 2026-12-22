@@ -158,7 +158,10 @@ Dependabot opens weekly PRs for `uv` and npm and monthly ones for GitHub Actions
 `dependabot-auto-merge.yml` enables auto-merge for patch and minor updates
 whose lock file stays inside the major boundary. An npm PR is not auto-merged
 when the Dependabot alerts API lists an open alert for one of its packages, or
-when that lookup fails; a person reviews it (#2223). Lock-file PRs that change the
+when that lookup fails; a person reviews it (#2223). `dependabot.yml` ignores some
+versions: ruff 0.16 and later (pinned exactly and upgraded by hand), TypeScript 7 and later (the
+frontend toolchain does not support it yet, #878), pandas 3 and later (pykrx requires pandas below 3) and
+vectorbt 1 and later (it requires pandas 3, #2251). Lock-file PRs that change the
 same part of a lock file conflict once one of them merges; Dependabot rebases
 those itself (`@dependabot rebase` asks for it sooner). `@dependabot recreate` force-pushes and turns
 auto-merge off. Auto-merged PRs start no workflows when they merge, so they get
@@ -171,7 +174,7 @@ daily sweep in `cache-cleanup.yml` cover both (#1812). Details and the gotchas b
 |------------------|-------------|
 | A new data source | `nuri/collectors/` (subclass `BaseCollector`) |
 | A new SQL table | New `_MIGRATIONS` entry in `nuri/core/db_migrations.py`; never edit existing migrations |
-| A new agent | `nuri/trading/agents/`, registered in `build_all_agents()` in `nuri/trading/agents/consensus/registry.py`, with its weight in `config/agents.yaml` |
+| A new agent | `nuri/trading/agents/`, registered in `build_all_agents()` in `nuri/trading/agents/consensus/registry.py`, with its default weight in `DEFAULT_WEIGHTS` in the same file and its thresholds in `config/agents.yaml` |
 | A new investment rule | `config/rules.yaml`; never hardcode |
 | A new API endpoint | `nuri/api/routes/` (register the router in `nuri/api/main.py`) |
 | A new dashboard page | `frontend/src/app/<route>/page.tsx` |
