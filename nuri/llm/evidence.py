@@ -20,7 +20,7 @@ LLM 을 부르지 않는다. 역할(technical / fundamentals / flows / market)�
 내부자 · 애널리스트 등급 · 종목 이벤트 · consensus · price_targets · 보유 뉴스(`news`)는 소스 목록에
 없다 — 모두 보유 위주 수집이거나 포트폴리오를 읽는다. 종목 뉴스는 DB 가 아니라 분석 직전 실시간
 조회 결과를 인자로 받는다(`news=`, `nuri/llm/live_news.py`, #1958). 시장 묶음은 고정 지표 · 고정 키워드 뉴스 ·
-고정 ETF 목록만 쓴다.
+일정만 쓴다.
 
 **한 스냅샷**: 묶음 하나의 모든 읽기는 읽기 전용 연결 하나의 한 트랜잭션 안에서 한다 —
 `query()` 를 여러 번 부르면 호출마다 연결이 열려 읽기 사이에 수집기가 끼어들 수 있다.
@@ -415,7 +415,7 @@ def build_market_packet(
     db_path: Optional[Path] = None,
     config: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
-    """그날 모든 종목이 공유하는 시장 묶음 — 고정 지표 · 고정 키워드 뉴스 · 일정 · ETF 흐름."""
+    """그날 모든 종목이 공유하는 시장 묶음 — 고정 지표 · 고정 키워드 뉴스 · 일정."""
     c = _as_cutoff(cutoff)
     cutoff_day = c.date()
     day = cutoff_day.isoformat()
@@ -530,49 +530,6 @@ def build_market_packet(
             return "ok" if rows else "missing"
 
         guarded("calendar", "market", "scheduled event date (upcoming)", calendar)
-
-        def etf_flows() -> str:
-            tickers = [
-                r["ticker"]
-                for r in conn.execute(
-                    "SELECT DISTINCT ticker FROM etf_flows WHERE date <= ? ORDER BY ticker", (day,)
-                ).fetchall()
-            ]
-            if not tickers:
-                return "missing"
-            worst = 0
-            for t in tickers:
-                rows = conn.execute(
-                    "SELECT id, date, total_assets, volume_avg, nav_price FROM etf_flows "
-                    "WHERE ticker = ? AND date <= ? ORDER BY date DESC LIMIT 2",
-                    (t, day),
-                ).fetchall()
-                cur, prev = rows[0], rows[1] if len(rows) > 1 else None
-                age = _age(cur["date"], cutoff_day) or 0
-                worst = max(worst, age)
-                change = (
-                    round((cur["total_assets"] / prev["total_assets"] - 1.0) * 100.0, 3)
-                    if prev and cur["total_assets"] and prev["total_assets"]
-                    else None
-                )
-                items.append(
-                    {
-                        "id": f"etf_flows:{cur['id']}",
-                        "source": f"etf_flows.{t}",
-                        "observed": str(cur["date"])[:10],
-                        "age_days": age,
-                        "fields": {
-                            "total_assets": cur["total_assets"],
-                            "total_assets_change_pct": change,
-                            "previous_date": str(prev["date"])[:10] if prev else None,
-                            "volume_avg": cur["volume_avg"],
-                            "nav_price": cur["nav_price"],
-                        },
-                    }
-                )
-            return "stale" if worst > int(m["etf_flows_max_age_days"]) else "ok"
-
-        guarded("etf_flows", "market", "snapshot date", etf_flows)
 
     return _seal({"schema": SCHEMA, "kind": "market", "cutoff": c.isoformat(), "sources": sources, "items": items})
 

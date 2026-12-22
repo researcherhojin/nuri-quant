@@ -43,7 +43,6 @@ def packets():
             "items": [
                 _item("macro:3", "macro.vix", latest=18.2),
                 _item("macro:4", "macro.us_10y_yield", latest=4.1),
-                _item("etf_flows:9", "etf_flows.SPY", total_assets=5.0),
             ],
         },
     }
@@ -177,7 +176,7 @@ class TestRoles:
         assert views["market"] == {"prices:1"}
         assert views["fundamentals"] == {"fundamentals:2"}
         assert views["news"] == {"ticker_news:ab", "macro:4"}
-        assert views["sentiment"] == {"ticker_news:ab", "macro:3", "etf_flows:9"}
+        assert views["sentiment"] == {"ticker_news:ab", "macro:3"}
 
     def test_an_unmapped_source_raises_instead_of_being_dropped(self, packets):
         packets["ticker"]["items"].append(_item("stocktwits:1", "stocktwits", bullish=3))
