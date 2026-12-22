@@ -257,29 +257,22 @@ class TestMarketPacket:
         headline = next(i for i in packet["items"] if i["source"] == "macro_events" and "headline" in i["fields"])
         assert headline["age_days"] == age
 
-    def test_etf_flows_report_the_change_between_snapshots_and_go_stale(self, db_path, cfg):
+    def test_market_packet_excludes_etf_flows_even_when_snapshots_exist(self, db_path, cfg):
         _rows(
             db_path,
             "INSERT INTO etf_flows (ticker, date, total_assets, volume_avg, nav_price) VALUES (?, ?, ?, 1, 1)",
-            [("SPY", "2026-03-02", 100.0), ("SPY", D, 110.0), ("QQQ", D, 50.0)],
+            [("T0", "2026-02-01", 100.0), ("T1", D, 50.0)],
         )
-        p = ev.build_market_packet(cutoff=CUTOFF, db_path=db_path, config=cfg)
-        flows = {i["source"]: i["fields"] for i in p["items"] if i["source"].startswith("etf_flows")}
-        assert flows["etf_flows.SPY"]["total_assets_change_pct"] == 10.0
-        assert flows["etf_flows.QQQ"]["total_assets_change_pct"] is None
-        assert p["sources"]["etf_flows"]["status"] == "ok"
-        cfg["market"]["etf_flows_max_age_days"] = 0
-        assert (
-            ev.build_market_packet(cutoff=CUTOFF, db_path=db_path, config=cfg)["sources"]["etf_flows"]["status"]
-            == "stale"
-        )
+        packet = ev.build_market_packet(cutoff=CUTOFF, db_path=db_path, config=cfg)
+        assert "etf_flows" not in packet["sources"]
+        assert all(not item["source"].startswith("etf_flows.") for item in packet["items"])
 
     def test_empty_market_tables_are_missing_and_a_broken_one_is_failed(self, db_path, cfg):
         with get_db(db_path) as conn:
             conn.execute("DROP TABLE macro_events")
         p = ev.build_market_packet(cutoff=CUTOFF, db_path=db_path, config=cfg)
         assert p["sources"]["macro_events"]["status"] == "failed"
-        assert {p["sources"][k]["status"] for k in ("macro.vix", "calendar", "etf_flows")} == {"missing"}
+        assert {p["sources"][k]["status"] for k in ("macro.vix", "calendar")} == {"missing"}
 
     def test_calendar_keeps_market_events_and_drops_ticker_events(self, db_path, cfg):
         _rows(
