@@ -10,6 +10,7 @@ import pytest
 
 from nuri.core.db import get_db, init_db, upsert_macro, upsert_portfolio, upsert_prices
 from nuri.core.timezone import kst_now, today_kst
+from nuri.quant.validation import signal_backtest
 from tests.quant._helpers import (  # noqa: F401
     _insert_spy_data,
     _insert_spy_data_trend,
@@ -1364,3 +1365,62 @@ class TestShortInterestReachesTheSqueezeSignal:
         assert "short_squeeze" in SIGNAL_DEFINITIONS
         assert is_actionable("short_squeeze") is False
         assert "short_squeeze" in list_shadow_signals()
+
+
+def _all_signals_frame(n: int = 400) -> pd.DataFrame:
+    """등록된 모든 시그널이 여러 번 발화하는 합성 프레임 (지표 컬럼을 직접 채운다)."""
+    rng = np.random.default_rng(7)
+    close = 100 + rng.uniform(-4, 4, n)
+    half_width = rng.uniform(0.5, 6, n)
+    return pd.DataFrame(
+        {
+            "open": close * (1 + rng.uniform(-0.04, 0.04, n)),
+            "close": close,
+            "volume": rng.choice([1e6, 9e6], n, p=[0.9, 0.1]),
+            "volume_sma_20": 1.5e6,
+            "rsi_14": rng.uniform(0, 100, n),
+            "macd": rng.normal(size=n),
+            "macd_signal": rng.normal(size=n),
+            "macd_hist": rng.normal(size=n),
+            "sma_50": rng.normal(100, 1, n),
+            "sma_200": rng.normal(100, 1, n),
+            "bb_upper": 100 + half_width,
+            "bb_middle": 100.0,
+            "bb_lower": 100 - half_width,
+            "macro_vix": np.where(np.arange(n) % 5 == 4, 20.0, 35.0),
+            "macro_pcr": rng.uniform(0.6, 1.4, n),
+            "macro_yield_spread": rng.normal(size=n),
+            "insider_buy_count_10d": rng.integers(0, 6, n),
+            "short_interest": 20.0,
+        }
+    )
+
+
+class TestDetectSignalEntriesStartIdx:
+    """구간 판정(start_idx)은 전체 판정에서 start_idx 이후만 남긴 것과 같다."""
+
+    @pytest.mark.parametrize("signal_id", list(signal_backtest.SIGNAL_DEFINITIONS))
+    def test_window_equals_filtered_full_scan(self, signal_id):
+        df = _all_signals_frame()
+        n = len(df)
+        detector = signal_backtest.SIGNAL_DEFINITIONS[signal_id]["entry"]
+        full = [i for i in range(1, n) if detector(df, i)]
+        assert len(full) > 1  # 발화가 없으면 아래 비교가 공허하다
+
+        assert signal_backtest.detect_signal_entries(df, signal_id) == full
+        # 발화 행에서 바로 시작하는 경우가 lookback 을 잘라 먹는 구현을 잡는다
+        for start in (0, 1, 2, full[0], full[0] + 1, full[-1], full[-1] + 1, n - 30, n - 5, n - 1, n, n + 5):
+            got = signal_backtest.detect_signal_entries(df, signal_id, start_idx=start)
+            assert got == [i for i in full if i >= start], start
+
+    @pytest.mark.parametrize("n_rows", [0, 1, 2, 3])
+    def test_short_frames_and_boundaries_never_reach_row_zero(self, monkeypatch, n_rows):
+        """0행은 직전 행이 없다 — iloc[-1] 이 마지막 행을 조용히 읽으므로 판정하지 않는다."""
+        monkeypatch.setitem(signal_backtest.SIGNAL_DEFINITIONS, "always", {"entry": lambda df, i: True})
+        df = _all_signals_frame().head(n_rows)
+        for start in (-3, 0, 1, 2, n_rows, n_rows + 1):
+            got = signal_backtest.detect_signal_entries(df, "always", start_idx=start)
+            assert got == list(range(max(1, start), n_rows)), start
+
+    def test_unknown_signal_with_start_idx(self):
+        assert signal_backtest.detect_signal_entries(_all_signals_frame(), "nonexistent_signal", start_idx=5) == []

@@ -26,12 +26,16 @@ Skip (dead-by-design — 별도 simplify issue 후보):
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pandas as pd
 import pytest
 
 from nuri.core.db import init_db, upsert_portfolio, upsert_prices
+from nuri.quant.validation import signal_backtest
+from nuri.trading.recommend import candidates as candidates_mod
 
 
 def _seed_minimal_ticker(db_path, ticker, n_days=100):
@@ -138,7 +142,7 @@ class TestScreenCandidatesNotesAndScoring:
         """detect_signal_entries 를 patch 해 마지막 인덱스 1개 entry 반환."""
         return patch(
             "nuri.trading.recommend.candidates.detect_signal_entries",
-            side_effect=lambda df, signal_id: [len(df) - 1] if signal_id == "rsi_oversold" else [],
+            side_effect=lambda df, signal_id, start_idx=1: [len(df) - 1] if signal_id == "rsi_oversold" else [],
         )
 
     def test_low_total_trades_marks_advisory_with_low_sample_note(self, tmp_path):
@@ -270,7 +274,7 @@ class TestSellCatalystDowngrade:
         }
 
         # detect_signal_entries → 마지막 인덱스만 fire (sell_sig 한정)
-        def _fire_sell(df, signal_id):
+        def _fire_sell(df, signal_id, start_idx=1):
             return [len(df) - 1] if signal_id == sell_sig else []
 
         # has_recent_catalyst → (False, reason) → downgrade trigger
@@ -319,7 +323,7 @@ class TestSellCatalystDowngrade:
             }
         }
 
-        def _fire_sell(df, signal_id):
+        def _fire_sell(df, signal_id, start_idx=1):
             return [len(df) - 1] if signal_id == sell_sig else []
 
         with patch(
@@ -369,7 +373,7 @@ class TestConflictDetectionBranches:
     def _force_entry(self):
         return patch(
             "nuri.trading.recommend.candidates.detect_signal_entries",
-            side_effect=lambda df, sid: [len(df) - 1] if sid == "rsi_oversold" else [],
+            side_effect=lambda df, sid, start_idx=1: [len(df) - 1] if sid == "rsi_oversold" else [],
         )
 
     def test_non_direction_conflict_type_not_marked(self, tmp_path):
@@ -569,3 +573,62 @@ def test_regime_context_carries_base_regime_stats(special):
     assert ctx["stats_regime"] == "sideways_high_vol"
     assert ctx["stats_fallback_reason"] == ""
     assert ctx["regime_stats"]["rsi_oversold"]["trades"] == 12
+
+
+class TestRecentWindowOnly:
+    """최근 구간만 판정해도 전체 기간을 판정한 뒤 걸러낸 것과 같은 후보가 나온다 (#2262)."""
+
+    N_DAYS = 300
+
+    @pytest.fixture()
+    def seeded(self, tmp_path):
+        p = tmp_path / "window.db"
+        init_db(p)
+        i = np.arange(self.N_DAYS)
+        dates = pd.bdate_range(end="2025-06-30", periods=self.N_DAYS).strftime("%Y-%m-%d")
+        base = {"account": "test", "quantity": 1, "avg_price": 100, "currency": "USD", "sector": "Tech"}
+        for n, ticker in enumerate(["AAA", "BBB", "CCC"]):
+            upsert_portfolio([{**base, "ticker": ticker}], p)
+            close = 100 + i * 0.1 + np.sin(i / (5 + n)) * 12
+            volume = np.full(self.N_DAYS, 1_000_000)
+            volume[-3 - n] = 9_000_000
+            frame = {"ticker": ticker, "date": dates, "open": close, "high": close + 1, "low": close - 1}
+            upsert_prices(pd.DataFrame({**frame, "close": close, "volume": volume, "adj_close": close}), p)
+        return p
+
+    @staticmethod
+    def _screen(db_path, lookback_days):
+        # catalyst 판정은 오늘 날짜를 읽는다 — 두 실행이 자정을 넘겨도 같게 고정한다
+        catalyst = patch("nuri.core.catalyst.has_recent_catalyst", return_value=(True, "synthetic"))
+        # 시그널마다 다른 승률 — 신뢰도와 정렬 순서까지 비교되게 한다
+        scorecard = {
+            s: {"win_rate": 0.4 + 0.02 * n, "profit_factor": 1.5, "avg_return": 1.0, "total_trades": 100}
+            for n, s in enumerate(signal_backtest.SIGNAL_DEFINITIONS)
+        }
+        with TestPriceDataInsufficient._stack([*_patch_helpers(scorecard=scorecard), catalyst]):
+            return [asdict(c) for c in candidates_mod.screen_candidates(lookback_days=lookback_days, db_path=db_path)]
+
+    @pytest.mark.parametrize("lookback_days", [0, 1, 5, 30, 299, 300, 1000])
+    def test_same_candidates_as_the_full_scan(self, seeded, monkeypatch, lookback_days):
+        got = self._screen(seeded, lookback_days)
+
+        def full_scan(df, signal_id, start_idx=1):
+            detector = signal_backtest.SIGNAL_DEFINITIONS[signal_id]["entry"]
+            return [i for i in [i for i in range(1, len(df)) if detector(df, i)] if i >= start_idx]
+
+        monkeypatch.setattr(candidates_mod, "detect_signal_entries", full_scan)
+        assert got == self._screen(seeded, lookback_days)
+        if lookback_days == 0:
+            assert got == []
+        if lookback_days >= 30:  # 비교가 공허하지 않다
+            assert len(got) > 3
+            assert len({c["confidence"] for c in got if c["confidence"] > 0}) > 1
+            assert {c["direction"] for c in got} == {"BUY", "SELL"}
+
+    def test_detectors_get_the_whole_frame_but_only_recent_rows(self, seeded, monkeypatch):
+        """결과 비교는 전체 판정으로 되돌아가도 통과한다 — 판정한 행 번호를 직접 잠근다."""
+        seen = []
+        for defn in signal_backtest.SIGNAL_DEFINITIONS.values():
+            monkeypatch.setitem(defn, "entry", lambda df, i: bool(seen.append((len(df), i))))
+        self._screen(seeded, 5)
+        assert set(seen) == {(self.N_DAYS, i) for i in range(self.N_DAYS - 5, self.N_DAYS)}
