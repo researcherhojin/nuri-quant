@@ -1,13 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import { useRouter } from "next/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { LOGIN } from "@/lib/strings";
 
 export default function LoginPage() {
-  const router = useRouter();
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
@@ -25,7 +23,9 @@ export default function LoginPage() {
       });
 
       if (res.ok) {
-        router.replace("/");
+        // 문서를 새로 연다. 로그인 전에 사이드바가 prefetch 한 "/" 는 "/login" 리다이렉트로
+        // 클라이언트 캐시에 남아 있어, router.replace("/") 는 요청 없이 이 화면에 머문다.
+        window.location.replace("/");
       } else if (res.status === 429) {
         setError(LOGIN.ERROR_RATE_LIMITED);
       } else if (res.status === 401) {

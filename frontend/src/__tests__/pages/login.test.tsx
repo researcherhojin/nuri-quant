@@ -1,12 +1,14 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import LoginPage from "@/app/login/page";
 import { LOGIN } from "@/lib/strings";
 
 const replaceMock = vi.fn();
 
+const routerReplaceMock = vi.fn();
+
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ replace: replaceMock }),
+  useRouter: () => ({ replace: routerReplaceMock }),
 }));
 
 // Mock @base-ui/react/button to render a simple <button> for testing
@@ -32,6 +34,12 @@ describe("LoginPage", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
     replaceMock.mockReset();
+    routerReplaceMock.mockReset();
+    vi.stubGlobal("location", { replace: replaceMock });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
   it("renders login form", () => {
@@ -99,7 +107,7 @@ describe("LoginPage", () => {
     expect(screen.queryByText(LOGIN.ERROR_INVALID_PASSWORD)).not.toBeInTheDocument();
   });
 
-  it("navigates to / through the Next.js router on successful login", async () => {
+  it("opens / as a new document on successful login, not through the client router cache", async () => {
     global.fetch = vi.fn().mockResolvedValue({ ok: true });
 
     render(<LoginPage />);
@@ -110,6 +118,7 @@ describe("LoginPage", () => {
     await waitFor(() => {
       expect(replaceMock).toHaveBeenCalledWith("/");
     });
+    expect(routerReplaceMock).not.toHaveBeenCalled();
   });
 
   it("sends POST to /api/auth with password", async () => {
