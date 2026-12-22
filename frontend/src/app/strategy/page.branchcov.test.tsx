@@ -225,4 +225,44 @@ describe("StrategyDashboard branch coverage", () => {
     // position return_pct || 0 -> "0.0%" (and 0 is not > 0 -> red text)
     expect(screen.getByText("0.0%", { selector: "span.text-red-400" })).toBeInTheDocument();
   });
+
+  // 부호와 손익색은 값을 따라간다. "0.0%" 는 여러 칸에 나오므로 라벨로 칸을 찾는다.
+  it.each([
+    { spy: 4.6, text: "+4.6%" },
+    { spy: -3.2, text: "-3.2%" },
+    { spy: 0, text: "0.0%" },
+  ])("benchmark return $spy shows as $text", async ({ spy, text }) => {
+    mockResponses({}, { result: { total_return: 1.5, spy_total_return: spy } });
+    render(await StrategyDashboard());
+
+    expect(screen.getByText("Return").nextElementSibling?.textContent).toBe(`SPY ${text}`);
+  });
+
+  // 낙폭은 이익도 손실 판정도 아니다 — 옆 칸 Costs 와 같은 중립색
+  it.each([
+    { drawdown: 2.5, text: "2.5%" },
+    { drawdown: -12.4, text: "-12.4%" },
+    { drawdown: 0, text: "0.0%" },
+  ])("Max DD $drawdown shows as $text in the neutral color", async ({ drawdown, text }) => {
+    mockResponses({}, { result: { max_drawdown: drawdown, transaction_costs: 0.4 } });
+    render(await StrategyDashboard());
+
+    const value = screen.getByText("Max DD").previousElementSibling;
+    expect(value?.textContent).toBe(text);
+    expect(value?.className).toBe(screen.getByText("Costs").previousElementSibling?.className);
+    expect(value).toHaveClass("text-foreground/80");
+  });
+
+  it.each([
+    { spy: 1.37, text: "+1.37%", color: "text-emerald-400" },
+    { spy: -33.9, text: "-33.9%", color: "text-red-400" },
+    { spy: 0, text: "0%", color: "text-foreground/80" },
+  ])("stress SPY return $spy shows as $text in $color", async ({ spy, text, color }) => {
+    mockResponses({}, { stress: [{ name: "Made-up window", spy_return: spy, strategy_return: 2, protected: true }] });
+    render(await StrategyDashboard());
+
+    const value = screen.getByText("Made-up window").nextElementSibling;
+    expect(value?.textContent).toBe(text);
+    expect(value?.className.match(/text-(emerald|red|foreground)\S*/g)).toEqual([color]);
+  });
 });

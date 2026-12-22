@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import { fetchAPI } from "@/lib/api";
+import { formatPct } from "@/lib/format";
 import { COMMON, NAV } from "@/lib/strings";
 import { Card, CardContent } from "@/components/ui/card";
 import { StatusBadge } from "@/components/ui/status-badge";
@@ -148,7 +149,7 @@ export async function StrategyDashboard() {
                   {(r.total_return || 0) > 0 ? "+" : ""}{(r.total_return || 0).toFixed(1)}%
                 </p>
                 <p className="text-[10px] text-faint">Return</p>
-                <p className="text-[10px] text-faint">SPY +{(r.spy_total_return || 0).toFixed(1)}%</p>
+                <p className="text-[10px] text-faint">SPY {formatPct(r.spy_total_return || 0)}</p>
               </div>
               <div>
                 <p className={`text-lg font-bold ${(r.sharpe || 0) > (r.spy_sharpe || 0) ? "text-emerald-400" : "text-foreground/80"}`}>
@@ -158,7 +159,8 @@ export async function StrategyDashboard() {
                 <p className="text-[10px] text-faint">SPY {(r.spy_sharpe || 0).toFixed(2)}</p>
               </div>
               <div>
-                <p className="text-lg font-bold text-emerald-400">{(r.max_drawdown || 0).toFixed(1)}%</p>
+                {/* 낙폭은 이익이 아니다 — 손익색 없이 중립색 */}
+                <p className="text-lg font-bold text-foreground/80">{(r.max_drawdown || 0).toFixed(1)}%</p>
                 <p className="text-[10px] text-faint">Max DD</p>
                 <p className="text-[10px] text-faint">SPY {(r.spy_max_drawdown || 0).toFixed(1)}%</p>
               </div>
@@ -208,7 +210,10 @@ export async function StrategyDashboard() {
               {stress.map((s: StressRow) => (
                 <div key={s.name} className="flex items-center justify-between text-xs">
                   <span className="text-muted-foreground w-28 truncate">{s.name}</span>
-                  <span className="text-red-400 w-14 text-right">{s.spy_return}%</span>
+                  {/* 위기 구간이라도 SPY 수익률은 계산값이라 양수일 수 있다 — 부호와 색은 값을 따른다 */}
+                  <span className={`w-14 text-right ${s.spy_return > 0 ? "text-emerald-400" : s.spy_return < 0 ? "text-red-400" : "text-foreground/80"}`}>
+                    {s.spy_return > 0 ? "+" : ""}{s.spy_return}%
+                  </span>
                   <span className={`w-14 text-right font-medium ${s.strategy_return > s.spy_return ? "text-emerald-400" : "text-red-400"}`}>
                     {s.strategy_return > 0 ? "+" : ""}{s.strategy_return}%
                   </span>
