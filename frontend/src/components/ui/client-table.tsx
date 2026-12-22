@@ -44,8 +44,8 @@ const signed = (v: number | null | undefined, unit: "%" | "%p") => {
 // DataTable 이 render(value, row) 로 부르므로 인자는 하나만 받는다 — 둘째 인자를 두면 row 가 단위로 들어간다.
 const pct = (v: number | null | undefined) => signed(v, "%");
 
-// 승률은 API 가 0-1 비율로 준다
-const winRate = (v: number | null | undefined) => (isNumber(v) ? pct(v * 100) : dim("—"));
+// 승률은 API 가 0-1 비율로 준다. 수익률이 아니므로 부호와 손익색을 붙이지 않는다 — 둘은 승률의 차이(drift·초과 승률)에만 쓴다.
+const winRate = (v: number | null | undefined) => (isNumber(v) ? `${(v * 100).toFixed(1)}%` : dim("—"));
 
 // drift_pct 의 단위는 스냅샷에 따라 다르다: 기준선이 있으면 초과 승률의 변화(%p), 기준선 열이 없는
 // 옛 스냅샷은 상대 변화(%). 기준선 없이 판정 보류된 행의 0.0 은 측정값이 아니라 자리표시자다.

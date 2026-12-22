@@ -42,16 +42,21 @@ describe("ClientTable branch coverage", () => {
 
   it("scorecard: pct positive / negative / zero + num number/non-number", () => {
     const data = [
-      // win_rate*100 > 0 (positive "+"), avg_return < 0 (red), profit_factor number
+      // win_rate has no sign, avg_return < 0 (red), profit_factor number
       { signal_id: "RSI", total_trades: 10, win_rate: 0.6, profit_factor: 1.5, avg_return: -3.2 },
-      // win_rate*100 === 0 (neutral, no "+"), avg_return === 0 (neutral), profit_factor non-number
+      // win_rate 0, avg_return === 0 (neutral), profit_factor non-number
       { signal_id: "MACD", total_trades: 0, win_rate: 0, profit_factor: "n/a", avg_return: 0 },
+      // avg_return > 0 (positive "+")
+      { signal_id: "GAP", total_trades: 5, win_rate: 0.4, profit_factor: 1.2, avg_return: 2.7 },
     ];
 
     const { container } = render(<ClientTable variant="scorecard" data={data} />);
     const txt = container.textContent || "";
-    // pct(v*100) positive → leading "+"
-    expect(txt).toContain("+60.0%");
+    // win rate → plain percentage
+    expect(txt).toContain("60.0%");
+    expect(txt).not.toContain("+60.0%");
+    // pct positive → leading "+"
+    expect(txt).toContain("+2.7%");
     // pct negative → red value
     expect(container.querySelector(".text-red-400")).toBeTruthy();
     // pct neutral (0) → muted, no "+"
