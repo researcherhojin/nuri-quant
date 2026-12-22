@@ -7,14 +7,14 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from tests.collectors._edgar_stub import FY, PRIOR_FY, PRIOR_YEAR_END, Q4, YEAR_END, make_company, row
+from tests.collectors._edgar_stub import FY, PRIOR_FY, PRIOR_YEAR_END, Q4, YEAR_END, make_company, make_filing, row
 
 
-def _parse(**statements) -> dict | None:
+def _parse(*filings, **statements) -> dict | None:
     from nuri.collectors.filings import parse_10k
 
     with (
-        patch("edgar.entity.Company", return_value=make_company(**statements)),
+        patch("edgar.entity.Company", return_value=make_company(*filings, **statements)),
         patch("edgar.settings.set_identity"),
     ):
         return parse_10k("FAKE")
@@ -184,6 +184,100 @@ class TestFigureSelection:
         assert "Rev $2.0B, NI —" in caplog.text
 
 
+def _original(revenue=1000.0, **kwargs):
+    return make_filing(income=[row("us-gaap_Revenues", revenue)], **kwargs)
+
+
+def _amendment(**kwargs):
+    return make_filing(form="10-K/A", **{"filed": "2026-04-30", **kwargs})
+
+
+class TestFilingSelection:
+    """재무제표가 있는 최신 연차 공시를 고른다. "없음" 은 10-K 가 정말 없을 때뿐이다 (#2272)."""
+
+    @pytest.mark.parametrize(
+        "amendment",
+        [
+            _amendment(),
+            _amendment(is_xbrl=False),
+            _amendment(income=[row("us-gaap_Revenues", 9.0, filed=False)], has_statements=False),
+            _amendment(balance=[row("us-gaap_AccruedLiabilitiesTextBlock")], has_statements=False),
+        ],
+        ids=["cover_only", "no_xbrl", "statement_shell_without_values", "notes_table_as_balance_sheet"],
+    )
+    def test_amendment_without_statements_falls_back_to_the_original(self, amendment):
+        result = _parse(amendment, _amendment(filed="2026-03-02"), _original())
+        assert result is not None
+        assert (result["filing_date"], result["revenue"]) == ("2026-02-15", 1000.0)
+
+    def test_amendment_without_xbrl_data_object_falls_back(self):
+        """is_xbrl 표시와 달리 XBRL 첨부가 없으면 edgartools 의 financials 가 None 이다."""
+        amendment = _amendment()
+        amendment.obj.return_value.financials = None
+        assert (_parse(amendment, _original()) or {})["revenue"] == 1000.0
+
+    def test_amendment_with_statements_is_used(self):
+        restated = _amendment(income=[row("us-gaap_Revenues", 900.0)])
+        result = _parse(restated, _original()) or {}
+        assert (result["filing_date"], result["revenue"]) == ("2026-04-30", 900.0)
+
+    def test_late_amendment_of_an_older_year_does_not_replace_the_latest_year(self):
+        older = _amendment(income=[row("us-gaap_Revenues", 700.0)], income_periods=(PRIOR_FY,), period="2024-12-31")
+        assert (_parse(older, _original()) or {})["revenue"] == 1000.0
+
+    def test_statements_without_identifiable_figures_do_not_fall_back_to_an_older_year(self):
+        latest = make_filing(income=[row("fake_CustomRevenue", 5.0)])
+        older = _original(700.0, income_periods=(PRIOR_FY,), period="2024-12-31", filed="2025-02-15")
+        assert _parse(latest, older) == {"ticker": "FAKE", "filing_date": "2026-02-15", "form": "10-K"}
+
+    @pytest.mark.parametrize(
+        "unreadable",
+        [make_filing(is_xbrl=False), make_filing(income=[row("us-gaap_Revenues", 5.0)], has_statements=False)],
+        ids=["no_xbrl", "no_balance_total"],
+    )
+    def test_unreadable_original_does_not_fall_back_to_an_older_year(self, unreadable):
+        older = _original(700.0, income_periods=(PRIOR_FY,), period="2024-12-31", filed="2025-02-15")
+        with pytest.raises(LookupError, match="재무제표"):
+            _parse(_amendment(), unreadable, older)
+
+    def test_failure_on_the_newest_filing_is_raised_not_hidden_by_an_older_one(self):
+        broken = _amendment()
+        broken.obj.side_effect = ConnectionError("SEC down")
+        with pytest.raises(ConnectionError):
+            _parse(broken, _original())
+
+    def test_unreadable_statements_are_raised(self):
+        with pytest.raises(RuntimeError, match="inc broken"):
+            _parse(income=RuntimeError("inc broken"))
+
+    def test_amendments_without_an_original_are_not_reported_as_none(self):
+        with pytest.raises(LookupError, match="재무제표"):
+            _parse(_amendment(), _amendment(filed="2026-03-02"))
+
+    def test_batch_reports_failure_apart_from_missing_and_continues(self, caplog):
+        from nuri.collectors.filings import collect_filings
+
+        def parse(ticker):
+            if ticker == "FAIL":
+                raise ConnectionError("SEC down")
+            return None if ticker == "NONE" else {"ticker": ticker, "filing_date": "2026-02-15", "form": "10-K"}
+
+        tickers = ["FAIL", "NONE", *(f"T{i}" for i in range(18))]
+        with patch("nuri.collectors.filings.parse_10k", side_effect=parse), caplog.at_level("INFO"):
+            assert len(collect_filings(tickers=tickers)) == 18
+        assert "FAIL: 10-K 조회 실패 — SEC down" in caplog.text
+        assert "✅ 18 파싱 / ❌ 1 미발견 / ⚠️ 1 실패 — 미발견: NONE · 실패: FAIL" in caplog.text
+
+    def test_cli_reports_failure_not_none(self, capsys):
+        from nuri.collectors.filings import main
+
+        with patch("nuri.collectors.filings.parse_10k", side_effect=ConnectionError("SEC down")):
+            assert main(["--ticker", "FAKE"]) == 1
+        out = capsys.readouterr().out
+        assert "FAKE: 10-K 조회 실패 — SEC down" in out
+        assert "10-K 없음" not in out
+
+
 class TestFilings:
     def test_parse_10k_no_filings(self):
         mock_co = MagicMock()
@@ -218,20 +312,6 @@ class TestFilings:
 
 
 class TestFilingsDeep:
-    def test_parse_10k_with_data(self):
-        mock_filing = MagicMock()
-        mock_filing.filing_date = "2026-01-15"
-        mock_obj = MagicMock()
-        mock_obj.financials = MagicMock()
-        mock_filing.obj.return_value = mock_obj
-        mock_co = MagicMock()
-        mock_co.get_filings.return_value = [mock_filing]
-        with patch("edgar.entity.Company", return_value=mock_co), patch("edgar.settings.set_identity"):
-            from nuri.collectors.filings import parse_10k
-
-            result = parse_10k("AAPL")
-        assert result is None or isinstance(result, dict)
-
     def test_collect_filings_multiple(self):
         from nuri.collectors.filings import collect_filings
 
@@ -269,20 +349,6 @@ class TestFilingsSave:
 
 
 class TestFilingsRealLike:
-    def test_parse_with_financials(self):
-        mock_filing = MagicMock()
-        mock_filing.filing_date = "2026-01-15"
-        mock_obj = MagicMock()
-        mock_obj.financials = {"income": {"revenue": 400e9}, "balance": {"assets": 350e9}}
-        mock_filing.obj.return_value = mock_obj
-        mock_co = MagicMock()
-        mock_co.get_filings.return_value = [mock_filing]
-        with patch("edgar.entity.Company", return_value=mock_co), patch("edgar.settings.set_identity"):
-            from nuri.collectors.filings import parse_10k
-
-            result = parse_10k("MSFT")
-        assert result is None or isinstance(result, dict)
-
     def test_collect_save_flow(self, rich_db):
         from nuri.collectors.filings import collect_filings
 
@@ -334,8 +400,8 @@ class TestFilingsCollectorParse10K:
 
         with patch("edgar.settings.set_identity"):
             with patch("edgar.entity.Company", side_effect=RuntimeError("network")):
-                result = parse_10k("FAIL")
-        assert result is None
+                with pytest.raises(RuntimeError, match="network"):
+                    parse_10k("FAIL")
 
     def test_parse_10k_income_exception(self):
         result = _parse(income=None, balance=[row("us-gaap_Assets", 4000.0)])
@@ -403,10 +469,8 @@ class TestFilingsCollectorMoreParse10K:
         edgar_mock = MagicMock(Company=MagicMock(side_effect=Exception("EDGAR error")), set_identity=MagicMock())
         monkeypatch.setitem(sys.modules, "edgar.entity", edgar_mock)
         monkeypatch.setitem(sys.modules, "edgar.settings", edgar_mock)
-        assert parse_10k("AAPL") is None
-
-    def test_parse_10k_no_data_fields(self):
-        assert _parse(income=None, balance=None) is None
+        with pytest.raises(Exception, match="EDGAR error"):
+            parse_10k("AAPL")
 
     def test_collect_filings(self, monkeypatch, db_with_portfolio):
         from nuri.collectors.filings import collect_filings
