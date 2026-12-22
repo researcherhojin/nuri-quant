@@ -279,6 +279,30 @@ class TestFilingSelection:
 
 
 class TestFilings:
+    @pytest.mark.parametrize("use_portfolio", [True, False], ids=["portfolio", "explicit"])
+    def test_collect_filings_skips_kr_tickers(self, use_portfolio):
+        from nuri.collectors.filings import collect_filings
+
+        tickers = ["000001.KS", "000002.KQ", " 000003.ks ", "\t000004.kQ\n", "FAKE"]
+        with (
+            patch("nuri.collectors.filings.get_tickers", return_value=tickers),
+            patch("nuri.collectors.filings.parse_10k", return_value=None) as parse,
+        ):
+            assert collect_filings(None if use_portfolio else tickers) == []
+        parse.assert_called_once_with("FAKE")
+
+    @pytest.mark.parametrize("ticker", ["000001.KS", " 000002.kQ "])
+    def test_cli_rejects_kr_ticker_without_edgar_lookup(self, ticker, capsys):
+        from nuri.collectors.filings import main
+
+        with (
+            patch("edgar.entity.Company", return_value=make_company()) as company,
+            patch("edgar.settings.set_identity"),
+        ):
+            assert main(["--ticker", ticker]) == 1
+        company.assert_not_called()
+        assert "한국 종목은 SEC 10-K 수집 대상이 아님" in capsys.readouterr().out
+
     def test_parse_10k_no_filings(self):
         mock_co = MagicMock()
         mock_co.get_filings.return_value = []

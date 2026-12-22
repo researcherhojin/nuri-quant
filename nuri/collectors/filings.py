@@ -20,6 +20,7 @@ import re
 import pandas as pd
 
 from nuri.core.db import get_tickers
+from nuri.core.ticker_names import is_kr_ticker
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +151,9 @@ def parse_10k(ticker: str) -> dict | None:
 
     조회 · 파싱 실패는 예외로 올린다. 더 오래된 공시로 넘어가면 실패가 옛 수치로 가려진다.
     """
+    if is_kr_ticker(ticker.strip().upper()):
+        raise ValueError("한국 종목은 SEC 10-K 수집 대상이 아님")
+
     from edgar.entity import Company
     from edgar.settings import set_identity
 
@@ -182,8 +186,8 @@ def collect_filings(tickers: list[str] | None = None) -> list[dict]:
     """복수 종목의 10-K 파싱."""
     from tqdm import tqdm
 
-    if tickers is None:
-        tickers = [t for t in get_tickers() if not t.endswith(".KS")]  # US only
+    candidates = get_tickers() if tickers is None else tickers
+    tickers = [ticker for ticker in candidates if not is_kr_ticker(ticker.strip().upper())]
 
     results = []
     missing: list[str] = []
