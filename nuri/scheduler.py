@@ -927,7 +927,6 @@ SCHEDULES = [
         "kwargs": {"source": "universe"},
         "cron": "0 2 * * 0",
     },
-    # ETF 자금흐름 (주 1회 일요일 03:00)
     # Wall Street 데이터 (주 1회 일요일 03:30)
     {"name": "wallstreet", "func": _run_collector, "args": ("wallstreet",), "cron": "30 3 * * 0"},
     # 시그널 재검증 + Learning Memory 스냅샷 (주 1회 일요일 04:15, `make validate` 와 같은 함수, #2211).

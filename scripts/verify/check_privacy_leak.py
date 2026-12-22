@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # cspell:ignore kakaopay mirae kiwoom
-"""scripts/check_privacy_leak.py — block personal financial data from leaking
+"""scripts/verify/check_privacy_leak.py — block personal financial data from leaking
 into git-tracked code (#138).
 
 Why this exists
@@ -12,9 +12,9 @@ in PR #147 (#138 Stage 1) cleans the tree, but without a mechanical gate
 the same class of leak will recur.
 
 This scanner runs in three places:
-1. `scripts/pre_push_check.sh` — local pre-push gate
+1. `scripts/verify/pre_push_check.sh` — local pre-push gate
 2. `.github/workflows/main-ci-cd.yml` — CI gate on every PR
-3. CLI manual: `python scripts/check_privacy_leak.py`
+3. CLI manual: `python scripts/verify/check_privacy_leak.py`
 
 Patterns
 --------
@@ -55,9 +55,9 @@ Exit codes
 
 Usage
 -----
-    python scripts/check_privacy_leak.py                    # scan whole repo
-    python scripts/check_privacy_leak.py path/to/file.py    # scan specific files
-    python scripts/check_privacy_leak.py --diff             # scan staged diff only
+    python scripts/verify/check_privacy_leak.py                    # scan whole repo
+    python scripts/verify/check_privacy_leak.py path/to/file.py    # scan specific files
+    python scripts/verify/check_privacy_leak.py --diff             # scan staged diff only
 """
 
 from __future__ import annotations

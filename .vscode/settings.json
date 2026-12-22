@@ -46,9 +46,7 @@
     "typescript": "javascript",
     "typescriptreact": "javascript"
   },
-  // codex-reviews archive (gitignored) 는 real source 가 아닌 codex 응답 markdown —
-  // 내부에 인용된 arbitrary-value class (e.g. `min-w-[200px]`) 가 canonical-class
-  // suggest 경고를 trigger 하므로 tailwind scan 제외. data/ 아래 report 도 동일 이유.
+  // 로컬 리뷰와 리포트의 인용 코드가 Tailwind 클래스 제안을 유발하므로 스캔에서 제외.
   "tailwindCSS.files.exclude": [
     "**/.venv/**",
     "**/node_modules/**",

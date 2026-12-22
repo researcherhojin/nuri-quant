@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# scripts/ci_local.sh — Run the EXACT command CI runs, locally.
+# scripts/dev/ci_local.sh — Run the EXACT command CI runs, locally.
 #
 # Purpose: prevent the "passes locally / fails CI" pattern.
 # This session lost ~30 minutes to drift bugs because local pytest
 # used different flags than CI's `-n auto --cov`.
 #
 # Usage:
-#   bash scripts/ci_local.sh           # full backend test parity
-#   bash scripts/ci_local.sh --lint    # lint only (0.05s)
-#   bash scripts/ci_local.sh --quick   # smoke test (6.4s)
+#   bash scripts/dev/ci_local.sh           # full backend test parity
+#   bash scripts/dev/ci_local.sh --lint    # lint only (0.05s)
+#   bash scripts/dev/ci_local.sh --quick   # smoke test (6.4s)
 
 set -euo pipefail
 

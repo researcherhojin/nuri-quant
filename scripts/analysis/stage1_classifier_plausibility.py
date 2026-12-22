@@ -10,7 +10,7 @@ loss attenuation 으로 가치 추가 가능하므로 이 stage 가 fail 해도
 Stage 2 PASS 시 ship 가능.
 
 사용:
-    .venv/bin/python scripts/stage1_classifier_plausibility.py [--sample-count 12]
+    .venv/bin/python scripts/analysis/stage1_classifier_plausibility.py [--sample-count 12]
 
 출력: stdout markdown table + (선택) data/reports/{today}/e3_stage1_*.md
 

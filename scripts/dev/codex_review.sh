@@ -2,35 +2,33 @@
 # codex_review.sh — Wrap `codex exec` to archive the prompt + response.
 #
 # Every codex review that goes through this script gets logged to
-# codex-reviews/PR<pr>-round<round>-<timestamp>.md so we can audit
+# data/llm_consults/codex-only/PR<pr>-round<round>-<timestamp>.md so we can audit
 # what the two AIs actually said to each other. The raw codex rollout
 # JSONL at ~/.codex/sessions/YYYY/MM/DD/ stays as the source of truth;
 # this is a human-readable excerpt scoped to a PR review.
 #
-# Prompt drafts: store under `codex-reviews/prompts/` (gitignored) — keeps
-# prompt sources project-local + accumulating across sessions rather than
-# scattered in /tmp/.
+# Store prompt drafts under `data/llm_consults/codex-only/prompts/` (gitignored).
 #
 # Timebox default: prompts should request a 3-5 minute timebox unless the
 # task genuinely spans many files. Long prompts produce flaky results.
 #
 # Usage:
-#   scripts/codex_review.sh <pr> <round> "<prompt>"
-#   scripts/codex_review.sh <pr> <round> < codex-reviews/prompts/<name>.txt
+#   scripts/dev/codex_review.sh <pr> <round> "<prompt>"
+#   scripts/dev/codex_review.sh <pr> <round> < data/llm_consults/codex-only/prompts/<name>.txt
 #
 # Example:
-#   scripts/codex_review.sh 376 1 < codex-reviews/prompts/PR376-round1.txt
+#   scripts/dev/codex_review.sh 376 1 < data/llm_consults/codex-only/prompts/PR376-round1.txt
 
 set -euo pipefail
 
-PR="${1:?missing PR number — usage: scripts/codex_review.sh <pr> <round> [prompt]}"
+PR="${1:?missing PR number — usage: scripts/dev/codex_review.sh <pr> <round> [prompt]}"
 ROUND="${2:?missing round number}"
 PROMPT="${3:-}"
 
 # Hard wall-clock limit on codex (shell-level, kills the process).
 # Prompt "timebox 3 min" is only advisory inside the LLM — it does NOT stop
 # the process. Without this, a confused codex can hang indefinitely.
-# Override via env: CODEX_TIMEOUT=600 scripts/codex_review.sh ...
+# Override via env: CODEX_TIMEOUT=600 scripts/dev/codex_review.sh ...
 CODEX_TIMEOUT="${CODEX_TIMEOUT:-300}"  # 5 min default
 
 if ! command -v timeout >/dev/null 2>&1; then
@@ -54,7 +52,7 @@ if [ -z "$PROMPT" ]; then
 fi
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
-OUT_DIR="$REPO_ROOT/codex-reviews"
+OUT_DIR="$REPO_ROOT/data/llm_consults/codex-only"
 mkdir -p "$OUT_DIR"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT="$OUT_DIR/PR${PR}-round${ROUND}-${TS}.md"
