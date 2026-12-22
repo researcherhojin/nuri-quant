@@ -20,6 +20,7 @@ Privacy: synthetic ticker TST_*. No broker/PnL.
 from __future__ import annotations
 
 import logging
+import re
 from pathlib import Path
 from unittest.mock import patch
 
@@ -37,6 +38,11 @@ def db_path(tmp_path):
     path = tmp_path / "ec.db"
     init_db(path)
     return path
+
+
+def _chart_text(path: Path) -> str:
+    r"""plotly HTML 본문. stdlib json 엔진은 한글을 `\uXXXX` 로 쓰고 orjson 엔진은 그대로 써서, 풀어서 비교한다."""
+    return re.sub(r"\\u([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), path.read_text())
 
 
 # ════════════════════════════════════════════════════════════
@@ -180,7 +186,7 @@ class TestFearGreedZoneColors:
         """L450-452 (current_value <= 20): 극단적 공포 — dot 색상 #ef5350."""
         self._seed(db_path, 15)
         out = ec.generate_fear_greed_chart(tmp_path, db_path=db_path)
-        body = out.read_text()
+        body = _chart_text(out)
         assert "극단적 공포" in body
 
     def test_fear_zone_orange(self, db_path, tmp_path):
@@ -191,7 +197,7 @@ class TestFearGreedZoneColors:
         """
         self._seed(db_path, 35)
         out = ec.generate_fear_greed_chart(tmp_path, db_path=db_path)
-        body = out.read_text()
+        body = _chart_text(out)
         # status 라벨 표시 (hovertemplate 일부).
         assert "공포" in body
 
@@ -199,7 +205,7 @@ class TestFearGreedZoneColors:
         """L459-461 (60 < cur <= 80): 탐욕 — dot 색상 #66bb6a."""
         self._seed(db_path, 75)
         out = ec.generate_fear_greed_chart(tmp_path, db_path=db_path)
-        body = out.read_text()
+        body = _chart_text(out)
         assert "탐욕" in body
 
     def test_extreme_greed_zone_blue(self, db_path, tmp_path):
@@ -210,7 +216,7 @@ class TestFearGreedZoneColors:
         """
         self._seed(db_path, 90)
         out = ec.generate_fear_greed_chart(tmp_path, db_path=db_path)
-        body = out.read_text()
+        body = _chart_text(out)
         assert "극단적 탐욕" in body
 
 
@@ -396,7 +402,7 @@ class TestPortfolioHeatmapNoViolations:
         out_dir.mkdir()
         result = ec.generate_portfolio_heatmap(out_dir)
         assert result.exists()
-        body = result.read_text()
+        body = _chart_text(result)
         # violations 비어 annotation 미추가 — "위반 종목" 텍스트 없음 (312 False 분기 확인)
         assert "위반 종목" not in body
 
