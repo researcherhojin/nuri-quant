@@ -169,5 +169,6 @@ async def stream_consensus_ticker(ticker: str):
     return StreamingResponse(
         _event_generator(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
+        # no-transform 의 이유는 stream.py 의 헤더 주석 참조 (#2266)
+        headers={"Cache-Control": "no-cache, no-transform", "Connection": "keep-alive", "X-Accel-Buffering": "no"},
     )

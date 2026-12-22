@@ -111,7 +111,8 @@ async def stream():
         _event_generator(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            # no-transform: `next start` 의 gzip 이 작은 이벤트를 버퍼에 잡아 두는 것을 막는다 (#2266)
+            "Cache-Control": "no-cache, no-transform",
             "Connection": "keep-alive",
             "X-Accel-Buffering": "no",
         },
