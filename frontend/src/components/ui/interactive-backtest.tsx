@@ -102,13 +102,14 @@ export function InteractiveBacktest({ initialData, initialMetrics }: Interactive
 
       {(mode === "static" ? initialMetrics : metrics) && (
         <div className="flex gap-3 text-[10px]">
-          <span className={(mode === "static" ? initialMetrics : metrics)!.total_return >= 0 ? "text-emerald-400" : "text-red-400"}>
+          <span className={(mode === "static" ? initialMetrics : metrics)!.total_return > 0 ? "text-emerald-400" : (mode === "static" ? initialMetrics : metrics)!.total_return < 0 ? "text-red-400" : "text-foreground/80"}>
             Return {(mode === "static" ? initialMetrics : metrics)!.total_return > 0 ? "+" : ""}{(mode === "static" ? initialMetrics : metrics)!.total_return}%
           </span>
           <span className="text-zinc-400">Sharpe {(mode === "static" ? initialMetrics : metrics)!.sharpe}</span>
-          <span className="text-red-400">MDD {(mode === "static" ? initialMetrics : metrics)!.max_drawdown}%</span>
+          {/* 낙폭은 손익이 아니다 — 요약 카드의 Max DD 와 같은 중립색 */}
+          <span className="text-foreground/80">MDD {(mode === "static" ? initialMetrics : metrics)!.max_drawdown}%</span>
           <span className="text-zinc-400">Win {((mode === "static" ? initialMetrics : metrics)!.win_rate * 100).toFixed(0)}%</span>
-          <span className={(mode === "static" ? initialMetrics : metrics)!.excess_return >= 0 ? "text-emerald-500" : "text-red-500"}>
+          <span className={(mode === "static" ? initialMetrics : metrics)!.excess_return > 0 ? "text-emerald-500" : (mode === "static" ? initialMetrics : metrics)!.excess_return < 0 ? "text-red-500" : "text-foreground/80"}>
             vs SPY {(mode === "static" ? initialMetrics : metrics)!.excess_return > 0 ? "+" : ""}{(mode === "static" ? initialMetrics : metrics)!.excess_return}%
           </span>
           {mode === "interactive" && isCustom && <span className="text-amber-400 ml-auto">Custom params</span>}

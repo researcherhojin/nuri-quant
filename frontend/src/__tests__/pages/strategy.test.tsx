@@ -176,9 +176,9 @@ describe("StrategyPage", () => {
       expect(screen.getAllByText("NVDA").length).toBeGreaterThanOrEqual(1);
       expect(screen.getAllByText("TSLA").length).toBeGreaterThanOrEqual(1);
       // Check position return values to confirm position section renders
-      expect(screen.getByText("5.2%")).toBeInTheDocument();
+      expect(screen.getByText("+5.2%")).toBeInTheDocument();
       expect(screen.getByText("-2.1%")).toBeInTheDocument();
-      expect(screen.getByText("3.8%")).toBeInTheDocument();
+      expect(screen.getByText("+3.8%")).toBeInTheDocument();
     });
   });
 

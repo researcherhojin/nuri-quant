@@ -32,6 +32,9 @@ function mockResponses(status: unknown, bt: unknown) {
 
 beforeEach(() => cleanup());
 
+/** 손익색 클래스만 뽑는다 — 두 색이 함께 붙는 실수도 잡는다 */
+const signColors = (el: Element | null | undefined) => el?.className.match(/text-(emerald|red|foreground)\S*/g);
+
 describe("StrategyDashboard branch coverage", () => {
   // Covers the ||{}, ||[], ??0, ||0 defensive-default arms (lines 75-84, 139-162, 227-231, 251-252)
   // by OMITTING every optional field. status.allocation undefined -> alloc={}; bt.result undefined -> r={};
@@ -45,9 +48,10 @@ describe("StrategyDashboard branch coverage", () => {
     expect(screen.getByText("0 positions open")).toBeInTheDocument();
     // r.total_days || 0  and  r.regime_changes || 0
     expect(screen.getByText("Backtest — 0 days, 0 regime switches")).toBeInTheDocument();
-    // (r.total_return||0) > 0 false -> "" sign + red-400; value 0.0%
-    const ret = screen.getByText("0.0%", { selector: "p.text-red-400" });
-    expect(ret).toBeInTheDocument();
+    // (r.total_return||0) === 0 -> no sign, neutral color. "0.0%" 는 여러 칸에 나오므로 라벨로 찾는다.
+    const ret = screen.getByText("Return").previousElementSibling;
+    expect(ret?.textContent).toBe("0.0%");
+    expect(signColors(ret)).toEqual(["text-foreground/80"]);
     // Allocation bar: long/short/cash all 0 -> none of the three divs render.
     expect(screen.queryByText(/^Long /)).not.toBeInTheDocument();
     expect(screen.queryByText(/^Short /)).not.toBeInTheDocument();
@@ -64,7 +68,7 @@ describe("StrategyDashboard branch coverage", () => {
   //  - actions.length > 0 + a.reason present (optional-chain truthy arm)
   //  - timing present: avg_forward_30/60/90 > 0 (emerald + "+")
   //  - stress strategy_return > spy_return (emerald) + strategy_return > 0 ("+") + protected true ("✓")
-  //  - positions present: direction "long" (emerald dot) + return_pct > 0 (emerald)
+  //  - positions present: direction "long" (emerald dot) + return_pct > 0 (emerald + "+")
   //  - equity_curve present + length > 0  -> InteractiveBacktest renders, metrics ?? present-value path
   it("renders positive / above-benchmark / truthy arms", async () => {
     mockResponses(
@@ -72,7 +76,7 @@ describe("StrategyDashboard branch coverage", () => {
         regime: { regime: "bull", confidence: 0.82 },
         allocation: { long_pct: 60, short_pct: 25, cash_pct: 15 },
         actions: [{ action: "open_long", ticker: "NVDA", reason: "momentum breakout above 50d MA cross signal" }],
-        positions: { positions: [{ ticker: "NVDA", direction: "long", return_pct: 12.3 }] },
+        positions: { positions: [{ ticker: "NVDA", direction: "long", return_pct: 12.34 }] },
       },
       {
         result: {
@@ -122,8 +126,8 @@ describe("StrategyDashboard branch coverage", () => {
     // stress: strategy_return > spy_return -> emerald, > 0 -> "+", protected -> "✓"
     expect(screen.getByText("+5%", { selector: "span.text-emerald-400" })).toBeInTheDocument();
     expect(screen.getByText("✓")).toBeInTheDocument();
-    // position direction long -> emerald dot; return_pct > 0 -> emerald
-    expect(screen.getByText("12.3%", { selector: "span.text-emerald-400" })).toBeInTheDocument();
+    // position direction long -> emerald dot; return_pct > 0 -> emerald + "+"
+    expect(screen.getByText("+12.3%", { selector: "span.text-emerald-400" })).toBeInTheDocument();
     // equity_curve present -> InteractiveBacktest renders w/ metrics (?? truthy-arm values)
     const ib = screen.getByTestId("interactive-backtest");
     expect(ib).toBeInTheDocument();
@@ -131,11 +135,11 @@ describe("StrategyDashboard branch coverage", () => {
   });
 
   // Covers negative / below-benchmark / falsy arms not hit above:
-  //  - r.total_return <= 0 (red + no "+") -- via -5 (also distinct from 0 default test)
+  //  - r.total_return < 0 (red + no "+")
   //  - r.sharpe <= r.spy_sharpe (foreground/80)
-  //  - timing avg_forward_* <= 0 (red + no "+")
-  //  - stress strategy_return <= spy_return (red) + strategy_return <= 0 (no "+") + protected false ("✗")
-  //  - positions direction != "long" (red dot) + return_pct <= 0 (red)
+  //  - timing avg_forward_* < 0 (red + no "+")
+  //  - stress strategy_return < spy_return (red) + strategy_return < 0 (no "+") + protected false ("✗")
+  //  - positions direction != "long" (red dot) + return_pct < 0 (red)
   it("renders negative / below-benchmark / falsy arms", async () => {
     mockResponses(
       {
@@ -222,8 +226,8 @@ describe("StrategyDashboard branch coverage", () => {
       spy_total_return: 0,
       excess_return: 0,
     });
-    // position return_pct || 0 -> "0.0%" (and 0 is not > 0 -> red text)
-    expect(screen.getByText("0.0%", { selector: "span.text-red-400" })).toBeInTheDocument();
+    // position return_pct || 0 -> "0.0%" in the neutral color
+    expect(screen.getByText("0.0%", { selector: "span.text-foreground\\/80" })).toBeInTheDocument();
   });
 
   // 부호와 손익색은 값을 따라간다. "0.0%" 는 여러 칸에 나오므로 라벨로 칸을 찾는다.
@@ -263,6 +267,61 @@ describe("StrategyDashboard branch coverage", () => {
 
     const value = screen.getByText("Made-up window").nextElementSibling;
     expect(value?.textContent).toBe(text);
-    expect(value?.className.match(/text-(emerald|red|foreground)\S*/g)).toEqual([color]);
+    expect(signColors(value)).toEqual([color]);
+  });
+
+  it.each([
+    { value: 4.2, text: "+4.2%", color: "text-emerald-400" },
+    { value: -4.2, text: "-4.2%", color: "text-red-400" },
+    { value: 0, text: "0.0%", color: "text-foreground/80" },
+  ])("total return and position return $value show as $text in $color", async ({ value, text, color }) => {
+    mockResponses(
+      { positions: { positions: [{ ticker: "FAKE", direction: "long", return_pct: value }] } },
+      { result: { total_return: value } },
+    );
+    render(await StrategyDashboard());
+
+    const total = screen.getByText("Return").previousElementSibling;
+    expect(total?.textContent).toBe(text);
+    expect(signColors(total)).toEqual([color]);
+
+    const position = screen.getByText("FAKE").parentElement?.nextElementSibling;
+    expect(position?.textContent).toBe(text);
+    expect(signColors(position)).toEqual([color]);
+  });
+
+  it.each(["30d", "60d", "90d"])("forward return %s takes its color from the sign, zero is neutral", async (label) => {
+    const cases = [
+      { value: 1.5, text: "+1.5%", color: "text-emerald-400" },
+      { value: -1.5, text: "-1.5%", color: "text-red-400" },
+      { value: 0, text: "0%", color: "text-foreground/80" },
+    ];
+
+    for (const { value, text, color } of cases) {
+      cleanup();
+      // 다른 두 칸은 반대 부호로 채워, 옆 칸 값을 잘못 읽으면 실패하게 한다
+      const timing = { avg_forward_30d: -value || 9, avg_forward_60d: -value || 9, avg_forward_90d: -value || 9 };
+      mockResponses({}, { timing: { ...timing, [`avg_forward_${label}`]: value, pct_to_bull: 0.5, pct_to_bear: 0.5 } });
+      render(await StrategyDashboard());
+
+      const cell = screen.getByText(label).previousElementSibling;
+      expect(cell?.textContent).toBe(text);
+      expect(signColors(cell)).toEqual([color]);
+    }
+  });
+
+  // 부호 = 전략 자체 수익률, 색 = SPY 대비 우열. 둘은 서로 다를 수 있다.
+  it.each([
+    { strategy: 2, spy: 5, text: "+2%", color: "text-red-400" },
+    { strategy: -2, spy: -5, text: "-2%", color: "text-emerald-400" },
+    { strategy: 0, spy: -5, text: "0%", color: "text-emerald-400" },
+    { strategy: -5, spy: -5, text: "-5%", color: "text-foreground/80" },
+  ])("stress strategy $strategy vs SPY $spy shows as $text in $color", async ({ strategy, spy, text, color }) => {
+    mockResponses({}, { stress: [{ name: "Made-up window", spy_return: spy, strategy_return: strategy, protected: true }] });
+    render(await StrategyDashboard());
+
+    const value = screen.getByText("Made-up window").nextElementSibling?.nextElementSibling;
+    expect(value?.textContent).toBe(text);
+    expect(signColors(value)).toEqual([color]);
   });
 });

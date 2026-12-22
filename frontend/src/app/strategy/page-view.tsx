@@ -62,6 +62,11 @@ interface BacktestData {
   stress?: StressRow[];
 }
 
+/** 손익색: 양수 초록, 음수 빨강, 0 은 이익도 손실도 아니므로 중립색 */
+function signColor(value: number): string {
+  return value > 0 ? "text-emerald-400" : value < 0 ? "text-red-400" : "text-foreground/80";
+}
+
 export async function StrategyDashboard() {
   let status: StrategyStatus;
   let bt: BacktestData;
@@ -145,7 +150,7 @@ export async function StrategyDashboard() {
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center mb-4">
               <div>
-                <p className={`text-lg font-bold ${(r.total_return || 0) > 0 ? "text-emerald-400" : "text-red-400"}`}>
+                <p className={`text-lg font-bold ${signColor(r.total_return || 0)}`}>
                   {(r.total_return || 0) > 0 ? "+" : ""}{(r.total_return || 0).toFixed(1)}%
                 </p>
                 <p className="text-[10px] text-faint">Return</p>
@@ -176,19 +181,19 @@ export async function StrategyDashboard() {
                 <p className="text-[10px] text-muted-foreground mb-2">If entered now ({t.current_regime}):</p>
                 <div className="flex items-center gap-4 text-sm">
                   <div className="text-center">
-                    <span className={`font-medium ${t.avg_forward_30d > 0 ? "text-emerald-400" : "text-red-400"}`}>
+                    <span className={`font-medium ${signColor(t.avg_forward_30d)}`}>
                       {t.avg_forward_30d > 0 ? "+" : ""}{t.avg_forward_30d}%
                     </span>
                     <p className="text-[10px] text-faint">30d</p>
                   </div>
                   <div className="text-center">
-                    <span className={`font-medium ${t.avg_forward_60d > 0 ? "text-emerald-400" : "text-red-400"}`}>
+                    <span className={`font-medium ${signColor(t.avg_forward_60d)}`}>
                       {t.avg_forward_60d > 0 ? "+" : ""}{t.avg_forward_60d}%
                     </span>
                     <p className="text-[10px] text-faint">60d</p>
                   </div>
                   <div className="text-center">
-                    <span className={`font-medium ${t.avg_forward_90d > 0 ? "text-emerald-400" : "text-red-400"}`}>
+                    <span className={`font-medium ${signColor(t.avg_forward_90d)}`}>
                       {t.avg_forward_90d > 0 ? "+" : ""}{t.avg_forward_90d}%
                     </span>
                     <p className="text-[10px] text-faint">90d</p>
@@ -211,10 +216,11 @@ export async function StrategyDashboard() {
                 <div key={s.name} className="flex items-center justify-between text-xs">
                   <span className="text-muted-foreground w-28 truncate">{s.name}</span>
                   {/* 위기 구간이라도 SPY 수익률은 계산값이라 양수일 수 있다 — 부호와 색은 값을 따른다 */}
-                  <span className={`w-14 text-right ${s.spy_return > 0 ? "text-emerald-400" : s.spy_return < 0 ? "text-red-400" : "text-foreground/80"}`}>
+                  <span className={`w-14 text-right ${signColor(s.spy_return)}`}>
                     {s.spy_return > 0 ? "+" : ""}{s.spy_return}%
                   </span>
-                  <span className={`w-14 text-right font-medium ${s.strategy_return > s.spy_return ? "text-emerald-400" : "text-red-400"}`}>
+                  {/* 부호는 전략 자체 수익률, 색은 SPY 대비 우열 (동률은 중립) */}
+                  <span className={`w-14 text-right font-medium ${signColor(s.strategy_return - s.spy_return)}`}>
                     {s.strategy_return > 0 ? "+" : ""}{s.strategy_return}%
                   </span>
                   <span className="text-[10px] w-8 text-right">{s.protected ? "✓" : "✗"}</span>
@@ -239,7 +245,7 @@ export async function StrategyDashboard() {
                 win_rate: bt.result.win_rate ?? 0,
                 spy_total_return: bt.result.spy_total_return ?? 0,
                 excess_return: bt.result.excess_return ?? 0,
-                // `: undefined` arm below is dead — line-221 guard `bt.result?.equity_curve` already proved bt.result truthy
+                // `: undefined` arm below is dead — the enclosing `bt.result?.equity_curve` guard already proved bt.result truthy
               } satisfies BacktestMetrics : /* v8 ignore next */ undefined}
             />
           </CardContent>
@@ -258,8 +264,8 @@ export async function StrategyDashboard() {
                     <span className={`size-1.5 rounded-full ${p.direction === "long" ? "bg-emerald-500" : "bg-red-500"}`} />
                     <span className="font-medium">{p.ticker}</span>
                   </div>
-                  <span className={`${(p.return_pct || 0) > 0 ? "text-emerald-400" : "text-red-400"}`}>
-                    {(p.return_pct || 0).toFixed(1)}%
+                  <span className={signColor(p.return_pct || 0)}>
+                    {formatPct(p.return_pct || 0)}
                   </span>
                 </div>
               ))}

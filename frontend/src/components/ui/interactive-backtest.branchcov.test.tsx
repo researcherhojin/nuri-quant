@@ -62,29 +62,35 @@ describe("InteractiveBacktest branch coverage", () => {
     InteractiveBacktest = mod.InteractiveBacktest;
   });
 
-  // ── TARGET branches: metric sign cond-expr false arms (L101/102/107/108) ──
+  // ── TARGET branches: metric sign and color arms ──
   it("renders red classes and no '+' prefix when returns are negative", () => {
-    const { container } = render(
-      <InteractiveBacktest initialData={mockEquity} initialMetrics={negMetrics} />,
-    );
+    render(<InteractiveBacktest initialData={mockEquity} initialMetrics={negMetrics} />);
 
-    const html = container.innerHTML;
-    expect(html).toContain("text-red-400"); // L101 false arm
-    expect(html).toContain("text-red-500"); // L107 false arm
-    expect(screen.getByText(/Return -8\.4%/)).toBeInTheDocument(); // L102 false arm ("")
-    expect(screen.getByText(/vs SPY -3\.2%/)).toBeInTheDocument(); // L108 false arm ("")
+    expect(screen.getByText("Return -8.4%").className).toBe("text-red-400");
+    expect(screen.getByText(/^vs SPY -3\.2%$/).className).toBe("text-red-500");
   });
 
   it("renders emerald classes and '+' prefix when returns are positive", () => {
-    const { container } = render(
-      <InteractiveBacktest initialData={mockEquity} initialMetrics={posMetrics} />,
+    render(<InteractiveBacktest initialData={mockEquity} initialMetrics={posMetrics} />);
+
+    expect(screen.getByText("Return +24.5%").className).toBe("text-emerald-400");
+    expect(screen.getByText(/^vs SPY \+9\.3%$/).className).toBe("text-emerald-500");
+  });
+
+  it("renders zero returns without a sign in the neutral color", () => {
+    render(
+      <InteractiveBacktest initialData={mockEquity} initialMetrics={{ ...posMetrics, total_return: 0, excess_return: 0 }} />,
     );
 
-    const html = container.innerHTML;
-    expect(html).toContain("text-emerald-400"); // L101 true arm
-    expect(html).toContain("text-emerald-500"); // L107 true arm
-    expect(screen.getByText(/Return \+24\.5%/)).toBeInTheDocument(); // L102 true arm ("+")
-    expect(screen.getByText(/vs SPY \+9\.3%/)).toBeInTheDocument(); // L108 true arm ("+")
+    expect(screen.getByText("Return 0%").className).toBe("text-foreground/80");
+    expect(screen.getByText("vs SPY 0%").className).toBe("text-foreground/80");
+  });
+
+  // 낙폭은 손익이 아니다 — Strategy 요약 카드의 Max DD 와 같은 중립색
+  it.each([-12.3, 0, 2.5])("renders MDD %s in the neutral color", (drawdown) => {
+    render(<InteractiveBacktest initialData={mockEquity} initialMetrics={{ ...posMetrics, max_drawdown: drawdown }} />);
+
+    expect(screen.getByText(`MDD ${drawdown}%`).className).toBe("text-foreground/80");
   });
 
   // ── chart / static-mode defaults ──
@@ -129,7 +135,7 @@ describe("InteractiveBacktest branch coverage", () => {
   // ── runBacktest happy path: ok + equity.length>0 (L57 true, L59 true) ──
   it("shows 'Custom params' after a successful backtest run", async () => {
     const updatedEquity = mockEquity.map((p) => ({ ...p, strategy: p.strategy + 5 }));
-    const updatedMetrics = { ...posMetrics, total_return: 30.0, excess_return: 14.8 };
+    const updatedMetrics = { ...posMetrics, total_return: -30.5, excess_return: 0 };
     vi.mocked(global.fetch).mockResolvedValueOnce({
       ok: true,
       json: async () => ({ equity: updatedEquity, metrics: updatedMetrics }),
@@ -145,7 +151,9 @@ describe("InteractiveBacktest branch coverage", () => {
     });
 
     await waitFor(() => expect(screen.getByText("Custom params")).toBeInTheDocument());
-    expect(screen.getByText(/Return \+30/)).toBeInTheDocument();
+    // 부호·색은 초기 지표(양수)가 아니라 새로 받은 지표를 따른다
+    expect(screen.getByText("Return -30.5%").className).toBe("text-red-400");
+    expect(screen.getByText("vs SPY 0%").className).toBe("text-foreground/80");
     expect(mockReplace).toHaveBeenCalledWith("/strategy?sma=50&lb=3Y&sl=-7&tp=20");
   });
 
