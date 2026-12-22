@@ -5,7 +5,7 @@ SEC 10-K/10-Q 핵심 지표 파서 — edgartools 기반.
 (edgartools EntityFilings/EntityFiling stub 부재, pandas dict[Hashable]
 indexing — runtime 정상.)
 
-최신 10-K에서 매출, 순이익, 총자산, 부채, 현금을 추출.
+재무제표가 있는 최신 10-K(10-K/A 포함)에서 매출, 순이익, 총자산, 부채, 현금을 추출.
 US 대형주만 (SEC EDGAR CIK 필요).
 
 사용법:
@@ -47,6 +47,18 @@ _EXACT_CONCEPTS = {
     "total_liabilities": "us-gaap_Liabilities",
     "cash": "us-gaap_CashAndCashEquivalentsAtCarryingValue",
 }
+
+# 재무제표를 실은 공시에는 반드시 있는 연결 총계
+_BALANCE_TOTALS = ("us-gaap:Assets", "us-gaap:LiabilitiesAndStockholdersEquity")
+
+
+def _has_statements(financials) -> bool:
+    """재무제표가 실린 공시인가. 표 객체의 유무로는 알 수 없다 — 수정 공시에는 수치 없이 제표 틀만 남기도 한다."""
+    if financials is None:  # XBRL 이 없는 공시
+        return False
+    facts = financials.xb.facts.query().to_dataframe()
+    filed = ~facts["is_dimensioned"].astype(bool) & facts["numeric_value"].notna()
+    return bool((filed & facts["concept"].isin(_BALANCE_TOTALS)).any())
 
 
 def _filed_annual_values(xbrl, period_end: str) -> dict[str, set[float]]:
@@ -108,53 +120,62 @@ def _net_income(face: dict[str, float]) -> float | None:
 
 
 def _extract_figures(financials, period_end: str, ticker: str) -> dict[str, float]:
-    """최신 회계연도 연결 재무 지표. 확정할 수 없는 값은 키를 넣지 않는다 (NaN · 추정치 금지)."""
+    """최신 회계연도 연결 재무 지표. 확정할 수 없는 값은 키를 넣지 않는다 (NaN · 추정치 금지).
+
+    제표를 읽다 실패해 지표가 하나도 남지 않으면 그 예외를 올린다.
+    """
     filed = _filed_annual_values(financials.xb, period_end)
     faces: dict[str, dict[str, float]] = {"income_statement": {}, "balance_sheet": {}}
+    error: Exception | None = None
     for name in faces:
         try:
-            faces[name] = _face_values(getattr(financials, name)(), filed, period_end)
+            statement = getattr(financials, name)()
+            if statement is not None:
+                faces[name] = _face_values(statement, filed, period_end)
         except Exception as e:
-            logger.debug(f"{ticker} {name}: {e}")
+            logger.warning(f"{ticker} {name}: {e}")
+            error = e
 
     income = faces["income_statement"]
     figures = {"revenue": _revenue(income, filed), "net_income": _net_income(income)}
     figures |= {field: (income | faces["balance_sheet"]).get(concept) for field, concept in _EXACT_CONCEPTS.items()}
-    return {field: value for field, value in figures.items() if value is not None}
+    figures = {field: value for field, value in figures.items() if value is not None}
+    if error and not figures:
+        raise error
+    return figures
 
 
 def parse_10k(ticker: str) -> dict | None:
-    """최신 10-K에서 핵심 재무 지표 추출."""
+    """재무제표가 있는 최신 10-K(10-K/A 포함)의 핵심 재무 지표. None 은 SEC 에 10-K 가 없다는 뜻뿐이다.
+
+    조회 · 파싱 실패는 예외로 올린다. 더 오래된 공시로 넘어가면 실패가 옛 수치로 가려진다.
+    """
     from edgar.entity import Company
     from edgar.settings import set_identity
 
     set_identity(EDGAR_IDENTITY)
 
-    try:
-        company = Company(ticker)
-        filings = company.get_filings(form="10-K")
-        if not filings or len(filings) == 0:
-            return None
-
-        latest = filings[0]
-        obj = latest.obj()
-        filing_date = str(latest.filing_date)
-
-        result: dict = {
-            "ticker": ticker,
-            "filing_date": filing_date,
-            "form": "10-K",
-        }
-
-        result.update(_extract_figures(obj.financials, str(latest.period_of_report), ticker))
-
-        if len(result) > 3:  # ticker + filing_date + form + 최소 1개 지표
-            return result
+    filings = Company(ticker).get_filings(form="10-K")
+    if not filings or len(filings) == 0:
         return None
 
-    except Exception as e:
-        logger.debug(f"{ticker}: 10-K 파싱 실패 — {e}")
-        return None
+    # 지난 회계연도의 수정 공시가 더 늦게 나올 수 있어 제출일보다 회계기간이 먼저다
+    for filing in sorted(filings, key=lambda f: (f.report_date or "", str(f.filing_date)), reverse=True):
+        financials = filing.obj().financials if filing.is_xbrl else None
+        if _has_statements(financials):
+            return {
+                "ticker": ticker,
+                "filing_date": str(filing.filing_date),
+                "form": "10-K",
+                **_extract_figures(financials, str(filing.period_of_report), ticker),
+            }
+        if not filing.form.endswith("/A"):
+            break  # 원본에는 제표가 있어야 한다 — 없는 것이 아니라 읽지 못한 것이라 전년도로 넘어가지 않는다
+    raise LookupError("10-K 는 있으나 읽을 수 있는 재무제표 수치가 없음")
+
+
+def _sample(tickers: list[str]) -> str:
+    return (", ".join(tickers[:5]) + (f" 외 {len(tickers) - 5}개" if len(tickers) > 5 else "")) or "없음"
 
 
 def collect_filings(tickers: list[str] | None = None) -> list[dict]:
@@ -165,26 +186,32 @@ def collect_filings(tickers: list[str] | None = None) -> list[dict]:
         tickers = [t for t in get_tickers() if not t.endswith(".KS")]  # US only
 
     results = []
+    missing: list[str] = []
     failed: list[str] = []
     iterator = tqdm(tickers, desc="  10-K filings", unit="tk", disable=len(tickers) < 20)
     for ticker in iterator:
-        result = parse_10k(ticker)
+        try:
+            result = parse_10k(ticker)
+        except Exception as e:
+            logger.warning(f"  {ticker}: 10-K 조회 실패 — {e}")
+            failed.append(ticker)
+            continue
         if result:
             results.append(result)
             if len(tickers) < 20:
                 rev, ni = (f"${result[k] / 1e9:.1f}B" if k in result else "—" for k in ("revenue", "net_income"))
                 logger.info(f"  {ticker}: Rev {rev}, NI {ni} ({result['filing_date']})")
         else:
-            failed.append(ticker)
+            missing.append(ticker)
 
     if len(tickers) >= 20:
-        sample = ", ".join(failed[:5]) + (f" 외 {len(failed) - 5}개" if len(failed) > 5 else "")
         logger.info(
-            "📊 SEC 10-K: ✅ %d 파싱 / ❌ %d 미발견 (%.1f%%) — failed: %s",
+            "📊 SEC 10-K: ✅ %d 파싱 / ❌ %d 미발견 / ⚠️ %d 실패 — 미발견: %s · 실패: %s",
             len(results),
+            len(missing),
             len(failed),
-            len(results) / len(tickers) * 100,
-            sample or "없음",
+            _sample(missing),
+            _sample(failed),
         )
 
     return results
@@ -192,7 +219,7 @@ def collect_filings(tickers: list[str] | None = None) -> list[dict]:
 
 def print_filings(results: list[dict]) -> None:
     if not results:
-        print("10-K 데이터 없음")
+        print("표시할 10-K 데이터 없음")
         return
 
     print(f"\n{'=' * 75}")
@@ -211,7 +238,7 @@ def print_filings(results: list[dict]) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """CLI: `--ticker T` 면 그 종목의 최신 10-K, 없으면 보유 전체 (#1642: runpy 없이 테스트할 수 있게 분리)."""
+    """CLI: `--ticker T` 면 그 종목의 최신 10-K (조회 실패면 1), 없으면 보유 전체 (#1642: runpy 없이 테스트할 수 있게 분리)."""
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     parser = argparse.ArgumentParser(description="SEC 10-K Parser")
@@ -219,7 +246,11 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.ticker:
-        result = parse_10k(args.ticker)
+        try:
+            result = parse_10k(args.ticker)
+        except Exception as e:
+            print(f"{args.ticker}: 10-K 조회 실패 — {e}")
+            return 1
         if result:
             print_filings([result])
         else:

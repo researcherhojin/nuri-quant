@@ -61,12 +61,29 @@ def _facts(rows, periods) -> list[dict]:
     ]
 
 
-def make_company(income=None, balance=None, notes=(), income_periods=(FY,), balance_periods=(YEAR_END,)):
-    """최신 10-K 한 건을 가진 `Company` stub.
+def make_filing(
+    income=None,
+    balance=None,
+    notes=(),
+    income_periods=(FY,),
+    balance_periods=(YEAR_END,),
+    *,
+    form="10-K",
+    filed="2026-02-15",
+    period=FY_END,
+    is_xbrl=True,
+    has_statements=None,
+):
+    """연차 공시 한 건.
 
     제표에 행 목록 대신 예외를 주면 조회 시 그 예외가 난다. `notes` 는 본문 표에 없는 연간 팩트 행.
+    제표를 주면 부채·자본 총계 팩트가 딸린다. `has_statements=False` 는 수치 없이 제표 틀만 있는 수정 공시.
     """
-    facts = _facts(notes, (FY,))
+    facts = _facts([row("dei_EntityPublicFloat", 5.0), *notes], (FY,))
+    if has_statements is None:
+        has_statements = income is not None or balance is not None
+    if has_statements:
+        facts += _facts([row("us-gaap_LiabilitiesAndStockholdersEquity", 1.0)], (YEAR_END,))
     statements = {}
     for name, rows, periods in (
         ("income_statement", income, income_periods),
@@ -88,5 +105,16 @@ def make_company(income=None, balance=None, notes=(), income_periods=(FY,), bala
         balance_sheet=lambda: statements["balance_sheet"],
     )
     report = SimpleNamespace(financials=financials, **statements)
-    filing = SimpleNamespace(filing_date="2026-02-15", period_of_report=FY_END, obj=lambda: report)
-    return MagicMock(get_filings=MagicMock(return_value=[filing]))
+    return SimpleNamespace(
+        form=form,
+        filing_date=filed,
+        report_date=period,
+        period_of_report=period,
+        is_xbrl=is_xbrl,
+        obj=MagicMock(return_value=report),
+    )
+
+
+def make_company(*filings, **statements):
+    """`filings` 를 SEC 목록 순서대로 가진 `Company` stub. 없으면 `statements` 로 만든 10-K 한 건."""
+    return MagicMock(get_filings=MagicMock(return_value=list(filings) or [make_filing(**statements)]))
