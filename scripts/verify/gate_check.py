@@ -1,8 +1,8 @@
 """Gate 검증 스크립트 — Makefile에서 단계 실행 전 호출.
 
 사용법:
-    python scripts/gate_check.py validate   # validate 단계 게이트 확인
-    python scripts/gate_check.py recommend  # recommend 단계 게이트 확인
+    python scripts/verify/gate_check.py validate   # validate 단계 게이트 확인
+    python scripts/verify/gate_check.py recommend  # recommend 단계 게이트 확인
 
 종료 코드:
     0 = READY (실행 진행)
@@ -19,7 +19,7 @@ from nuri.trading.engine.gate import check_gate, print_gate
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: python scripts/gate_check.py <phase>")
+        print("Usage: python scripts/verify/gate_check.py <phase>")
         print("  phase: collect, validate, regime, recommend")
         sys.exit(1)
 

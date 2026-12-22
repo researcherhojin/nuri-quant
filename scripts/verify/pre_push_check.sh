@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/pre_push_check.sh — Sanity check before pushing.
+# scripts/verify/pre_push_check.sh — Sanity check before pushing.
 #
 # Catches the failure modes that hit this session:
 # 1. Drift between working tree and committed state
@@ -8,9 +8,9 @@
 # 4. Massive uncommitted file count (>20 = high drift risk)
 #
 # Usage:
-#   bash scripts/pre_push_check.sh           # full check (106s)
-#   bash scripts/pre_push_check.sh --quick   # skip full test run (6s)
-#   bash scripts/pre_push_check.sh --skip-tests   # lint + drift only
+#   bash scripts/verify/pre_push_check.sh           # full check (106s)
+#   bash scripts/verify/pre_push_check.sh --quick   # skip full test run (6s)
+#   bash scripts/verify/pre_push_check.sh --skip-tests   # lint + drift only
 
 set -euo pipefail
 

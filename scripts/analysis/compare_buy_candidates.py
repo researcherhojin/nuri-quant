@@ -1,8 +1,8 @@
 """BUY candidate backtracking — Session N에서 emit한 후보의 baseline vs 현재 가격 비교.
 
 Usage:
-    .venv/bin/python scripts/compare_buy_candidates.py --session 8
-    .venv/bin/python scripts/compare_buy_candidates.py --session 8 --as-of 2026-05-01
+    .venv/bin/python scripts/analysis/compare_buy_candidates.py --session 8
+    .venv/bin/python scripts/analysis/compare_buy_candidates.py --session 8 --as-of 2026-05-01
 
 생성: ledger 갱신 (`baseline → t+1d/t+5d` 비교 row 추가) + 콘솔 출력 정렬 표.
 근거: docs/STRATEGY.md §5.10 — Phase 1 emit 정확성 검증 데이터로 활용.

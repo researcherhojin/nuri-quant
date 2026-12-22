@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""scripts/check_drift.py — Analyze working tree drift vs current branch.
+"""scripts/verify/check_drift.py — Analyze working tree drift vs current branch.
 
 Background: this session lost ~30 minutes to "drift bugs" — a config or
 source file modified in working tree but not committed, causing local
@@ -18,9 +18,9 @@ This script catches such drift by:
 3. Warning if a committed file depends on an uncommitted file (= CI fails).
 
 Usage:
-    python scripts/check_drift.py                # report drift
-    python scripts/check_drift.py --strict       # exit 1 if any drift risk
-    python scripts/check_drift.py --silent       # only show summary line
+    python scripts/verify/check_drift.py                # report drift
+    python scripts/verify/check_drift.py --strict       # exit 1 if any drift risk
+    python scripts/verify/check_drift.py --silent       # only show summary line
 """
 from __future__ import annotations
 
