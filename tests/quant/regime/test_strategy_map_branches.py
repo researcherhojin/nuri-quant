@@ -136,7 +136,7 @@ class TestAnalyzeSignalByRegimeFullPath:
         monkeypatch.setattr(sm, "_find_latest_csv", lambda name: csv_path)
         monkeypatch.setattr(sm, "_load_spy_series", lambda db_path=None: spy_df)
         monkeypatch.setattr(sm, "compute_dynamic_thresholds", lambda db_path: {})
-        monkeypatch.setattr(sm, "_get_vix", lambda date=None, db_path=None: 18.0)
+        monkeypatch.setattr(sm, "_load_vix_asof", lambda db_path=None: lambda date: 18.0)
         monkeypatch.setattr(sm, "_classify_single", lambda *a, **kw: ("bull", "low"))
 
         result = sm.analyze_signal_by_regime(db_path=tmp_path / "fake.db")
@@ -223,3 +223,95 @@ class TestGetRealAccountsActionsCI:
         assert "long_term" not in result
         assert "shell" not in result
         assert "shell" not in result
+
+
+class TestAnalyzeSignalByRegimeReadsVixOnce:
+    """SPY 거래일마다 `_get_vix` 로 DB 연결을 열던 루프 (#2273) — 한 번 읽고, 값은 날짜별 조회와 같아야 한다."""
+
+    @staticmethod
+    def _seed(tmp_path, spy_days: int, vix: dict[int, float | None]):
+        """SPY 거래일 spy_days 개와 {거래일 번호: 값} VIX, SPY 날짜마다 거래 1건짜리 결과 CSV."""
+        import pandas as pd
+
+        from nuri.core.db import get_db, init_db
+
+        db = tmp_path / f"vix_once_{spy_days}.db"
+        init_db(db)
+        days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2024-01-01", periods=spy_days)]
+        with get_db(db) as conn:
+            for i, d in enumerate(days):
+                price = 400 + i * 0.5
+                conn.execute(
+                    "INSERT INTO prices (ticker, date, open, high, low, close, volume) VALUES ('SPY', ?, ?, ?, ?, ?, 1)",
+                    (d, price, price, price, price),
+                )
+            for i, value in vix.items():
+                conn.execute("INSERT INTO macro (indicator, date, value) VALUES ('vix', ?, ?)", (days[i], value))
+        csv = tmp_path / f"signal_results_{spy_days}.csv"
+        pd.DataFrame({"signal_id": "rsi_oversold", "entry_date": days, "return_pct": 1.0}).to_csv(csv, index=False)
+        return db, csv, days
+
+    def test_vix_reads_do_not_grow_with_spy_days(self, tmp_path, monkeypatch):
+        from nuri.quant.regime import classifier as cl
+        from nuri.quant.regime import strategy_map as sm
+
+        reads: list[str] = []
+        for name in ("query", "query_df"):
+            original = getattr(cl, name)
+
+            def counted(sql, *args, _original=original, **kwargs):
+                if "indicator = 'vix'" in sql:
+                    reads.append(sql)
+                return _original(sql, *args, **kwargs)
+
+            monkeypatch.setattr(cl, name, counted)
+
+        for spy_days in (210, 260):
+            db, csv, _ = self._seed(tmp_path, spy_days, dict.fromkeys(range(spy_days), 18.0))
+            reads.clear()
+            assert not sm.analyze_signal_by_regime(db_path=db, results_csv=csv).empty
+            # 임계값 계산 1회 + 라벨링용 시계열 1회
+            assert len(reads) == 2, f"SPY {spy_days}일에 VIX 조회 {len(reads)}회"
+
+    def test_vix_per_day_matches_the_single_date_lookup(self, tmp_path, monkeypatch):
+        """VIX 시작 전·공백·NULL·임계값과 같은 값 — 모두 `_get_vix(date)` 와 같은 값(NULL 은 NaN 이 아니라 None)."""
+        from nuri.quant.regime import classifier as cl
+        from nuri.quant.regime import strategy_map as sm
+
+        # SMA200 이 생기는 199번째 날부터 라벨이 붙는다. 199~204: VIX 없음, 215~219: 공백, 225: NULL
+        values = [17.0, 18.0, 19.0, 25.0, 30.0, 30.01]
+        vix: dict[int, float | None] = {i: values[i % 6] for i in range(205, 260) if not 215 <= i < 220}
+        vix[225] = None
+        db, csv, days = self._seed(tmp_path, 260, vix)
+        threshold = cl.compute_dynamic_thresholds(db)["vix_threshold"]
+        assert threshold in vix.values()
+
+        used: list[float | None] = []
+
+        def spy_classify(close, sma50, sma200, vix, bb_width, thresholds):
+            used.append(vix)
+            return cl._classify_single(close, sma50, sma200, vix, bb_width, thresholds)
+
+        monkeypatch.setattr(sm, "_classify_single", spy_classify)
+        assert not sm.analyze_signal_by_regime(db_path=db, results_csv=csv).empty
+
+        assert used == [cl._get_vix(date=d, db_path=db) for d in days[199:]]
+        assert used[0] is None and used[225 - 199] is None
+        assert used[217 - 199] == vix[214]
+
+    def test_failed_vix_read_propagates(self, tmp_path, monkeypatch):
+        """조회 실패를 'VIX 없음' 으로 바꾸지 않는다 — 호출자가 레짐 컨텍스트 없음으로 처리한다."""
+        import pytest
+
+        from nuri.core.db import OperationalError
+        from nuri.quant.regime import classifier as cl
+        from nuri.quant.regime import strategy_map as sm
+
+        db, csv, _ = self._seed(tmp_path, 210, {})
+
+        def locked(*args, **kwargs):
+            raise OperationalError("database is locked")
+
+        monkeypatch.setattr(cl, "query", locked)
+        with pytest.raises(OperationalError, match="locked"):
+            sm.analyze_signal_by_regime(db_path=db, results_csv=csv)

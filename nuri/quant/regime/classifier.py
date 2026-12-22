@@ -11,6 +11,8 @@ D-1: 시장 레짐 분류기 — Bull/Bear/Sideways x High/Low Volatility.
 
 import argparse
 import logging
+from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -156,6 +158,23 @@ def _get_vix(date: str | None = None, db_path=None) -> float | None:
         db_path=db_path,
     )
     return rows[0]["value"] if rows else None
+
+
+def _load_vix_asof(db_path=None) -> Callable[[str], float | None]:
+    """VIX 전체를 한 번 읽고 `_get_vix(date)` 와 같은 값을 주는 조회 함수를 돌려준다.
+
+    날짜마다 `_get_vix` 를 부르면 그때마다 DB 연결을 새로 연다 (#2273). `query_df` 를 쓰지 않는다 —
+    NULL 이 NaN 으로 바뀌면 `vix is not None` 을 통과해 BB 폭 폴백 대신 "high" 로 분류된다.
+    """
+    rows = query("SELECT date, value FROM macro WHERE indicator = 'vix' ORDER BY date", db_path=db_path)
+    dates = [r["date"] for r in rows]
+
+    def asof(date: str) -> float | None:
+        # date 이하의 마지막 행. 그 행이 NULL 이면 더 과거 값으로 메우지 않고 None
+        idx = bisect_right(dates, date)
+        return rows[idx - 1]["value"] if idx else None
+
+    return asof
 
 
 def _get_fear_greed(date: str | None = None, db_path=None) -> float | None:
