@@ -107,7 +107,34 @@ describe("ClientTable", () => {
     ]} />);
 
     const winRates = screen.getAllByRole("row").slice(1).map((row) => [2, 3].map((i) => row.children[i].textContent));
-    expect(winRates).toEqual([["+50.0%", "+47.3%"], ["0.0%", "+100.0%"], ["—", "—"]]);
+    expect(winRates).toEqual([["50.0%", "47.3%"], ["0.0%", "100.0%"], ["—", "—"]]);
+  });
+
+  // 승률은 수익률이 아니다: 부호와 손익색은 수익률·승률 차이에만 쓴다
+  it.each([
+    { ratio: 0.55, text: "55.0%" },
+    { ratio: 0.3, text: "30.0%" },
+    { ratio: 0, text: "0.0%" },
+    { ratio: 1, text: "100.0%" },
+  ])("absolute win rate $ratio shows as $text without a sign or gain/loss color", ({ ratio, text }) => {
+    const { unmount } = render(<ClientTable variant="scorecard" data={[
+      { signal_id: "rsi_oversold", total_trades: 50, win_rate: ratio, profit_factor: 1.5, avg_return: 3.2 },
+    ]} />);
+
+    const scorecard = screen.getAllByRole("cell");
+    const winRates = [scorecard[2]];
+    expect(scorecard[4].textContent).toBe("+3.2%");
+    expect(scorecard[4].firstElementChild).toHaveClass("text-emerald-400");
+    unmount();
+
+    render(<ClientTable variant="drift" data={[
+      { signal_id: "rsi_oversold", status: "improving", all_time_wr: ratio, recent_wr: ratio, drift_pct: 8.4, all_time_excess: 2.1 },
+    ]} />);
+    winRates.push(...screen.getAllByRole("cell").slice(2, 4));
+
+    expect(winRates.map((c) => c.textContent)).toEqual([text, text, text]);
+
+    for (const cell of winRates) expect(cell.innerHTML).not.toMatch(/emerald|green|red/);
   });
 
   // drift_pct 단위: 기준선 있는 스냅샷 %p · 옛 스냅샷 % · 기준선 없는 판정 보류는 측정값 없음
