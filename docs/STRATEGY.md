@@ -594,7 +594,7 @@ In this project, an LLM (Claude Code) is the main development tool. LLMs have pa
 
 | Layer | Role | Implementation |
 |--------|------|------|
-| **Context Files** | Project rules | Root `CLAUDE.md` + 13 scoped + `AGENTS.md` + `docs/STRATEGY.md` |
+| **Context Files** | Project rules | Root `CLAUDE.md` + 18 scoped + `AGENTS.md` + `docs/STRATEGY.md` |
 | **MCP Servers** | External tool connections | Local `nuri-read` registration (stdio · engine-enforced `readonly=True` on every query · ALLOWED columns only, #1306). Raw SQLite is a per-machine opt-in because arbitrary SQL reaches portfolio/trades (§4.4 Tier 2). |
 | **Skill Files** | Repeated tasks | `scripts/deploy/deploy_remote.sh`, `scripts/verify/verify.py`, `scripts/db/migrate.py` |
 | **Mechanical Enforcement** | System enforcement | ruff · main-ci-cd.yml · pr-discipline.yml · `make verify-*` · `scripts/verify/gate_check.py` (Makefile stage gate) |
@@ -610,7 +610,7 @@ In this project, an LLM (Claude Code) is the main development tool. LLMs have pa
 | Config drift | Centralized in `config/*.yaml` | No hardcoding |
 | Number drift | Exhaustive `grep -ri` | State numbers explicitly in commit messages |
 
-**Context Files design**: one giant file ✕ → scoped per directory ✓ (root + 13). Information that can be inferred from the code ✕ → only the "why" of decisions. `CLAUDE.md` points to `STRATEGY.md` as an on-demand load target.
+**Context Files design**: one giant file ✕ → scoped per directory ✓ (root + 18). Information that can be inferred from the code ✕ → only the "why" of decisions. `CLAUDE.md` points to `STRATEGY.md` as an on-demand load target.
 
 ### 5.8 Harness principles summary (reflects #272 of 2026-04-14; 7 principles)
 

@@ -61,7 +61,7 @@ flowchart LR
 
 | # | 단계 | 실행 주체 | 읽는 것 | 쓰는 것 |
 |---|------|---------|-------|--------|
-| 1 | **Collect** | collector job. 주기는 장중 5분 간격부터 주 1회까지 ([일일 스케줄](#일일-스케줄)) | 외부 API; 보유 ticker 용 `portfolio`; `prices` (`technical` 용); 직전 `ark` 보유 내역 | `prices`, `signals`, `fundamentals`, `macro`, `macro_events`, `news`, `events`, `analyst_ratings`, `earnings_surprises`, `insider_trades`, `superinvestors`, `estimates`, `ark`, `ark_source_dates`, `etf_flows`, `institutional_flows` |
+| 1 | **Collect** | collector job. 주기는 장중 5분 간격부터 주 1회까지 ([일일 스케줄](#일일-스케줄)) | 외부 API; 보유 ticker 용 `portfolio`; `prices` (`technical` 용); 직전 `ark` 보유 내역 | `prices`, `signals`, `fundamentals`, `macro`, `macro_events`, `news`, `events`, `analyst_ratings`, `earnings_surprises`, `insider_trades`, `superinvestors`, `estimates`, `ark`, `ark_source_dates`, `institutional_flows`, `external_analysis`(공매도) |
 | 2 | **Analyze** | `factors` job | `prices`, `signals`, `fundamentals`, `macro` (Fear & Greed) | `factors` |
 | 3 | **Consensus** | `consensus` job | `portfolio` 의 모든 ticker; collector 테이블; agent 가중치용 `recommendations` outcome | `recommendations` (`source` NULL) |
 | 4 | **Decide** | consensus job 내부: `record_decisions()` 가 결과를 메모리로 받는다 | consensus 결과; `pipeline_events` (기록된 regime 변경이 있으면); regime · macro score · price target helper 를 거쳐 읽는 `macro`, `macro_events`, `prices`, `fundamentals`, `estimates`, `portfolio` | `decisions`, `decision_evidence` |
@@ -70,7 +70,7 @@ flowchart LR
 | 7 | **Track** | `decision_pnl`, `recommendation_outcomes`, `thesis_criteria`, `alpha_tracking`; `alpha_report` (ledger 를 봉인하는 operate job) | `recommendations`, `decisions`, `agent_decisions`, `prices`, `portfolio`, `theses`, `thesis_criteria`, `thesis_criteria_checks`, `signals`, `factors`, `fundamentals` | `recommendations.outcome_{7,14,21,30,60,90}d`, `decisions.pnl_*`, `agent_decisions`, `decision_outcomes`, `thesis_criteria_checks`, `theses.verdict`, `recommendation_seals` |
 | 8 | **Learn** | 다음 consensus 실행 | `agent_verdicts` 와 함께 `recommendations.outcome_30d` (잠정값 `outcome_21d`) | 그 실행의 agent 가중치. 실행마다 다시 계산되며 `recommendations` 와 `decisions` 의 `scoring_detail` 에 보관된다 |
 
-**Collect.** 데이터 수집기 30개는 각자의 스케줄에 따라 외부 API 를 읽고 각각 테이블 하나에 쓴다(여러 테이블에 쓰는 것도 있다). `technical` collector 는 `prices` 로부터 TA-Lib 지표를 계산한다. 운영자는 `config/portfolio.yaml` 에서 보유 종목을 가져오거나(`scripts/ops/import_portfolio.py`, `make setup` 이 실행하거나 수동으로 실행) portfolio API 로 수정한다. 데이터베이스 trigger 가 모든 insert 와 delete, 그리고 수량·계좌·ticker 를 바꾸는 모든 update 를 `portfolio_changes` 에 기록한다.
+**Collect.** `nuri/collectors` 의 데이터 수집기 30개 가운데 18개는 scheduler job 으로 돌며 위 표의 테이블에 쓴다(여러 테이블에 쓰는 것도 있다). 나머지 12개는 자체 job 이 없고, 수동으로 실행하거나 다른 모듈이 호출한다. 그중 `filings`(`make filings`)는 최신 10-K 의 수치를 출력할 뿐 테이블에 쓰지 않는다. 정해진 XBRL concept 만 찾고, 공시가 해당 회계연도에 차원 없이(부문 등 세부 구분이 아닌) 보고한 값만 쓰며, 확정할 수 없는 수치는 뺀다. 지배주주 귀속 순이익 행이 없으면 연결 순이익에서 비지배지분을 뺀다(#2261). `technical` collector 는 `prices` 로부터 TA-Lib 지표를 계산한다. 운영자는 `config/portfolio.yaml` 에서 보유 종목을 가져오거나(`scripts/ops/import_portfolio.py`, `make setup` 이 실행하거나 수동으로 실행) portfolio API 로 수정한다. 데이터베이스 trigger 가 모든 insert 와 delete, 그리고 수량·계좌·ticker 를 바꾸는 모든 update 를 `portfolio_changes` 에 기록한다.
 
 **Data sources.** universe 는 미국 주식과 KOSPI 200 이다. 한국 가격은 pykrx 에서 오고, KOSPI 200 목록은 FinanceDataReader 의 KOSPI 상장 종목 중 시가총액 상위 200개로 근사한다(`nuri/collectors/universe_sync.py`). 한국 fundamentals 는 yfinance 에서 온다. KIS Open API credential 이 설정되면 KIS 가 한국 P/E, P/B, 시가총액과 선택적 실시간 시세를 제공한다([KIS_INTEGRATION.md](KIS_INTEGRATION.md)).
 
@@ -357,7 +357,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 ## API (71 endpoints)
 
-`nuri/api/routes/` — 71 REST endpoints, 포트 8001. route module 전체의 `@router.get/post/put/delete/patch` decorator 를 센 값이다. `nuri/api/main.py` 가 세 개를 더 선언한다(`GET /`, `GET /api/health`, `POST /api/auth/token`). FastAPI 의 `/docs`, `/redoc`, `/openapi.json`, `/docs/oauth2-redirect` 는 제외한다. Swagger UI 는 `http://localhost:8001/docs` 에 있다. Server-sent events 는 `/api/stream` 에서 제공한다(30초 간격). 몇몇 read route 는 저장된 결과를 projection 하지 않고 실시간으로 계산한다: regime, macro score, `/api/opportunities`(BUY 후보 평가를 read-only 로 다시 실행한다), candidate screen.
+`nuri/api/routes/` — 71 REST endpoints, 포트 8001. route module 전체의 `@router.get/post/put/delete/patch` decorator 를 센 값이다. `nuri/api/main.py` 가 세 개를 더 선언한다(`GET /`, `GET /api/health`, `POST /api/auth/token`). FastAPI 의 `/docs`, `/redoc`, `/openapi.json`, `/docs/oauth2-redirect` 는 제외한다. Swagger UI 는 `http://localhost:8001/docs` 에 있다. Server-sent events 는 `/api/stream`(30초마다 상태 snapshot)과 `/api/consensus/{ticker}/stream`(한 종목의 agent verdict 를 나오는 대로)에서 제공한다. Next.js rewrite proxy 는 30초 동안 아무것도 오지 않는 연결을 끊으므로 둘 다 이벤트 없이 10초가 지나면 주석 줄을 보낸다. 또 `next start` 의 gzip 압축이 작은 이벤트를 붙잡아 두지 않도록 둘 다 `Cache-Control: no-cache, no-transform` 을 보낸다(#2267). 몇몇 read route 는 저장된 결과를 projection 하지 않고 실시간으로 계산한다: regime, macro score, `/api/opportunities`(BUY 후보 평가를 read-only 로 다시 실행한다), candidate screen.
 
 ### Overview 가 읽는 endpoint
 
@@ -391,8 +391,8 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 **전달**
 
-- `DISCORD_WEBHOOK_URL`: pre-market brief, daily report, holdings monitor 알림, `make full-scan` 공지, watchdog fallback 용 직접 webhook
-- `DISCORD_WEBHOOK_BRIEF` / `_OPS` / `_INCIDENTS` / `_ROLLOUT` / `_AGENT_CONTROL` / `_AGENT_DEV_LOG`: outbox dispatcher 가 쓰는 채널별 webhook
+- `DISCORD_WEBHOOK_URL`: `make full-scan` 공지용 webhook. watchdog 의 fallback 이며, `DISCORD_WEBHOOK_BRIEF` 가 비어 있을 때 pre-market brief, daily report, holdings monitor 알림의 fallback 이기도 하다
+- `DISCORD_WEBHOOK_BRIEF` / `_OPS` / `_INCIDENTS` / `_ROLLOUT` / `_AGENT_CONTROL` / `_AGENT_DEV_LOG`: outbox dispatcher 가 쓰는 채널별 webhook. 위의 직접 전송도 `_BRIEF` 를 쓰고, watchdog 은 `_INCIDENTS`, `_OPS` 순으로 쓴다
 - `DISCORD_BOT_TOKEN` / `DISCORD_GUILD_ID`: inbound Discord bot
 - `DISCORD_TOKEN` / `DISCORD_CHANNEL_ID`: 수동 발송기 `python -m nuri.alerts.discord_bot --bot` 의 bot 모드
 - `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`: `make full-scan` 의 Telegram 공지 전용
@@ -406,7 +406,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 **API 와 dashboard**
 
-- `API_SECRET_KEY`: JWT 서명 key(production 에서는 필수, 개발에서는 선택). 설정하지 않으면 `nuri/api/auth.py` 가 시작할 때마다 새 `secrets.token_hex(32)` 를 만들므로, 재시작하면 발급된 JWT 가 모두 무효가 되고 dashboard 사용자는 다시 로그인해야 한다. `python3 -c "import secrets; print(secrets.token_hex(32))"` 로 생성한다. `make deploy-mini` 가 로컬 `.env` 를 Mac mini 로 복사하므로 두 `.env` 파일에 같은 값이 있어야 한다. 그렇지 않으면 배포가 production 을 시작마다 바뀌는 임의 key 로 되돌린다.
+- `API_SECRET_KEY`: JWT 서명 key(production 에서는 필수, 개발에서는 선택). 설정하지 않으면 `nuri/api/auth.py` 가 시작할 때마다 새 `secrets.token_hex(32)` 를 만들므로, 재시작하면 `POST /api/auth/token` 이 발급한 JWT 가 모두 무효가 된다. dashboard 로그인은 이 key 를 쓰지 않는다. 그 쿠키는 `DASHBOARD_PASSWORD` 와 `AUTH_SECRET` 에서 유도한 key 로 서명한다. `python3 -c "import secrets; print(secrets.token_hex(32))"` 로 생성한다. `make deploy-mini` 가 로컬 `.env` 를 Mac mini 로 복사하므로 두 `.env` 파일에 같은 값이 있어야 한다. 그렇지 않으면 배포가 production 을 시작마다 바뀌는 임의 key 로 되돌린다.
 - `API_AUTH_ENABLED`(기본 `false`), `API_KEY`, `API_PORT`, `NURI_API_HOST`(기본 `127.0.0.1`), `CORS_ORIGINS`, `NURI_API_HEAVY_SLOTS`: API 인증(`/api` 전 라우터와 `/docs`·`/redoc`·`/openapi.json`; `/api/health`·`/api/auth/token` 은 열림), 포트, 개발 기동 바인딩 주소, CORS, heavy route slot 수. `API_AUTH_ENABLED=true` 이면 dashboard 도 `frontend/.env.local` 에 같은 `API_KEY` 와 `DASHBOARD_PASSWORD` 가 있어야 한다: Next.js 서버가 로그인 쿠키가 유효한 `/api/*` 요청과 Server Component 호출에 이 키를 Bearer 로 붙이고(`frontend/src/lib/backend-auth.ts`), `DASHBOARD_PASSWORD` 가 없는 동안에는 붙이지 않는다
 - `NURI_API_ALLOWED_HOSTS`(기본 빈 값): API 를 부를 때 쓸 수 있는 추가 호스트 이름. 쉼표로 구분하고 포트는 적지 않는다. `nuri/api/request_guard.py` 는 `API_AUTH_ENABLED` 와 무관하게 모든 route 에 적용된다. `localhost`, IP 주소, `NURI_API_HOST` 값은 항상 받고 그 밖의 `Host` 는 400 이다. 상태를 바꾸는 요청의 `Origin` 이 `CORS_ORIGINS` 에 없고 요청을 받은 주소와도 다르면 403 이다. curl·스크립트처럼 `Origin` 이 없는 호출은 통과한다. Next.js rewrite 를 거치면 그 주소는 `X-Forwarded-Host` 이므로 dashboard 주소는 설정하지 않아도 된다. `NEXT_PUBLIC_API_URL` 이나 LAN client 가 이름으로 API 에 직접 접속할 때 설정한다. `CORS_ORIGINS=*` 는 출처 검사도 끈다.
 - `DASHBOARD_PASSWORD`: Next.js 인증. 설정되지 않은 동안 `next dev` 는 로그인 없이 dashboard 를 열고, `next start` 는 proxy matcher 가 건너뛰는 정적 자산을 뺀 모든 경로에 503 을 반환하며(`frontend/src/proxy.ts`), `POST /api/auth/token` 은 503 을 반환한다. frontend 의 cookie 서명용 secret `AUTH_SECRET` 은 `frontend/.env.local` 에 있다.
@@ -442,7 +442,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 | `decision_outcomes` | forward-outcome ledger: 7/14/30일 시점의 실현 수익률, benchmark 수익률, alpha, hit threshold |
 | `positions` | Long/Short 전략 position |
 | `swing_trades` | 시장 전반 swing trade position |
-| `strategy_memory` | 날짜당 한 세트의 snapshot: 주간 `memory_snapshot` job 이 먼저 실행한 backtest 기반 시그널 성과(#2211; 그 전에는 이미 있던 최신 `signal_results.csv` 기반). migration 81 부터 각 행은 `excess_win_rate`(같은 종목에서 진입일 앞뒤 30거래일의 모든 날에 같은 보유기간으로 진입했을 때보다 높은 승률), `baseline_trades`(그 기준선이 있는 거래 수), `entry_dates` 도 저장한다. 시그널 drift 는 초과 승률의 변화(최근 90일 − 전체)이며, 기준선 있는 최근 거래 30건 이상·진입일 15일 이상일 때만 판정한다(#2241). `/api/scorecard`(scorecard 날짜가 snapshot 날짜와 같을 때만)와 `/api/candidates` 는 전체 · 최근 90일 값을 표본 크기와 함께 표시용으로 돌려주며, confidence 와 순서는 바꾸지 않는다(#2259). regime 이 `all` 인 `agent_<name>_accuracy` 행은 #1772 에서 은퇴한 주간 job 이 남긴 이력이다 |
+| `strategy_memory` | 날짜당 한 세트의 snapshot: 주간 `memory_snapshot` job 이 먼저 실행한 backtest 기반 시그널 성과(#2211; 그 전에는 이미 있던 최신 `signal_results.csv` 기반). migration 81 부터 각 행은 `excess_win_rate`(같은 종목에서 진입일 앞뒤 30거래일의 모든 날에 같은 보유기간으로 진입했을 때보다 높은 승률), `baseline_trades`(그 기준선이 있는 거래 수), `entry_dates` 도 저장한다. 시그널 drift 는 초과 승률의 변화(최근 90일 − 전체)이며, 기준선 있는 최근 거래 30건 이상·진입일 15일 이상일 때만 판정한다(#2241). `/api/scorecard`(scorecard 날짜가 snapshot 날짜와 같을 때만)와 `/api/candidates` 는 전체 · 최근 90일 값을 표본 크기와 함께 표시용으로 돌려주며, confidence 와 순서는 바꾸지 않는다(#2259). `/api/memory` 의 `drift_pct` 는 snapshot 에 기준선이 있으면 %p 변화, 기준선 열이 없는 snapshot 이면 상대 변화(%)이다. Engine 화면도 그에 맞춰 %p 또는 % 로 표시하고, 기준선 값이 없어 `insufficient` 인 행은 대시로 표시한다(#2253). regime 이 `all` 인 `agent_<name>_accuracy` 행은 #1772 에서 은퇴한 주간 job 이 남긴 이력이다 |
 | `analyst_ratings` | upgrade/downgrade 이력 |
 | `earnings_surprises` | EPS 실제치 vs 추정치 |
 | `insider_trades` | 내부자 매수/매도 거래 |
@@ -500,6 +500,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 - `research_sources.json`: 등록된 공개 문서 source 와 발행 주체 신원 확인. 출력 문체는 `nuri/llm/research_briefing.py` 에 있다
 - `walkforward*.yaml`, `eval/thesis_prompts.yaml`: walk-forward 검증과 thesis 평가 설정
 - `evidence.yaml`, `llm_runtime.yaml`: 로컬 thesis 근거의 신선도·예산과 런타임 식별·옵션; 대화형·리포트 설정은 별도 블록
+- `llm_interactive.yaml`: 대화형 thesis 실행의 백엔드(`backend: strata`)
 - `thesis_pilot.yaml`, `thesis_freeze.yaml`: 파일럿 활성화와 선언된 팔 지문 및 근거 패킷 지문 `P`(#2066); 운영 경계는 [로컬 thesis 모드](RESEARCH_BRIEFING.md#로컬-thesis-모드) 참조
 
 ## 스크립트 (`scripts/`)
@@ -539,7 +540,7 @@ data/
 
 ## 테스트
 
-10,499 backend tests across 475 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-07 main CI 에서 Vitest 는 파일 118개의 테스트 1,489개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,499 backend tests across 475 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-22(UTC) main CI 에서 Vitest 는 파일 119개의 테스트 1,584개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/51122938177/job/157873266717) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/51122938177/job/157873266548) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 

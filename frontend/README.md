@@ -74,5 +74,8 @@ running. [CI and testing](../docs/ARCHITECTURE.md#cicd-pipeline-main-ci-cdyml)
   through `fetchAPI()` in `src/lib/api.ts`. Interactive pages, including `/login`
   and `/portfolio`, use Client Components.
 - Next.js rewrites `/api/*` to the FastAPI backend (`next.config.ts`).
+- The live indicator (`src/lib/use-stream.ts`) keeps one `/api/stream` connection across pages. It does not
+  connect on `/login`, and it closes when an expired session returns there. A successful sign-in opens `/` as a
+  new document, because the client router can still hold the redirect to `/login` it prefetched before sign-in (#2265).
 - UI strings are Korean constants in `src/lib/strings.ts`.
 - Tests live in `src/__tests__/`, next to the code they cover, and in `e2e/`.

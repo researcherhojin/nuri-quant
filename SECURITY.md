@@ -43,7 +43,9 @@ here so future audits can verify the rationale is still valid.
 | Package | CVE | Severity | Why we accept it | Re-check trigger |
 |---------|-----|----------|------------------|------------------|
 | `diskcache` 5.6.3 | [CVE-2025-69872](https://github.com/advisories/GHSA-w8v5-vhqr-4h9v) | MEDIUM | Transitive dependency of `llama-cpp-python` (optional `local-llm` extra). The vulnerable path is unsafe pickle deserialization from the cache directory. `llama-cpp-python` imports `diskcache` only for `LlamaDiskCache`, and nothing in `nuri/` or `scripts/` creates that cache, so no cache is read from disk. The GGUF path also calls `set_cache(None)` before inference and skips inference if that fails (#1896). | Upstream `diskcache` fix released, `LlamaDiskCache` used anywhere in the project, or `llama-cpp-python` removed. |
-| `braces` 3.0.3 (npm) | [GHSA-vfj7-8cjw-p6xm](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm) | HIGH | No patched release exists (`<= 3.0.3`). Since the shadcn runtime dependency was removed (#1894), the only path is lint tooling: `eslint-config-next` → `@next/eslint-plugin-next` → `fast-glob` → `micromatch`. `npm audit --omit=dev` reports 0, no application code imports a glob library, and the lint globs come from repository config, not user input. The DoS needs attacker-controlled nested patterns (#1889). | A patched `braces` release, `eslint-config-next` dropping `fast-glob`, or `npm audit --omit=dev` reporting it. |
+
+The `braces` 3.0.3 row was removed on 2026-12-23: GitHub withdrew
+[GHSA-vfj7-8cjw-p6xm](https://github.com/advisories/GHSA-vfj7-8cjw-p6xm) on 2026-10-23, and `npm audit` no longer reports it.
 
 When adding a new accepted risk:
 
@@ -82,6 +84,8 @@ The follow-up for [#2152](https://github.com/researcherhojin/nuri-quant/issues/2
 
 <!-- cspell:ignore filelock -->
 On 2026-12-07, [PR #2177](https://github.com/researcherhojin/nuri-quant/pull/2177) upgraded `filelock` in `uv.lock` from `4.2.4` to `4.3.3` for alerts #288–#317 (all patched in `4.3.0`), and raised the four scoped frontend `minimatch` override paths from `11.0.8` to `11.0.10` for [Alert #287](https://github.com/researcherhojin/nuri-quant/security/dependabot/287) ([GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w)). A clean locked install, `npm audit` (0 vulnerabilities), and ESLint file-count check (273 files) confirmed the fix; [Dependency Graph run 47731314744](https://github.com/researcherhojin/nuri-quant/actions/runs/47731314744) reconciled all 31 alerts to `fixed` (0 open alerts).
+
+On 2026-12-22, [PR #2256](https://github.com/researcherhojin/nuri-quant/pull/2256) removed `orjson` from `uv.lock` for alerts #321–#323; [GHSA-x24x-6cph-g679](https://github.com/advisories/GHSA-x24x-6cph-g679) had no patched release. `edgartools`, the only package that required it, no longer does from `6.7.0`, which is now the lower bound in `pyproject.toml`. GitHub marked the three alerts `fixed` at 15:03 UTC, after [Dependency Graph run 51089976320](https://github.com/researcherhojin/nuri-quant/actions/runs/51089976320).
 
 Graph refresh does not by itself prove that alert status has reconciled.
 Alerts #241–#243 and #254 still showed `open` at the post-deploy check despite
@@ -164,8 +168,8 @@ The following are intentionally not part of the threat model:
 
 - Multi-tenant isolation: this is a single-user platform.
 - Authenticated brokerage trading: order execution is out of scope
-  (`docs/STRATEGY.md` §7.1). The only broker adapter defaults to the Alpaca paper
-  endpoint (`ALPACA_BASE_URL` can override it; nothing in the pipeline calls it), and credentials are read from `.env`, which is not committed.
+  (`docs/STRATEGY.md` §7.1). The only broker adapter accepts only the Alpaca paper
+  endpoint (any other `ALPACA_BASE_URL` is refused; nothing in the pipeline calls it), and credentials are read from `.env`, which is not committed.
 - Mobile clients: there is no first-party mobile app.
 - DDoS and rate-limit attacks on the FastAPI server. In production the API
   binds `127.0.0.1` (`scripts/launchd/com.nuri-quant.api.plist`) and is

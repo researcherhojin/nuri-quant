@@ -6,7 +6,7 @@ CSS SHA-256: bc7d83425702955b4cb67cb14ede9d603f9d912376d57a2d81d661094d2a782a
 The stylesheet is copied byte-for-byte without modifications.
 Keep this notice and the upstream MIT license when updating the file.
 Vendored to retain styling without installing the shadcn CLI dependency tree (#1889).
-This removes that dependency path; the ESLint braces advisory remains unresolved.
+This removes that dependency path; the ESLint braces advisory was withdrawn by GitHub on 2026-10-23.
 
 MIT License
 
