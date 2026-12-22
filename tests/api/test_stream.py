@@ -93,7 +93,22 @@ class TestSSEStream:
 
         resp = asyncio.run(run())
         assert resp.media_type == "text/event-stream"
-        assert resp.headers.get("Cache-Control") == "no-cache"
+        assert resp.headers.get("Cache-Control") == "no-cache, no-transform"
+
+    def test_sse_routes_opt_out_of_proxy_compression(self):
+        """두 SSE 라우트 모두 no-transform 을 보내야 한다 (#2266).
+
+        Gotcha-Test Pair — `next start` 는 /api/* 응답을 gzip 으로 압축하고 작은 SSE
+        이벤트를 압축 버퍼에 잡아 둔다. 연결은 200 인데 브라우저에는 이벤트가 오지 않는다.
+        no-transform 이 있으면 Next 의 compression 이 그 응답을 압축하지 않는다.
+        """
+        from nuri.api.routes.agents import stream_consensus_ticker
+        from nuri.api.routes.stream import stream as stream_handler
+
+        for response in (asyncio.run(stream_handler()), asyncio.run(stream_consensus_ticker("AAA"))):
+            directives = {d.strip() for d in response.headers["Cache-Control"].split(",")}
+            assert response.media_type == "text/event-stream"
+            assert directives == {"no-cache", "no-transform"}
 
     def test_event_generator_yields_data(self):
         """Event generator should yield SSE-formatted data."""
