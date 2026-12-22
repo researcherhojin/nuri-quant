@@ -157,6 +157,19 @@ def portfolio_yaml(tmp_path, monkeypatch):
     return yaml_path
 
 
+def test_filter_session_holdings_includes_kosdaq_only_in_kr():
+    from nuri.alerts.postmarket_brief import _filter_session_holdings
+
+    rows = [{"ticker": ticker} for ticker in ("000001.KS", " 000002.kq ", "AAPL")]
+    holdings = {"demo": {"strategy": "core", "rows": rows}}
+
+    kr = _filter_session_holdings(holdings, "kr")
+    us = _filter_session_holdings(holdings, "us")
+
+    assert kr == {"demo": {"strategy": "core", "rows": rows[:2]}}
+    assert us == {"demo": {"strategy": "core", "rows": rows[2:]}}
+
+
 def test_holdings_pnl_sum_matches_synthetic_delta(seeded_db, portfolio_yaml):
     """4 holdings × 5d 시드 → 마지막 일 PnL 합 = step × qty (±0.01%)."""
     from nuri.alerts.postmarket_brief import (
