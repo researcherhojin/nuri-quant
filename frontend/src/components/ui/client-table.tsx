@@ -42,6 +42,9 @@ const signed = (v: number | null | undefined, unit: "%" | "%p") => {
 // DataTable 이 render(value, row) 로 부르므로 인자는 하나만 받는다 — 둘째 인자를 두면 row 가 단위로 들어간다.
 const pct = (v: number | null | undefined) => signed(v, "%");
 
+// 승률은 API 가 0-1 비율로 준다
+const winRate = (v: number | null | undefined) => (isNumber(v) ? pct(v * 100) : dim("—"));
+
 // drift_pct 의 단위는 스냅샷에 따라 다르다: 기준선이 있으면 초과 승률의 변화(%p), 기준선 열이 없는
 // 옛 스냅샷은 상대 변화(%). 기준선 없이 판정 보류된 행의 0.0 은 측정값이 아니라 자리표시자다.
 const drift = (v: number | null | undefined, row: { all_time_excess?: number | null; status?: string }) => {
@@ -71,7 +74,7 @@ const VARIANTS = {
   scorecard: [
     { key: "signal_id", label: "Signal", render: (v: string) => <StatusBadge status={v} size="sm" /> },
     { key: "total_trades", label: "Trades", align: "right" },
-    { key: "win_rate", label: "Win Rate", align: "right", render: (v: number | null | undefined) => (isNumber(v) ? pct(v * 100) : dim("—")) },
+    { key: "win_rate", label: "Win Rate", align: "right", render: winRate },
     { key: "profit_factor", label: "PF", align: "right", render: num },
     { key: "avg_return", label: "Avg Return", align: "right", render: pct },
   ],
@@ -110,8 +113,8 @@ const VARIANTS = {
   drift: [
     { key: "signal_id", label: "Signal", render: badge },
     { key: "status", label: "Status", align: "center", render: badgeMd },
-    { key: "all_time_wr", label: "All-time WR", align: "right", render: pct },
-    { key: "recent_wr", label: "Recent WR", align: "right", render: pct },
+    { key: "all_time_wr", label: "All-time WR", align: "right", render: winRate },
+    { key: "recent_wr", label: "Recent WR", align: "right", render: winRate },
     { key: "drift_pct", label: "Drift", align: "right", render: drift },
   ],
   rebalance: [

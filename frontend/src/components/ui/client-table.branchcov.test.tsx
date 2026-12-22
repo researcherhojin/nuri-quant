@@ -111,7 +111,7 @@ describe("ClientTable branch coverage", () => {
 
   it("drift: badge + pct renderers", () => {
     const data = [
-      { signal_id: "RSI", status: "DRIFT", all_time_wr: 55.0, recent_wr: -10.0, drift_pct: 0 },
+      { signal_id: "RSI", status: "DRIFT", all_time_wr: 0.55, recent_wr: 0.4, drift_pct: 0 },
     ];
 
     const { container } = render(<ClientTable variant="drift" data={data} />);
