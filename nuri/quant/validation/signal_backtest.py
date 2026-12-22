@@ -592,14 +592,18 @@ def merge_data_signals(df: pd.DataFrame, ticker: str, db_path=None) -> pd.DataFr
 # ═══════════════════════════════════════════════════════
 
 
-def detect_signal_entries(df: pd.DataFrame, signal_id: str) -> list[int]:
-    """시그널 진입 시점의 positional 인덱스 리스트 반환."""
+def detect_signal_entries(df: pd.DataFrame, signal_id: str, start_idx: int = 1) -> list[int]:
+    """시그널 진입 시점의 positional 인덱스 리스트 반환.
+
+    start_idx 이후만 판정한다 (최소 1 — detector 가 직전 행을 읽는다). 최근 구간만 필요해도
+    df 는 자르지 말고 전체를 넘길 것 — detector 의 lookback 이 start_idx 이전 행을 읽는다.
+    """
     defn = SIGNAL_DEFINITIONS.get(signal_id)
     if defn is None or "entry" not in defn:
         return []
 
     detector = defn["entry"]
-    return [i for i in range(1, len(df)) if detector(df, i)]
+    return [i for i in range(max(1, start_idx), len(df)) if detector(df, i)]
 
 
 def compute_exit(df: pd.DataFrame, entry_idx: int, signal_id: str) -> int | None:

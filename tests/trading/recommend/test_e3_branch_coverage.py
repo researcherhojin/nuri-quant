@@ -118,7 +118,7 @@ class TestShadowSignalSkipped:
 
         called_for: list[str] = []
 
-        def fake_detect(df, signal_id):
+        def fake_detect(df, signal_id, start_idx=1):
             called_for.append(signal_id)
             return [len(df) - 1]
 
@@ -150,7 +150,7 @@ class TestShadowSignalSkipped:
         target = "rsi_oversold"
         called_for: list[str] = []
 
-        def fake_detect(df, signal_id):
+        def fake_detect(df, signal_id, start_idx=1):
             called_for.append(signal_id)
             return [len(df) - 1]  # would emit if reached
 
@@ -195,7 +195,7 @@ class TestScoredStatsPath:
         }
 
         # detect_signal_entries — rsi_oversold 만 마지막 bar 매칭
-        def fake_detect(df, signal_id):
+        def fake_detect(df, signal_id, start_idx=1):
             return [len(df) - 1] if signal_id == "rsi_oversold" else []
 
         monkeypatch.setattr(cnd, "detect_signal_entries", fake_detect)
@@ -240,7 +240,7 @@ class TestTierLowSampleAndAvoid:
             }
         }
 
-        def fake_detect(df, signal_id):
+        def fake_detect(df, signal_id, start_idx=1):
             return [len(df) - 1] if signal_id == "rsi_oversold" else []
 
         monkeypatch.setattr(cnd, "detect_signal_entries", fake_detect)
@@ -271,7 +271,7 @@ class TestTierLowSampleAndAvoid:
             }
         }
 
-        def fake_detect(df, signal_id):
+        def fake_detect(df, signal_id, start_idx=1):
             return [len(df) - 1] if signal_id == "rsi_oversold" else []
 
         monkeypatch.setattr(cnd, "detect_signal_entries", fake_detect)
@@ -317,7 +317,7 @@ class TestSellCatalystBranches:
             }
         }
 
-        def fake_detect(df, signal_id):
+        def fake_detect(df, signal_id, start_idx=1):
             return [len(df) - 1] if signal_id == "rsi_overbought" else []
 
         monkeypatch.setattr(cnd, "detect_signal_entries", fake_detect)
@@ -355,7 +355,7 @@ class TestSellCatalystBranches:
             }
         }
 
-        def fake_detect(df, signal_id):
+        def fake_detect(df, signal_id, start_idx=1):
             return [len(df) - 1] if signal_id == "rsi_overbought" else []
 
         monkeypatch.setattr(cnd, "detect_signal_entries", fake_detect)
@@ -409,7 +409,7 @@ class TestRegimeStatsConfidencePath:
             },
         }
 
-        def fake_detect(df, signal_id):
+        def fake_detect(df, signal_id, start_idx=1):
             return [len(df) - 1] if signal_id == "rsi_oversold" else []
 
         monkeypatch.setattr(cnd, "detect_signal_entries", fake_detect)
@@ -448,7 +448,7 @@ class TestDriftMultiplierApplied:
         # critical drift → multiplier=0.3
         drift_map = {"rsi_oversold": {"status": "critical", "drift_pct": -45.0}}
 
-        def fake_detect(df, signal_id):
+        def fake_detect(df, signal_id, start_idx=1):
             return [len(df) - 1] if signal_id == "rsi_oversold" else []
 
         monkeypatch.setattr(cnd, "detect_signal_entries", fake_detect)
@@ -488,7 +488,7 @@ class TestStaleScorecard:
             }
         }
 
-        def fake_detect(df, signal_id):
+        def fake_detect(df, signal_id, start_idx=1):
             return [len(df) - 1] if signal_id == "rsi_oversold" else []
 
         monkeypatch.setattr(cnd, "detect_signal_entries", fake_detect)
@@ -524,7 +524,7 @@ class TestConflictDetectionExceptionSwallowed:
             }
         }
 
-        def fake_detect(df, signal_id):
+        def fake_detect(df, signal_id, start_idx=1):
             return [len(df) - 1] if signal_id == "rsi_oversold" else []
 
         def boom(*args, **kwargs):

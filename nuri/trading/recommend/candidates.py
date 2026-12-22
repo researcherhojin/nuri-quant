@@ -280,11 +280,10 @@ def screen_candidates(lookback_days: int = 5, db_path=None) -> list[Candidate]:
             if not is_actionable(signal_id):
                 continue
 
-            entries = detect_signal_entries(df, signal_id)
-            # cutoff 이후 발생한 시그널만
-            recent = [idx for idx in entries if idx >= cutoff_idx]
+            # cutoff 이후만 판정 — 전체 기간을 판정한 뒤 버리면 응답이 수 초 느려진다 (#2262)
+            entries = detect_signal_entries(df, signal_id, start_idx=cutoff_idx)
 
-            for entry_idx in recent:
+            for entry_idx in entries:
                 stats = scorecard.get(signal_id, {})
                 # B-2 honesty fix: no stats → unscored. 이전엔 win_rate=0.5, pf=1.0 으로
                 # 폴백해 confidence 수식에 그대로 먹여 "검증됨" 처럼 보였음. 이제 unscored
