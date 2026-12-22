@@ -1,8 +1,8 @@
 """Post-market daily brief — KR (16:00 KST) / US (16:00 ET + 30min) 종장 후 자동 생성.
 
-KR session (KST 16:00 cron): 한국장 holdings (`.KS`) PnL 합산 + KOSPI200 계열
+KR session (KST 16:00 cron): 한국장 holdings (`.KS/.KQ`) PnL 합산 + KOSPI200 계열
 sector mover. US session (KST 05:30 + 06:30 dual cron, NYSE close +30min 시점만
-fire): non-`.KS` holdings PnL + 11 SPDR sector ETF mover.
+fire): 그 외 holdings PnL + 11 SPDR sector ETF mover.
 
 Privacy: Discord publish payload 는 summary-only (regime / VIX delta / top sector
 mover / total PnL %). ticker+PnL 조합 누설 방지 위해 `_privacy_gate_payload` 수동
@@ -26,6 +26,7 @@ from nuri.alerts._brief_common import (
     load_macro_snapshot,
 )
 from nuri.core.db import query, upsert_postmortem
+from nuri.core.ticker_names import is_kr_ticker
 from nuri.core.timezone import kst_now, today_kst
 
 logger = logging.getLogger(__name__)
@@ -119,14 +120,10 @@ def _load_holdings_with_strategy(db_path: Optional[Path] = None) -> dict[str, di
 def _filter_session_holdings(
     holdings: dict[str, dict[str, Any]], session: Literal["kr", "us"]
 ) -> dict[str, dict[str, Any]]:
-    """session 별 ticker 필터 — KR=`.KS` only, US=non-`.KS`."""
+    is_kr_session = session == "kr"
     out: dict[str, dict[str, Any]] = {}
     for acct, data in holdings.items():
-        kept = [
-            r
-            for r in data["rows"]
-            if (str(r["ticker"]).endswith(".KS") if session == "kr" else not str(r["ticker"]).endswith(".KS"))
-        ]
+        kept = [r for r in data["rows"] if is_kr_ticker(str(r["ticker"]).strip().upper()) == is_kr_session]
         if kept:
             out[acct] = {"strategy": data["strategy"], "rows": kept}
     return out
