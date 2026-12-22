@@ -15,6 +15,9 @@ US 대형주만 (SEC EDGAR CIK 필요).
 
 import argparse
 import logging
+import re
+
+import pandas as pd
 
 from nuri.core.db import get_tickers
 
@@ -22,6 +25,102 @@ logger = logging.getLogger(__name__)
 
 # SEC EDGAR identity
 EDGAR_IDENTITY = "Nuri-Quant research@nuri-quant.dev"
+
+# 매출 총액 concept — 앞의 것이 우선. 계약 매출은 총액의 구성 항목일 수 있어 따로 다룬다 (_revenue).
+_REVENUE_TOTALS = (
+    "us-gaap_Revenues",
+    "us-gaap_RevenuesNetOfInterestExpense",
+    "us-gaap_RegulatedAndUnregulatedOperatingRevenue",
+)
+_CONTRACT_REVENUE = "us-gaap_RevenueFromContractWithCustomer"
+# 순이자수익 · 비이자수익 행이 있으면 금융사 손익계산서다
+_FINANCIAL_CONCEPTS = {
+    "us-gaap_NoninterestIncome",
+    "us-gaap_InterestIncomeExpenseNet",
+    "us-gaap_InterestAndDividendIncomeOperating",
+}
+
+# 이름이 정확히 일치할 때만 쓰는 지표. 제한성 현금 · 단기투자 합산 concept 은 cash 가 아니다.
+_EXACT_CONCEPTS = {
+    "operating_income": "us-gaap_OperatingIncomeLoss",
+    "total_assets": "us-gaap_Assets",
+    "total_liabilities": "us-gaap_Liabilities",
+    "cash": "us-gaap_CashAndCashEquivalentsAtCarryingValue",
+}
+
+
+def _filed_annual_values(xbrl, period_end: str) -> dict[str, set[float]]:
+    """공시된 연결(차원 없는) 팩트의 concept → 값들. 회계연도 말 시점 값과 1년(52/53주) 기간 값만."""
+    facts = xbrl.facts.query().to_dataframe()
+    days = (pd.to_datetime(facts["period_end"]) - pd.to_datetime(facts["period_start"])).dt.days
+    facts = facts[
+        ~facts["is_dimensioned"].astype(bool)
+        & (facts["period_end"].fillna(facts["period_instant"]) == period_end)
+        & (days.isna() | days.between(350, 380))
+        & facts["numeric_value"].notna()
+    ]
+    return facts["numeric_value"].groupby(facts["concept"].str.replace(":", "_")).agg(set).to_dict()
+
+
+def _face_values(statement, filed: dict[str, set[float]], period_end: str) -> dict[str, float]:
+    """재무제표 본문의 concept → 값. 같은 값이 연결 팩트로 공시된 행만 — 제목 · 부문 · 분기 · 합성 행이 빠진다.
+
+    edgartools 는 부문 값만 공시된 행의 합계를 만들어 넣으므로 표의 값만으로는 공시값인지 알 수 없다.
+    """
+    df = statement.to_dataframe(presentation=False)  # 표시용 부호 반전 없이 공시 원값
+    # 상위 매출 합계에 더해지는 매출 행은 총매출이 아니다
+    is_component = df["concept"].str.contains("Revenue") & df["parent_concept"].str.contains("Revenue|Sales", na=False)
+    df = df[~is_component & ~df["dimension"].astype(bool)]
+    return {
+        str(concept): float(value)
+        for col in df.columns
+        if col.startswith(period_end)
+        for concept, value in zip(df["concept"], df[col], strict=True)
+        if value in filed.get(concept, ())
+    }
+
+
+def _revenue(face: dict[str, float], filed: dict[str, set[float]]) -> float | None:
+    lines = [c for c in face if re.search("Revenue|Sales|Lease|Premium", c) and not re.search("Cost|Expense", c)]
+    total = next((face[c] for c in _REVENUE_TOTALS if c in face), None)
+    if total is None and _FINANCIAL_CONCEPTS & face.keys():
+        # 은행 · 증권: 본문의 계약 매출은 수수료 등 일부라 공시 총액 팩트만 쓴다
+        totals = filed.get("us-gaap_Revenues", set())
+        total = next(iter(totals)) if len(totals) == 1 else None
+    elif total is None and lines == [next(iter(face), "")] and lines[0].startswith(_CONTRACT_REVENUE):
+        # 계약 매출은 손익계산서 첫 줄이고 다른 매출 행(리스 · 보험료 · 회사 고유)이 없을 때만 총매출이다
+        total = face[lines[0]]
+    # 본문의 다른 매출 행보다 작으면 구성 항목이지 총액이 아니다
+    return total if total is not None and all(face[c] <= total for c in lines) else None
+
+
+def _net_income(face: dict[str, float]) -> float | None:
+    """지배주주 귀속 순이익. 귀속 행이 없으면 연결 순이익에서 비지배지분을 뺀다."""
+    if "us-gaap_NetIncomeLoss" in face:
+        return face["us-gaap_NetIncomeLoss"]
+    minority = [c for c in face if re.search("noncontrolling|minority", c, re.I) and "BeforeIncomeTaxes" not in c]
+    if "us-gaap_ProfitLoss" not in face or minority not in (
+        [],
+        ["us-gaap_NetIncomeLossAttributableToNoncontrollingInterest"],
+    ):
+        return None
+    return face["us-gaap_ProfitLoss"] - sum(face[c] for c in minority)
+
+
+def _extract_figures(financials, period_end: str, ticker: str) -> dict[str, float]:
+    """최신 회계연도 연결 재무 지표. 확정할 수 없는 값은 키를 넣지 않는다 (NaN · 추정치 금지)."""
+    filed = _filed_annual_values(financials.xb, period_end)
+    faces: dict[str, dict[str, float]] = {"income_statement": {}, "balance_sheet": {}}
+    for name in faces:
+        try:
+            faces[name] = _face_values(getattr(financials, name)(), filed, period_end)
+        except Exception as e:
+            logger.debug(f"{ticker} {name}: {e}")
+
+    income = faces["income_statement"]
+    figures = {"revenue": _revenue(income, filed), "net_income": _net_income(income)}
+    figures |= {field: (income | faces["balance_sheet"]).get(concept) for field, concept in _EXACT_CONCEPTS.items()}
+    return {field: value for field, value in figures.items() if value is not None}
 
 
 def parse_10k(ticker: str) -> dict | None:
@@ -41,63 +140,13 @@ def parse_10k(ticker: str) -> dict | None:
         obj = latest.obj()
         filing_date = str(latest.filing_date)
 
-        result = {
+        result: dict = {
             "ticker": ticker,
             "filing_date": filing_date,
             "form": "10-K",
         }
 
-        # Income Statement
-        try:
-            inc = obj.income_statement
-            if inc:
-                df = inc.to_dataframe()
-                # 비차원(dimension=False), 비breakdown 행만
-                main = df[(df["dimension"] == False) & (df["is_breakdown"] == False)]
-
-                # 매출
-                rev_row = main[main["concept"].str.contains("Revenue", case=False, na=False)]
-                if not rev_row.empty:
-                    # 최신 연도 컬럼 (숫자인 것)
-                    num_cols = [c for c in rev_row.columns if c[0].isdigit()]
-                    if num_cols:
-                        result["revenue"] = float(rev_row.iloc[0][num_cols[0]])
-
-                # 순이익
-                ni_row = main[main["concept"].str.contains("NetIncome", case=False, na=False)]
-                if not ni_row.empty:
-                    num_cols = [c for c in ni_row.columns if c[0].isdigit()]
-                    if num_cols:
-                        result["net_income"] = float(ni_row.iloc[0][num_cols[0]])
-
-                # 영업이익
-                oi_row = main[main["concept"].str.contains("OperatingIncome", case=False, na=False)]
-                if not oi_row.empty:
-                    num_cols = [c for c in oi_row.columns if c[0].isdigit()]
-                    if num_cols:
-                        result["operating_income"] = float(oi_row.iloc[0][num_cols[0]])
-        except Exception as e:
-            logger.debug(f"{ticker} income statement: {e}")
-
-        # Balance Sheet
-        try:
-            bs = obj.balance_sheet
-            if bs:
-                df = bs.to_dataframe()
-                main = df[(df["dimension"] == False) & (df["is_breakdown"] == False)]
-
-                for field, keyword in [
-                    ("total_assets", "Assets"),
-                    ("total_liabilities", "Liabilities"),
-                    ("cash", "CashAndCashEquivalents"),
-                ]:
-                    row = main[main["concept"].str.contains(keyword, case=False, na=False)]
-                    if not row.empty:
-                        num_cols = [c for c in row.columns if c[0].isdigit()]
-                        if num_cols:
-                            result[field] = float(row.iloc[0][num_cols[0]])
-        except Exception as e:
-            logger.debug(f"{ticker} balance sheet: {e}")
+        result.update(_extract_figures(obj.financials, str(latest.period_of_report), ticker))
 
         if len(result) > 3:  # ticker + filing_date + form + 최소 1개 지표
             return result
@@ -123,9 +172,8 @@ def collect_filings(tickers: list[str] | None = None) -> list[dict]:
         if result:
             results.append(result)
             if len(tickers) < 20:
-                rev = result.get("revenue", 0)
-                ni = result.get("net_income", 0)
-                logger.info(f"  {ticker}: Rev ${rev / 1e9:.1f}B, NI ${ni / 1e9:.1f}B ({result['filing_date']})")
+                rev, ni = (f"${result[k] / 1e9:.1f}B" if k in result else "—" for k in ("revenue", "net_income"))
+                logger.info(f"  {ticker}: Rev {rev}, NI {ni} ({result['filing_date']})")
         else:
             failed.append(ticker)
 
