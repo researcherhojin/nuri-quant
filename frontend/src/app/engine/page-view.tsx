@@ -41,6 +41,7 @@ interface Drift {
   all_time_wr: number;
   recent_wr: number;
   drift_pct: number;
+  all_time_excess: number | null;
   status: string;
   detail: string;
 }

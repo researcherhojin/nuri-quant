@@ -66,6 +66,26 @@ describe("ClientTable", () => {
     expect(screen.getByText("degrading")).toBeInTheDocument();
   });
 
+  // drift_pct 단위: 기준선 있는 스냅샷 %p · 옛 스냅샷 % · 기준선 없는 판정 보류는 측정값 없음
+  it.each([
+    { name: "new snapshot, positive", status: "improving", all_time_excess: 2.1, drift_pct: 8.4, text: "+8.4%p", color: "text-emerald-400" },
+    { name: "new snapshot, negative", status: "critical", all_time_excess: -21.9, drift_pct: -16.5, text: "-16.5%p", color: "text-red-400" },
+    { name: "new snapshot, measured zero", status: "stable", all_time_excess: 3.2, drift_pct: 0, text: "0.0%p", color: "text-muted-foreground" },
+    { name: "new snapshot, zero excess", status: "stable", all_time_excess: 0, drift_pct: -1.2, text: "-1.2%p", color: "text-red-400" },
+    { name: "new snapshot below the sample floor", status: "insufficient", all_time_excess: 1.5, drift_pct: -4.3, text: "-4.3%p", color: "text-red-400" },
+    { name: "old snapshot, positive", status: "improving", all_time_excess: null, drift_pct: 18.2, text: "+18.2%", color: "text-emerald-400" },
+    { name: "old snapshot, negative", status: "critical", all_time_excess: null, drift_pct: -33.3, text: "-33.3%", color: "text-red-400" },
+    { name: "new snapshot without a baseline", status: "insufficient", all_time_excess: null, drift_pct: 0, text: "—", color: "text-muted-foreground" },
+  ])("drift unit: $name shows $text", ({ status, all_time_excess, drift_pct, text, color }) => {
+    render(<ClientTable variant="drift" data={[
+      { signal_id: "rsi_oversold", status, all_time_wr: 0.5, recent_wr: 0.5, drift_pct, all_time_excess },
+    ]} />);
+
+    const cell = screen.getAllByRole("cell").at(-1);
+    expect(cell?.textContent).toBe(text);
+    expect(cell?.firstElementChild).toHaveClass(color);
+  });
+
   // ─── Variant: scanner ──────────────────────────────────────
   it("renders scanner variant columns with agent fields (#1219)", () => {
     const data = [
