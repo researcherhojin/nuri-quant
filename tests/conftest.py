@@ -12,6 +12,12 @@ import pytest
 # 앱이 import 시점에 읽으므로 fixture 가 아니라 여기서 설정한다 (기본값 검증: tests/api/test_request_guard.py).
 os.environ["NURI_API_ALLOWED_HOSTS"] = "testserver"
 
+# 앱 import 전에 로컬 셸과 .env의 인증·CORS 설정을 덮는다.
+os.environ["API_AUTH_ENABLED"] = "false"
+os.environ["API_KEY"] = ""
+os.environ["DASHBOARD_PASSWORD"] = ""
+os.environ["CORS_ORIGINS"] = "http://localhost:3000,http://127.0.0.1:3000"
+
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_configure(config: pytest.Config) -> None:
