@@ -3,10 +3,185 @@
 Split from tests/test_collectors_all.py for module-level isolation.
 """
 
-from datetime import date
 from unittest.mock import MagicMock, patch
 
-import pandas as pd
+import pytest
+
+from tests.collectors._edgar_stub import FY, PRIOR_FY, PRIOR_YEAR_END, Q4, YEAR_END, make_company, row
+
+
+def _parse(**statements) -> dict | None:
+    from nuri.collectors.filings import parse_10k
+
+    with (
+        patch("edgar.entity.Company", return_value=make_company(**statements)),
+        patch("edgar.settings.set_identity"),
+    ):
+        return parse_10k("FAKE")
+
+
+def _figures(**statements) -> dict:
+    result = _parse(**statements) or {}
+    return {k: v for k, v in result.items() if k not in {"ticker", "filing_date", "form"}}
+
+
+class TestFigureSelection:
+    """행 순서 · 기간에 휘둘리지 않고 최신 회계연도 연결 수치를 고른다. 확정 못 하면 키가 없다."""
+
+    @pytest.mark.parametrize("parent_share", [970.0, -970.0], ids=["profit", "net_loss"])
+    def test_noncontrolling_interest_before_net_income(self, parent_share):
+        assert _figures(
+            income=[
+                row("us-gaap_ProfitLoss", parent_share + 30.0),
+                row("us-gaap_NetIncomeLossAttributableToNoncontrollingInterest", 30.0),
+                row("us-gaap_NetIncomeLoss", parent_share),
+            ]
+        ) == {"net_income": parent_share}
+
+    def test_net_loss_without_parent_row_subtracts_noncontrolling_interest(self):
+        """지배주주 귀속 행의 concept 이 NetIncomeLoss 가 아니면 ProfitLoss - 비귀속분."""
+        assert _figures(
+            income=[
+                row("us-gaap_ProfitLoss", -800.0),
+                row("us-gaap_NetIncomeLossAttributableToNoncontrollingInterest", 20.0),
+                row("us-gaap_NetIncomeLossAvailableToCommonStockholdersBasic", -820.0),
+            ]
+        ) == {"net_income": -820.0}
+
+    def test_abstract_heading_and_subtotal_before_total(self):
+        assert _figures(
+            income=[row("us-gaap_RevenuesAbstract"), row("us-gaap_Revenues", 1000.0)],
+            balance=[
+                row("us-gaap_AssetsAbstract"),
+                row("us-gaap_AssetsCurrent", 300.0),
+                row("us-gaap_Assets", 900.0),
+                row("us-gaap_LiabilitiesAbstract"),
+                row("us-gaap_LiabilitiesCurrent", 200.0),
+                row("us-gaap_Liabilities", 600.0),
+                row("us-gaap_LiabilitiesAndStockholdersEquity", 900.0),
+            ],
+        ) == {"revenue": 1000.0, "total_assets": 900.0, "total_liabilities": 600.0}
+
+    def test_no_total_liabilities_row_stays_missing(self):
+        assert _figures(
+            balance=[
+                row("us-gaap_Assets", 900.0),
+                row("us-gaap_LiabilitiesAndStockholdersEquityAbstract"),
+                row("us-gaap_LiabilitiesCurrent", 200.0),
+                row("us-gaap_LiabilitiesAndStockholdersEquity", 900.0),
+            ]
+        ) == {"total_assets": 900.0}
+
+    def test_prior_year_column_first(self):
+        assert _figures(
+            income=[row("us-gaap_Revenues", 700.0, 1000.0), row("us-gaap_OperatingIncomeLoss", 70.0, 100.0)],
+            income_periods=(PRIOR_FY, FY),
+            balance=[
+                row("us-gaap_CashAndCashEquivalentsAtCarryingValue", 40.0, 50.0),
+                row("us-gaap_Assets", 800.0, 900.0),
+            ],
+            balance_periods=(PRIOR_YEAR_END, YEAR_END),
+        ) == {"revenue": 1000.0, "operating_income": 100.0, "total_assets": 900.0, "cash": 50.0}
+
+    def test_fourth_quarter_column_before_the_year(self):
+        assert _figures(income=[row("us-gaap_Revenues", 260.0, 1000.0)], income_periods=(Q4, FY)) == {"revenue": 1000.0}
+        assert _figures(income=[row("us-gaap_Revenues", 260.0)], income_periods=(Q4,)) == {}
+
+    def test_statement_for_another_year_stays_missing(self):
+        assert (
+            _figures(
+                income=[row("us-gaap_Revenues", 700.0)],
+                income_periods=(PRIOR_FY,),
+                balance=[
+                    row("us-gaap_CashAndCashEquivalentsAtCarryingValue", 40.0),
+                    row("us-gaap_Assets", 800.0),
+                ],
+                balance_periods=(PRIOR_YEAR_END,),
+            )
+            == {}
+        )
+
+    def test_similar_concepts_are_not_figures(self):
+        assert (
+            _figures(
+                income=[
+                    row("us-gaap_CostOfRevenue", 600.0),
+                    row("us-gaap_NetIncomeLossAttributableToNoncontrollingInterest", 30.0),
+                    row("us-gaap_OtherOperatingIncome", 5.0),
+                ],
+                balance=[row("us-gaap_RestrictedCashAndCashEquivalentsAtCarryingValue", 5.0)],
+            )
+            == {}
+        )
+
+    def test_total_computed_from_segments_stays_missing(self):
+        """edgartools 는 부문 값만 있는 행에 합계를 채워 넣는다 — 공시된 연결 수치가 아니다."""
+        cash = "us-gaap_CashAndCashEquivalentsAtCarryingValue"
+        assert _figures(balance=[row(cash, 50.0, filed=False), row(cash, 50.0, dimension=True)]) == {}
+
+    def test_rounded_duplicate_fact_does_not_hide_the_figure(self):
+        """주석이 같은 concept 을 반올림해 다시 태깅해도 본문 값을 쓴다."""
+        revenue = "us-gaap_Revenues"
+        face = [row(revenue, 1004.0), row(revenue, 1000.0, dimension=True)]
+        assert _figures(income=face, notes=[row(revenue, 1000.0)]) == {"revenue": 1004.0}
+
+    def test_bank_revenue_is_the_filed_total_not_a_fee_line(self):
+        fees = "us-gaap_RevenueFromContractWithCustomerExcludingAssessedTax"
+        face = [row(fees, 90.0), row("us-gaap_NoninterestIncome", 400.0)]
+        assert _figures(income=face) == {}
+        assert _figures(income=face, notes=[row("us-gaap_Revenues", float("nan"))]) == {}
+        assert _figures(income=face, notes=[row("us-gaap_Revenues", 1000.0)]) == {"revenue": 1000.0}
+
+    def test_broker_fee_line_above_net_interest_income_stays_missing(self):
+        fees = "us-gaap_RevenueFromContractWithCustomerExcludingAssessedTax"
+        assert _figures(income=[row(fees, 90.0), row("us-gaap_InterestIncomeExpenseNet", 600.0)]) == {}
+
+    @pytest.mark.parametrize("parent", ["fake_TotalNetRevenues", None])
+    def test_revenue_smaller_than_another_revenue_line_stays_missing(self, parent):
+        component = row("us-gaap_Revenues", 400.0, parent=parent)
+        total = row("fake_TotalNetRevenues", 1000.0)
+        assert _figures(income=[component, total]) == {}
+        assert _figures(income=[component, row("us-gaap_NoninterestIncome", 400.0), total]) == {}
+
+    @pytest.mark.parametrize(
+        "minority",
+        [
+            "us-gaap_NetIncomeLossAttributableToRedeemableNoncontrollingInterest",
+            "fake_NetIncomeAttributableToMinorityInterest",
+        ],
+    )
+    def test_net_income_with_other_minority_rows_stays_missing(self, minority):
+        split = [row("us-gaap_ProfitLoss", 100.0), row(minority, 4.0)]
+        assert _figures(income=split) == {}
+        assert _figures(income=split[:1]) == {"net_income": 100.0}
+
+    def test_component_of_custom_revenue_total_stays_missing(self):
+        contract = "us-gaap_RevenueFromContractWithCustomerExcludingAssessedTax"
+        custom_total = [row(contract, 400.0, parent="fake_TotalRevenues"), row("fake_TotalRevenues", 1000.0)]
+        assert _figures(income=custom_total) == {}
+        standard = [row("us-gaap_Revenues", 400.0, parent="fake_TotalRevenues"), row("fake_TotalRevenues", 1000.0)]
+        assert _figures(income=standard) == {}
+        assert _figures(income=[row(contract, 400.0), row("us-gaap_OperatingLeaseLeaseIncome", 600.0)]) == {}
+        assert _figures(income=[row("us-gaap_PremiumsEarnedNet", 600.0), row(contract, 90.0)]) == {}
+        assert _figures(
+            income=[row(contract, 1000.0, parent="us-gaap_GrossProfit"), row("us-gaap_CostOfRevenue", 600.0)]
+        ) == {"revenue": 1000.0}
+
+    def test_segment_row_before_total(self):
+        assert _figures(
+            balance=[
+                row("us-gaap_CashAndCashEquivalentsAtCarryingValue", 10.0, dimension=True),
+                row("us-gaap_CashAndCashEquivalentsAtCarryingValue", 50.0),
+            ]
+        ) == {"cash": 50.0}
+
+    def test_missing_figure_is_not_logged_as_zero(self, caplog):
+        from nuri.collectors.filings import collect_filings
+
+        fake = {"ticker": "FAKE", "filing_date": "2026-02-15", "form": "10-K", "revenue": 2e9}
+        with patch("nuri.collectors.filings.parse_10k", return_value=fake), caplog.at_level("INFO"):
+            collect_filings(tickers=["FAKE"])
+        assert "Rev $2.0B, NI —" in caplog.text
 
 
 class TestFilings:
@@ -130,52 +305,19 @@ class TestFilingsRealLike:
 
 
 class TestFilingsCollectorParse10K:
-    def _mock_income_df(self):
-        return pd.DataFrame(
-            {
-                "concept": ["Revenue", "NetIncome", "OperatingIncome"],
-                "dimension": [False, False, False],
-                "is_breakdown": [False, False, False],
-                "2024": [100e9, 25e9, 30e9],
-            }
-        )
-
-    def _mock_balance_df(self):
-        return pd.DataFrame(
-            {
-                "concept": ["Assets", "Liabilities", "CashAndCashEquivalents"],
-                "dimension": [False, False, False],
-                "is_breakdown": [False, False, False],
-                "2024": [400e9, 250e9, 60e9],
-            }
-        )
-
     def test_parse_10k_success(self):
-        from nuri.collectors.filings import parse_10k
-
-        mock_inc = MagicMock()
-        mock_inc.to_dataframe.return_value = self._mock_income_df()
-        mock_bs = MagicMock()
-        mock_bs.to_dataframe.return_value = self._mock_balance_df()
-        mock_obj = MagicMock()
-        mock_obj.income_statement = mock_inc
-        mock_obj.balance_sheet = mock_bs
-        mock_filing = MagicMock()
-        mock_filing.filing_date = date(2025, 2, 1)
-        mock_filing.obj.return_value = mock_obj
-        mock_filings = MagicMock()
-        mock_filings.__len__ = lambda self: 1
-        mock_filings.__getitem__ = lambda self, idx: mock_filing
-        mock_filings.__bool__ = lambda self: True
-        mock_company = MagicMock()
-        mock_company.get_filings.return_value = mock_filings
-
-        with patch("edgar.settings.set_identity"):
-            with patch("edgar.entity.Company", return_value=mock_company):
-                result = parse_10k("AAPL")
-        assert result is not None
-        assert result["ticker"] == "AAPL"
-        assert result["revenue"] == 100e9
+        result = _parse(
+            income=[row("us-gaap_Revenues", 1000.0), row("us-gaap_NetIncomeLoss", 250.0)],
+            balance=[row("us-gaap_Assets", 4000.0)],
+        )
+        assert result == {
+            "ticker": "FAKE",
+            "filing_date": "2026-02-15",
+            "form": "10-K",
+            "revenue": 1000.0,
+            "net_income": 250.0,
+            "total_assets": 4000.0,
+        }
 
     def test_parse_10k_no_filings(self):
         from nuri.collectors.filings import parse_10k
@@ -196,27 +338,9 @@ class TestFilingsCollectorParse10K:
         assert result is None
 
     def test_parse_10k_income_exception(self):
-        from nuri.collectors.filings import parse_10k
-
-        mock_bs = MagicMock()
-        mock_bs.to_dataframe.return_value = self._mock_balance_df()
-        mock_obj = MagicMock()
-        mock_obj.income_statement = None
-        mock_obj.balance_sheet = mock_bs
-        mock_filing = MagicMock()
-        mock_filing.filing_date = date(2025, 2, 1)
-        mock_filing.obj.return_value = mock_obj
-        mock_filings = MagicMock()
-        mock_filings.__len__ = lambda self: 1
-        mock_filings.__getitem__ = lambda self, idx: mock_filing
-        mock_filings.__bool__ = lambda self: True
-        mock_company = MagicMock()
-        mock_company.get_filings.return_value = mock_filings
-        with patch("edgar.settings.set_identity"):
-            with patch("edgar.entity.Company", return_value=mock_company):
-                result = parse_10k("AAPL")
+        result = _parse(income=None, balance=[row("us-gaap_Assets", 4000.0)])
         assert result is not None
-        assert "total_assets" in result
+        assert result["total_assets"] == 4000.0
 
     def test_collect_filings_with_tickers(self):
         from nuri.collectors.filings import collect_filings
@@ -259,41 +383,6 @@ class TestFilingsCollectorParse10K:
 
 
 class TestFilingsCollectorMoreParse10K:
-    def test_parse_10k_success(self, monkeypatch):
-        from nuri.collectors.filings import parse_10k
-
-        inc_df = pd.DataFrame(
-            {
-                "concept": ["Revenue", "NetIncome", "OperatingIncome"],
-                "dimension": [False, False, False],
-                "is_breakdown": [False, False, False],
-                "2024": [100e9, 20e9, 30e9],
-            }
-        )
-        bs_df = pd.DataFrame(
-            {
-                "concept": ["TotalAssets", "TotalLiabilities", "CashAndCashEquivalents"],
-                "dimension": [False, False, False],
-                "is_breakdown": [False, False, False],
-                "2024": [400e9, 250e9, 50e9],
-            }
-        )
-        mock_obj = MagicMock()
-        mock_obj.income_statement = MagicMock(to_dataframe=MagicMock(return_value=inc_df))
-        mock_obj.balance_sheet = MagicMock(to_dataframe=MagicMock(return_value=bs_df))
-        mock_filing = MagicMock()
-        mock_filing.filing_date = "2025-02-15"
-        mock_filing.obj.return_value = mock_obj
-        mock_company = MagicMock()
-        mock_company.get_filings.return_value = [mock_filing]
-        import sys
-
-        edgar_mock = MagicMock(Company=lambda ticker: mock_company, set_identity=MagicMock())
-        monkeypatch.setitem(sys.modules, "edgar.entity", edgar_mock)
-        monkeypatch.setitem(sys.modules, "edgar.settings", edgar_mock)
-        result = parse_10k("AAPL")
-        assert result is not None and result["revenue"] == 100e9
-
     def test_parse_10k_no_filings(self, monkeypatch):
         from nuri.collectors.filings import parse_10k
 
@@ -316,23 +405,8 @@ class TestFilingsCollectorMoreParse10K:
         monkeypatch.setitem(sys.modules, "edgar.settings", edgar_mock)
         assert parse_10k("AAPL") is None
 
-    def test_parse_10k_no_data_fields(self, monkeypatch):
-        from nuri.collectors.filings import parse_10k
-
-        mock_obj = MagicMock()
-        mock_obj.income_statement = None
-        mock_obj.balance_sheet = None
-        mock_filing = MagicMock()
-        mock_filing.filing_date = "2025-02-15"
-        mock_filing.obj.return_value = mock_obj
-        mock_company = MagicMock()
-        mock_company.get_filings.return_value = [mock_filing]
-        import sys
-
-        edgar_mock = MagicMock(Company=lambda t: mock_company, set_identity=MagicMock())
-        monkeypatch.setitem(sys.modules, "edgar.entity", edgar_mock)
-        monkeypatch.setitem(sys.modules, "edgar.settings", edgar_mock)
-        assert parse_10k("AAPL") is None
+    def test_parse_10k_no_data_fields(self):
+        assert _parse(income=None, balance=None) is None
 
     def test_collect_filings(self, monkeypatch, db_with_portfolio):
         from nuri.collectors.filings import collect_filings

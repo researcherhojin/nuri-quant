@@ -20,6 +20,8 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
+from tests.collectors._edgar_stub import make_company, row
+
 # ─────────────────────────────────────────────────────────────────
 # institutional.py — emit_event swallow + tqdm ImportError + collect kr_data
 # ─────────────────────────────────────────────────────────────────
@@ -153,75 +155,26 @@ class TestInstitutionalUpsertEmpty:
 class TestFilingsExceptionPaths:
     """L78-79 income statement exception, L98-99 balance sheet exception."""
 
-    def test_income_statement_raises_skips_section(self):
+    @staticmethod
+    def _parse(**statements):
         from nuri.collectors.filings import parse_10k
-
-        # Construct obj where .income_statement.to_dataframe raises
-        bad_inc = MagicMock()
-        bad_inc.to_dataframe.side_effect = RuntimeError("inc broken")
-
-        good_bs = MagicMock()
-        good_bs.to_dataframe.return_value = pd.DataFrame(
-            {
-                "concept": ["Assets"],
-                "dimension": [False],
-                "is_breakdown": [False],
-                "2024": [400e9],
-            }
-        )
-        mock_obj = MagicMock()
-        mock_obj.income_statement = bad_inc
-        mock_obj.balance_sheet = good_bs
-
-        mock_filing = MagicMock()
-        mock_filing.filing_date = "2026-01-15"
-        mock_filing.obj.return_value = mock_obj
-
-        mock_company = MagicMock()
-        mock_company.get_filings.return_value = [mock_filing]
 
         with (
             patch("edgar.settings.set_identity"),
-            patch("edgar.entity.Company", return_value=mock_company),
+            patch("edgar.entity.Company", return_value=make_company(**statements)),
         ):
-            result = parse_10k("AAPL")
+            return parse_10k("AAPL")
+
+    def test_income_statement_raises_skips_section(self):
+        result = self._parse(income=RuntimeError("inc broken"), balance=[row("us-gaap_Assets", 400.0)])
         # Inc raised but balance still parsed → result is not None
         assert result is not None
-        assert "total_assets" in result
+        assert result["total_assets"] == 400.0
 
     def test_balance_sheet_raises_skips_section(self):
-        from nuri.collectors.filings import parse_10k
-
-        good_inc = MagicMock()
-        good_inc.to_dataframe.return_value = pd.DataFrame(
-            {
-                "concept": ["Revenue"],
-                "dimension": [False],
-                "is_breakdown": [False],
-                "2024": [100e9],
-            }
-        )
-        bad_bs = MagicMock()
-        bad_bs.to_dataframe.side_effect = RuntimeError("bs broken")
-
-        mock_obj = MagicMock()
-        mock_obj.income_statement = good_inc
-        mock_obj.balance_sheet = bad_bs
-
-        mock_filing = MagicMock()
-        mock_filing.filing_date = "2026-01-15"
-        mock_filing.obj.return_value = mock_obj
-
-        mock_company = MagicMock()
-        mock_company.get_filings.return_value = [mock_filing]
-
-        with (
-            patch("edgar.settings.set_identity"),
-            patch("edgar.entity.Company", return_value=mock_company),
-        ):
-            result = parse_10k("AAPL")
+        result = self._parse(income=[row("us-gaap_Revenues", 100.0)], balance=RuntimeError("bs broken"))
         assert result is not None
-        assert result.get("revenue") == 100e9
+        assert result["revenue"] == 100.0
 
 
 class TestFilingsLargeBatchLog:
