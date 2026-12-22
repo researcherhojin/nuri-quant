@@ -227,7 +227,6 @@ export async function StrategyDashboard() {
                 </div>
               ))}
             </div>
-            <p className="text-[10px] text-faint mt-2">Monte Carlo p&lt;0.01 (99.6th percentile)</p>
           </CardContent>
         </Card>
       </div>

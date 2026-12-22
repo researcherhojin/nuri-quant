@@ -324,4 +324,17 @@ describe("StrategyDashboard branch coverage", () => {
     expect(value?.textContent).toBe(text);
     expect(signColors(value)).toEqual([color]);
   });
+
+  // /api/backtest 는 유의성 검정을 실행하지도 반환하지도 않는다 — 검정 결과처럼 읽히는 고정 문구를 두지 않는다
+  it.each([
+    { name: "with crisis windows", stress: [{ name: "Made-up window", spy_return: -5, strategy_return: -2, protected: true }] },
+    { name: "without crisis windows", stress: [] },
+  ])("claims no significance test the API does not return, $name", async ({ stress }) => {
+    mockResponses({}, { stress });
+    const { container } = render(await StrategyDashboard());
+
+    expect(screen.getByText("Crisis Protection")).toBeInTheDocument();
+    expect(screen.queryAllByText("Made-up window")).toHaveLength(stress.length);
+    expect(container.textContent).not.toMatch(/monte\s*carlo|percentile|\bp\s*[<=]\s*0?\.\d/i);
+  });
 });
