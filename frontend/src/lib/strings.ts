@@ -494,6 +494,17 @@ export const EXPLORE = {
   COLLECT_HINT: "make scan-extended로 전체 종목 수집",
 } as const;
 
+/* ── 초과 승률 (Signals · Explore) ──────────────────────────── */
+// 비교 대상은 같은 종목의 무작위 진입이다 — "시장 대비" 로 읽힐 문구를 쓰지 않는다.
+export const EXCESS_WIN_RATE = {
+  COL_ALL_TIME: "초과 승률(무작위 진입 대비) · 전체",
+  COL_RECENT: "초과 승률(무작위 진입 대비) · 최근 90일",
+  SMALL_SAMPLE: "표본 적음",
+  SCORECARD_NOTE: "초과 승률은 시그널 승률에서, 같은 종목에 진입일 앞뒤 기간의 모든 거래일에 진입해 같은 기간 보유했을 때의 승률을 뺀 값입니다. 시장 지수 대비가 아닙니다. 건수는 이 비교가 가능한 거래만, 일수는 서로 다른 진입일만 세므로 Trades와 다를 수 있습니다.",
+  CHIP_LABEL: "초과",
+  CHIP_NOTE: "초과 = 초과 승률(무작위 진입 대비), 전체 기간. 뒤의 숫자는 비교한 거래 수·진입일 수",
+} as const;
+
 export const REGIME_GUIDE = {
   bull: "추세 매수 유리 — 시그널 매수 진입 가능",
   bear: "방어 자세 — 신규 매수 자제, 손절 엄수",

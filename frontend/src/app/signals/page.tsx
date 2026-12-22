@@ -2,13 +2,15 @@ export const dynamic = "force-dynamic";
 
 import { Suspense } from "react";
 import { fetchAPI } from "@/lib/api";
-import { ERRORS, NAV } from "@/lib/strings";
+import { ERRORS, EXCESS_WIN_RATE, NAV } from "@/lib/strings";
 import { Card, CardContent } from "@/components/ui/card";
 import { ClientTable } from "@/components/ui/client-table";
+import type { ExcessStats } from "@/components/ui/excess-win-rate";
 
 interface Scorecard {
   signal_id: string; total_trades: number; win_rate: number | null; avg_return: number | null;
   profit_factor: number | null; max_return: number | null; max_loss: number | null;
+  excess_all_time?: ExcessStats | null; excess_recent_90d?: ExcessStats | null;
 }
 
 function pf(v: number | null | undefined) {
@@ -37,6 +39,7 @@ async function ScorecardSection() {
       <CardContent className="pt-5">
         <p className="text-xs text-muted-foreground mb-3">Signal Scorecard — {data.date}</p>
         <ClientTable variant="scorecard" data={sorted} />
+        <p className="text-[10px] text-muted-foreground mt-3">{EXCESS_WIN_RATE.SCORECARD_NOTE}</p>
       </CardContent>
     </Card>
   );

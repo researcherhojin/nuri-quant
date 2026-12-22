@@ -2,8 +2,9 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { Lightbulb } from "lucide-react";
 import { fetchAPI } from "@/lib/api";
+import { ExcessWinRate, type ExcessStats } from "@/components/ui/excess-win-rate";
 import { StatusBadge } from "@/components/ui/status-badge";
-import { EXPLORE, REGIME_GUIDE, NAV } from "@/lib/strings";
+import { EXCESS_WIN_RATE, EXPLORE, REGIME_GUIDE, NAV } from "@/lib/strings";
 import { trendKo, vixZone, fgLabel, macroLevel, signalKo, formatPrice, formatDelta, tickerDisplay, POPULAR_US, POPULAR_KR } from "./helpers";
 
 // ── Types ──
@@ -12,6 +13,8 @@ interface Candidate {
   direction: string;
   signal_id: string;
   confidence: number;
+  excess_all_time?: ExcessStats | null;
+  excess_snapshot_date?: string | null;
 }
 
 // ── Search component (Client) ──
@@ -132,8 +135,10 @@ export async function RecentSignals() {
     return true;
   });
 
+  const snapshotDate = candidates[0].excess_snapshot_date;
+
   return (
-    <div className="flex flex-wrap gap-2 px-2">
+    <div className="flex flex-wrap gap-x-4 gap-y-2 px-2">
       {unique.slice(0, 8).map((c, i) => (
         <Link
           key={`${c.ticker}-${i}`}
@@ -143,8 +148,12 @@ export async function RecentSignals() {
           <span className="text-zinc-200 font-medium">{tickerDisplay(c.ticker)}</span>
           <span className="text-zinc-500">{signalKo(c.signal_id ?? "")}</span>
           <StatusBadge status={c.direction} size="sm" />
+          <span className="whitespace-nowrap text-zinc-500">{EXCESS_WIN_RATE.CHIP_LABEL} <ExcessWinRate stats={c.excess_all_time} /></span>
         </Link>
       ))}
+      <p className="basis-full text-[10px] text-zinc-500">
+        {EXCESS_WIN_RATE.CHIP_NOTE}{snapshotDate && ` (${snapshotDate} 기준)`}
+      </p>
     </div>
   );
 }

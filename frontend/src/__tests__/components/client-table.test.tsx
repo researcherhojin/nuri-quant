@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { ClientTable } from "@/components/ui/client-table";
+import { EXCESS_WIN_RATE } from "@/lib/strings";
 
 // DataTable is a client component used by ClientTable
 // We don't mock it — we test the integrated output
@@ -37,9 +38,41 @@ describe("ClientTable", () => {
     ];
 
     render(<ClientTable variant="scorecard" data={data} />);
-    expect(screen.getAllByText("—")).toHaveLength(3);
+    expect(screen.getAllByText("—")).toHaveLength(5);
     expect(screen.queryByText("null")).not.toBeInTheDocument();
     expect(screen.queryByText("0.0%")).not.toBeInTheDocument();
+  });
+
+  it("scorecard excess win rate: value in %p with its own trade and entry-day counts", () => {
+    const stats = (excess_win_rate: number | null, baseline_trades: number | null, entry_dates: number | null) =>
+      ({ excess_win_rate, baseline_trades, entry_dates });
+
+    const row = { total_trades: 900, win_rate: 0.6, profit_factor: 1.5, avg_return: 1 };
+
+    render(<ClientTable variant="scorecard" data={[
+      { ...row, signal_id: "a", excess_all_time: stats(0.031, 1812, 240), excess_recent_90d: { ...stats(-0.0464, 64, 31), small_sample: false } },
+      { ...row, signal_id: "b", excess_all_time: stats(0, 90, 40), excess_recent_90d: { ...stats(0.125, 12, 6), small_sample: true } },
+      { ...row, signal_id: "c", excess_all_time: stats(-0.0004, 90, null), excess_recent_90d: { ...stats(null, 0, 0), small_sample: true } },
+      { ...row, signal_id: "d", excess_all_time: stats(null, null, null), excess_recent_90d: { ...stats(null, null, null), small_sample: null } },
+    ]} />);
+
+    const cells = screen.getAllByRole("row").slice(1).map((r) => [r.children[1], r.children[5], r.children[6]]);
+    expect(cells.map((c) => c.map((el) => el.textContent))).toEqual([
+      ["900", "+3.1%p 1,812건·240일", "-4.6%p 64건·31일"],
+      ["900", "0.0%p 90건·40일", `+12.5%p 12건·6일 ${EXCESS_WIN_RATE.SMALL_SAMPLE}`],
+      ["900", "0.0%p 90건·—일", `— 0건·0일 ${EXCESS_WIN_RATE.SMALL_SAMPLE}`],
+      ["900", "—", "—"],
+    ]);
+
+    // 표본이 적은 값은 방향 색을 쓰지 않는다
+    const color = (el: Element) => el.querySelector("span > span")?.className;
+    expect([color(cells[0][1]), color(cells[0][2]), color(cells[1][2])]).toEqual(["text-emerald-400", "text-red-400", "text-muted-foreground"]);
+  });
+
+  it("scorecard excess headers name the random-entry comparison, not the market", () => {
+    render(<ClientTable variant="scorecard" data={[]} />);
+    const headers = screen.getAllByRole("columnheader").map((h) => h.textContent);
+    expect(headers.slice(-2)).toEqual(["초과 승률(무작위 진입 대비) · 전체", "초과 승률(무작위 진입 대비) · 최근 90일"]);
   });
 
   // ─── Variant: drift ─────────────────────────────────────

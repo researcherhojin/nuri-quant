@@ -11,8 +11,10 @@
  *   <ClientTable variant="scorecard" data={data} />
  */
 import { DataTable, type Column } from "./data-table";
+import { ExcessWinRate, type ExcessStats } from "./excess-win-rate";
 import { StatusBadge } from "./status-badge";
 import { formatMoney } from "@/lib/format";
+import { EXCESS_WIN_RATE } from "@/lib/strings";
 import { isNumber } from "@/lib/types";
 import { lookup } from "@/lib/utils";
 
@@ -55,6 +57,8 @@ const drift = (v: number | null | undefined, row: { all_time_excess?: number | n
 
 const num = (v: number | null | undefined) => (v == null ? "—" : isNumber(v) ? v.toFixed(1) : String(v));
 
+const excess = (v: ExcessStats | null | undefined) => <ExcessWinRate stats={v} />;
+
 const badge = (v: string) => <StatusBadge status={v} size="sm" />;
 
 const badgeMd = (v: string) => <StatusBadge status={v} size="md" />;
@@ -77,6 +81,8 @@ const VARIANTS = {
     { key: "win_rate", label: "Win Rate", align: "right", render: winRate },
     { key: "profit_factor", label: "PF", align: "right", render: num },
     { key: "avg_return", label: "Avg Return", align: "right", render: pct },
+    { key: "excess_all_time", label: EXCESS_WIN_RATE.COL_ALL_TIME, align: "right", render: excess },
+    { key: "excess_recent_90d", label: EXCESS_WIN_RATE.COL_RECENT, align: "right", render: excess },
   ],
   // #1219: scan/swing 두 변형이 같은 스캔의 중복 뷰였다 — union 병합 단일 변형.
   // 병합 특성상 어느 쪽에도 없는 필드가 있어 렌더러는 전부 null 허용 (—).

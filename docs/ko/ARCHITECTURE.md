@@ -442,7 +442,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 | `decision_outcomes` | forward-outcome ledger: 7/14/30일 시점의 실현 수익률, benchmark 수익률, alpha, hit threshold |
 | `positions` | Long/Short 전략 position |
 | `swing_trades` | 시장 전반 swing trade position |
-| `strategy_memory` | 날짜당 한 세트의 snapshot: 주간 `memory_snapshot` job 이 먼저 실행한 backtest 기반 시그널 성과(#2211; 그 전에는 이미 있던 최신 `signal_results.csv` 기반). migration 81 부터 각 행은 `excess_win_rate`(같은 종목에서 진입일 앞뒤 30거래일의 모든 날에 같은 보유기간으로 진입했을 때보다 높은 승률), `baseline_trades`(그 기준선이 있는 거래 수), `entry_dates` 도 저장한다. 시그널 drift 는 초과 승률의 변화(최근 90일 − 전체)이며, 기준선 있는 최근 거래 30건 이상·진입일 15일 이상일 때만 판정한다(#2241). regime 이 `all` 인 `agent_<name>_accuracy` 행은 #1772 에서 은퇴한 주간 job 이 남긴 이력이다 |
+| `strategy_memory` | 날짜당 한 세트의 snapshot: 주간 `memory_snapshot` job 이 먼저 실행한 backtest 기반 시그널 성과(#2211; 그 전에는 이미 있던 최신 `signal_results.csv` 기반). migration 81 부터 각 행은 `excess_win_rate`(같은 종목에서 진입일 앞뒤 30거래일의 모든 날에 같은 보유기간으로 진입했을 때보다 높은 승률), `baseline_trades`(그 기준선이 있는 거래 수), `entry_dates` 도 저장한다. 시그널 drift 는 초과 승률의 변화(최근 90일 − 전체)이며, 기준선 있는 최근 거래 30건 이상·진입일 15일 이상일 때만 판정한다(#2241). `/api/scorecard`(scorecard 날짜가 snapshot 날짜와 같을 때만)와 `/api/candidates` 는 전체 · 최근 90일 값을 표본 크기와 함께 표시용으로 돌려주며, confidence 와 순서는 바꾸지 않는다(#2259). regime 이 `all` 인 `agent_<name>_accuracy` 행은 #1772 에서 은퇴한 주간 job 이 남긴 이력이다 |
 | `analyst_ratings` | upgrade/downgrade 이력 |
 | `earnings_surprises` | EPS 실제치 vs 추정치 |
 | `insider_trades` | 내부자 매수/매도 거래 |
@@ -539,7 +539,7 @@ data/
 
 ## 테스트
 
-10,432 backend tests across 474 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-07 main CI 에서 Vitest 는 파일 118개의 테스트 1,489개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,450 backend tests across 475 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-07 main CI 에서 Vitest 는 파일 118개의 테스트 1,489개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989513) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/47731267652/job/146340989468) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 

@@ -22,6 +22,7 @@ vi.mock("@/lib/api", () => ({
 
 import { RecentSignals } from "./page-view";
 import { signalKo } from "./helpers";
+import { EXCESS_WIN_RATE } from "@/lib/strings";
 
 beforeEach(() => {
   fetchAPIMock.mockReset();
@@ -62,5 +63,35 @@ describe("RecentSignals — signal_id nullish fallback (line 141 `?? \"\"`)", ()
     const labelSpans = msftLink!.querySelectorAll("span");
     // span[0] = ticker, span[1] = signalKo(fallback) === ""
     expect(labelSpans[1]?.textContent).toBe("");
+  });
+});
+
+describe("RecentSignals — excess win rate", () => {
+  const candidate = { ticker: "AAPL", direction: "BUY", signal_id: "rsi_oversold", confidence: 90 };
+
+  it("shows the all-time value with its sample size and the snapshot date", async () => {
+    fetchAPIMock.mockResolvedValue({ candidates: [{
+      ...candidate, excess_snapshot_date: "2026-01-04",
+      excess_all_time: { excess_win_rate: 0.031, baseline_trades: 812, entry_dates: 240 },
+      excess_recent_90d: { excess_win_rate: -0.2, baseline_trades: 5, entry_dates: 3, small_sample: true },
+    }] });
+
+    const { container } = render(await RecentSignals());
+
+    expect(container.querySelector("a")).toHaveTextContent("초과 +3.1%p 812건·240일");
+    expect(container).not.toHaveTextContent("20.0%p");
+    expect(container).toHaveTextContent(`${EXCESS_WIN_RATE.CHIP_NOTE} (2026-01-04 기준)`);
+  });
+
+  it("shows the empty mark before the first snapshot with a baseline", async () => {
+    fetchAPIMock.mockResolvedValue({ candidates: [{
+      ...candidate, excess_snapshot_date: null,
+      excess_all_time: { excess_win_rate: null, baseline_trades: null, entry_dates: null },
+    }] });
+
+    const { container } = render(await RecentSignals());
+
+    expect(container.querySelector("a")).toHaveTextContent(/초과 —$/);
+    expect(container).not.toHaveTextContent("기준)");
   });
 });
