@@ -23,8 +23,8 @@ from nuri.quant.regime.classifier import (
     SPECIAL_REGIMES,
     RegimeState,
     _classify_single,
-    _get_vix,
     _load_spy_series,
+    _load_vix_asof,
     classify_regime,
     compute_dynamic_thresholds,
 )
@@ -123,9 +123,10 @@ def analyze_signal_by_regime(db_path=None, results_csv: Path | None = None) -> p
 
     # SPY date → 레짐 매핑 테이블 구축 (매 거래일)
     spy_df = spy_df.dropna(subset=["sma50", "sma200"])
+    vix_asof = _load_vix_asof(db_path)
     date_to_regime = {}
     for _, row in spy_df.iterrows():
-        vix = _get_vix(date=row["date"], db_path=db_path)
+        vix = vix_asof(row["date"])
         bb_w = float(row["bb_width"]) if pd.notna(row["bb_width"]) else 0
         trend, vol = _classify_single(
             row["close"],
