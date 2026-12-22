@@ -66,6 +66,7 @@ SOURCE_ROLES: dict[str, tuple[str, ...]] = {
     "ticker_news": ("news", "sentiment"),
     "macro_events": ("news",),
     "calendar": ("news",),
+    "etf_flows": ("sentiment",),
 }
 #: 시장 심리 지표는 감성, 나머지 거시 지표는 뉴스 분석가 (원본 News Analyst 가 거시 지표를 받는다)
 SENTIMENT_MACRO = frozenset({"macro.vix", "macro.put_call_ratio", "macro.fear_greed"})
@@ -76,6 +77,8 @@ INFRA_PREFIXES = ("transport:", "not_sent:", "review_call", "over_budget")
 def roles_for(source: str) -> tuple[str, ...]:
     if source.startswith("macro."):
         return ("sentiment",) if source in SENTIMENT_MACRO else ("news",)
+    if source.startswith("etf_flows."):  # 시장 묶음은 ETF 마다 `etf_flows.<ETF>`
+        return SOURCE_ROLES["etf_flows"]
     if source not in SOURCE_ROLES:
         raise ValueError(f"evidence source {source!r} has no analyst role — add it to SOURCE_ROLES")
     return SOURCE_ROLES[source]
