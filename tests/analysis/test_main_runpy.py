@@ -6,6 +6,8 @@ Each test patches DB-dependent leaf functions to keep main() fast + deterministi
 
 from __future__ import annotations
 
+import re
+
 
 class TestChartsMain:
     def test_charts_main_help_when_no_flags(self, db_path, capsys):
@@ -45,7 +47,9 @@ class TestEvidenceChartsMain:
         assert len(names) == 5
         assert {f.name for f in files} == set(names)
         assert all("<html>" in f.read_text() for f in files)
-        assert "SPY 가격 데이터 없음" in (directory / "regime_evidence.html").read_text()
+        # stdlib json 엔진은 plotly JSON 의 한글을 \uXXXX 로 쓴다 — 풀어서 비교한다.
+        body = (directory / "regime_evidence.html").read_text()
+        assert "SPY 가격 데이터 없음" in re.sub(r"\\u([0-9a-f]{4})", lambda m: chr(int(m[1], 16)), body)
         assert "증거 차트 생성 완료: 5개" in out
 
 

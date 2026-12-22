@@ -24,7 +24,7 @@ classifiers = [
 dependencies = [
     # ─── Data collection (collectors) ─────────────────────────
     "beautifulsoup4>=4.12.0",
-    "edgartools>=5.0.0",
+    "edgartools>=6.7.0",  # security floor: 6.7.0 부터 orjson 을 의존하지 않는다 (GHSA-x24x-6cph-g679, 수정판 없음)
     "finance-datareader>=0.9.110",  # KOSPI 200 fetch (universe_sync #272)
     "fredapi>=0.5.2",
     "pykrx>=1.2.4",
