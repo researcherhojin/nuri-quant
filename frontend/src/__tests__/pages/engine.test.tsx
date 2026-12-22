@@ -71,8 +71,8 @@ const mockMemoryData = {
     {
       signal_id: "rsi_oversold",
       regime: "bull_low_vol",
-      all_time_wr: 65.0,
-      recent_wr: 45.0,
+      all_time_wr: 0.65,
+      recent_wr: 0.45,
       drift_pct: -20.0,
       status: "degrading",
       detail: "Win rate dropped 20%",

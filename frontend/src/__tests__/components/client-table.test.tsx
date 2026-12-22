@@ -45,7 +45,7 @@ describe("ClientTable", () => {
   // ─── Variant: drift ─────────────────────────────────────
   it("renders drift variant columns", () => {
     const data = [
-      { signal_id: "rsi_oversold", status: "stable", all_time_wr: 65, recent_wr: 60, drift_pct: -5 },
+      { signal_id: "rsi_oversold", status: "stable", all_time_wr: 0.65, recent_wr: 0.6, drift_pct: -5 },
     ];
 
     render(<ClientTable variant="drift" data={data} />);
@@ -58,12 +58,23 @@ describe("ClientTable", () => {
 
   it("renders drift data with percentages", () => {
     const data = [
-      { signal_id: "rsi_oversold", status: "degrading", all_time_wr: 65, recent_wr: 45, drift_pct: -20 },
+      { signal_id: "rsi_oversold", status: "degrading", all_time_wr: 0.65, recent_wr: 0.45, drift_pct: -20 },
     ];
 
     render(<ClientTable variant="drift" data={data} />);
     expect(screen.getByText("rsi_oversold")).toBeInTheDocument();
     expect(screen.getByText("degrading")).toBeInTheDocument();
+  });
+
+  it("drift win rates: 0-1 ratios show as percentages, a missing one as the empty mark", () => {
+    render(<ClientTable variant="drift" data={[
+      { signal_id: "rsi_oversold", status: "stable", all_time_wr: 0.5, recent_wr: 0.473, drift_pct: -5.4, all_time_excess: null },
+      { signal_id: "macd_golden", status: "stable", all_time_wr: 0, recent_wr: 1, drift_pct: 0, all_time_excess: 0 },
+      { signal_id: "gap_up", status: "stable", all_time_wr: null, recent_wr: undefined, drift_pct: 0, all_time_excess: null },
+    ]} />);
+
+    const winRates = screen.getAllByRole("row").slice(1).map((row) => [2, 3].map((i) => row.children[i].textContent));
+    expect(winRates).toEqual([["+50.0%", "+47.3%"], ["0.0%", "+100.0%"], ["—", "—"]]);
   });
 
   // drift_pct 단위: 기준선 있는 스냅샷 %p · 옛 스냅샷 % · 기준선 없는 판정 보류는 측정값 없음
