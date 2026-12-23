@@ -3,13 +3,13 @@
 # Nuri-Quant DB 복원 — 백업에서 portfolio.db 복원
 #
 # 사용법:
-#   bash scripts/restore.sh                    # 최신 백업 복원
-#   bash scripts/restore.sh portfolio_20260330_120000.db  # 특정 백업 복원
+#   bash scripts/db/restore.sh                    # 최신 백업 복원
+#   bash scripts/db/restore.sh portfolio_20260330_120000.db  # 특정 백업 복원
 # ═══════════════════════════════════════════════════════
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
 
 BACKUP_DIR="$PROJECT_DIR/data/backups"
 DB_FILE="$PROJECT_DIR/data/portfolio.db"
