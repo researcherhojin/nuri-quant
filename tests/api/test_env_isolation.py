@@ -33,7 +33,7 @@ from unittest.mock import patch
 
 with patch("dotenv.main.find_dotenv", return_value=sys.argv[1]):
     import tests.conftest
-    from nuri.api import auth, main
+    from nuri.api import main, auth
 
 assert auth._AUTH_ENABLED is False
 assert auth._API_KEY == ""
