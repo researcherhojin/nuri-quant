@@ -43,10 +43,13 @@ def db_path_mp(tmp_path, monkeypatch):
     return path
 
 
-@pytest.fixture
-def bull_market(db_path):
+# 난수를 쓰는 픽스처는 `_build_*` 함수가 고정 시드의 로컬 Generator 로 만든다. 전역 `np.random` 을 쓰면
+# 앞선 테스트에 따라 레짐이 바뀌고(간헐 CI 실패) `np.random.seed()` 는 뒤따르는 테스트를 오염시킨다.
+# `test_fixture_determinism.py` 가 같은 함수를 두 번 불러 잠근다.
+def _build_bull_market(db_path):
+    rng = np.random.default_rng(42)
     dates = pd.date_range(end=today_kst(), periods=300)
-    close = np.linspace(100, 200, 300) + np.random.normal(0, 1, 300)
+    close = np.linspace(100, 200, 300) + rng.normal(0, 1, 300)
     df = pd.DataFrame(
         {
             "ticker": "SPY",
@@ -71,11 +74,16 @@ def bull_market(db_path):
 
 
 @pytest.fixture
-def bear_market(db_path):
+def bull_market(db_path):
+    return _build_bull_market(db_path)
+
+
+def _build_bear_market(db_path):
+    rng = np.random.default_rng(42)
     dates = pd.date_range(end=today_kst(), periods=300)
     up = np.linspace(150, 200, 200)
     down = np.linspace(200, 130, 100)
-    close = np.concatenate([up, down]) + np.random.normal(0, 0.5, 300)
+    close = np.concatenate([up, down]) + rng.normal(0, 0.5, 300)
     df = pd.DataFrame(
         {
             "ticker": "SPY",
@@ -100,8 +108,13 @@ def bear_market(db_path):
 
 
 @pytest.fixture
-def euphoria_market(db_path):
-    close = np.linspace(100, 200, 300) + np.random.normal(0, 0.5, 300)
+def bear_market(db_path):
+    return _build_bear_market(db_path)
+
+
+def _build_euphoria_market(db_path):
+    rng = np.random.default_rng(42)
+    close = np.linspace(100, 200, 300) + rng.normal(0, 0.5, 300)
     dates = _insert_spy_data(db_path, close)
     upsert_macro(
         [
@@ -114,10 +127,15 @@ def euphoria_market(db_path):
 
 
 @pytest.fixture
-def recovery_market(db_path):
-    phase1 = np.full(100, 180.0) + np.random.normal(0, 0.3, 100)
-    phase2 = np.linspace(180, 130, 100) + np.random.normal(0, 0.3, 100)
-    phase3 = np.linspace(130, 190, 100) + np.random.normal(0, 0.3, 100)
+def euphoria_market(db_path):
+    return _build_euphoria_market(db_path)
+
+
+def _build_recovery_market(db_path):
+    rng = np.random.default_rng(42)
+    phase1 = np.full(100, 180.0) + rng.normal(0, 0.3, 100)
+    phase2 = np.linspace(180, 130, 100) + rng.normal(0, 0.3, 100)
+    phase3 = np.linspace(130, 190, 100) + rng.normal(0, 0.3, 100)
     close = np.concatenate([phase1, phase2, phase3])
     dates = _insert_spy_data(db_path, close)
     upsert_macro(
@@ -131,11 +149,15 @@ def recovery_market(db_path):
 
 
 @pytest.fixture
-def factor_data(db_path_mp):
-    """Factor tests: prices + signals + macro."""
+def recovery_market(db_path):
+    return _build_recovery_market(db_path)
+
+
+def _build_factor_data(db_path_mp):
+    rng = np.random.default_rng(42)
     dates = pd.bdate_range("2024-01-01", periods=60)
     for ticker, base in [("AAPL", 150), ("MSFT", 300), ("GOOG", 140)]:
-        close = np.linspace(base, base * 1.2, 60) + np.random.normal(0, 1, 60)
+        close = np.linspace(base, base * 1.2, 60) + rng.normal(0, 1, 60)
         df = pd.DataFrame(
             {
                 "ticker": ticker,
@@ -177,6 +199,12 @@ def factor_data(db_path_mp):
 
 
 @pytest.fixture
+def factor_data(db_path_mp):
+    """Factor tests: prices + signals + macro."""
+    return _build_factor_data(db_path_mp)
+
+
+@pytest.fixture
 def sample_prices(db_path):
     """60-day V-shape prices (from test_validation)."""
     dates = pd.bdate_range("2025-01-01", periods=60)
@@ -199,14 +227,13 @@ def sample_prices(db_path):
     return db_path
 
 
-@pytest.fixture
-def long_prices(db_path):
-    """300-day SMA cross prices (from test_validation)."""
+def _build_long_prices(db_path):
+    rng = np.random.default_rng(42)
     dates = pd.bdate_range("2024-01-01", periods=300)
     phase1 = np.linspace(100, 180, 150)
     phase2 = np.linspace(180, 120, 80)
     phase3 = np.linspace(120, 160, 70)
-    close = np.concatenate([phase1, phase2, phase3]) + np.random.normal(0, 0.5, 300)
+    close = np.concatenate([phase1, phase2, phase3]) + rng.normal(0, 0.5, 300)
     df = pd.DataFrame(
         {
             "ticker": "LONG",
@@ -224,8 +251,13 @@ def long_prices(db_path):
 
 
 @pytest.fixture
-def full_db(db_path_mp):
-    """Rich DB with prices + signals + macro (from test_sixty_percent)."""
+def long_prices(db_path):
+    """300-day SMA cross prices (from test_validation)."""
+    return _build_long_prices(db_path)
+
+
+def _build_full_db(db_path_mp):
+    rng = np.random.default_rng(42)
     today = today_kst()
     with get_db(db_path_mp) as conn:
         for t, q, p, s in [("AAPL", 10, 150, "Technology"), ("MSFT", 5, 300, "Software"), ("TSLA", 8, 340, "SectorA")]:
@@ -236,13 +268,12 @@ def full_db(db_path_mp):
             )
     dates = pd.date_range(end=today, periods=400)
     for ticker, base in [("SPY", 400), ("AAPL", 140), ("MSFT", 280), ("TSLA", 300)]:
-        np.random.seed(42)
         close = np.linspace(base, base * 1.2, 400)
-        noise = np.random.normal(0, base * 0.01, 400)
+        noise = rng.normal(0, base * 0.01, 400)
         close = close + noise
         high = close * 1.01
         low = close * 0.99
-        volume = np.random.randint(500000, 2000000, 400)
+        volume = rng.integers(500000, 2000000, 400)
         df = pd.DataFrame(
             {
                 "ticker": ticker,
@@ -266,7 +297,7 @@ def full_db(db_path_mp):
                 sma200 = 145 + i * 0.05
                 bb_upper = sma20 * 1.04
                 bb_lower = sma20 * 0.96
-                macd = 0.5 * np.sin(i / 10) + np.random.normal(0, 0.2)
+                macd = 0.5 * np.sin(i / 10) + rng.normal(0, 0.2)
                 macd_signal = 0.5 * np.sin((i - 3) / 10)
                 conn.execute(
                     "INSERT OR IGNORE INTO signals "
@@ -285,6 +316,12 @@ def full_db(db_path_mp):
         db_path_mp,
     )
     return db_path_mp
+
+
+@pytest.fixture
+def full_db(db_path_mp):
+    """Rich DB with prices + signals + macro (from test_sixty_percent)."""
+    return _build_full_db(db_path_mp)
 
 
 @pytest.fixture
@@ -375,10 +412,10 @@ def rich_db(tmp_path, monkeypatch):
     return path
 
 
-@pytest.fixture
-def volume_spike_prices(db_path):
+def _build_volume_spike_prices(db_path):
+    rng = np.random.default_rng(42)
     dates = pd.date_range("2025-01-01", periods=60)
-    close = np.linspace(100, 120, 60) + np.random.normal(0, 0.3, 60)
+    close = np.linspace(100, 120, 60) + rng.normal(0, 0.3, 60)
     volume = np.full(60, 1_000_000, dtype=float)
     volume[40] = 4_000_000
     df = pd.DataFrame(
@@ -395,6 +432,11 @@ def volume_spike_prices(db_path):
     )
     upsert_prices(df, db_path)
     return db_path
+
+
+@pytest.fixture
+def volume_spike_prices(db_path):
+    return _build_volume_spike_prices(db_path)
 
 
 @pytest.fixture
