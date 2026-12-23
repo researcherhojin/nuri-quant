@@ -23,6 +23,7 @@ Exit code
     python scripts/validate_portfolio.py --config config/portfolio.example.yaml
     python scripts/validate_portfolio.py --quiet      # invalid만 출력
 """
+
 from __future__ import annotations
 
 import argparse
@@ -32,7 +33,7 @@ from pathlib import Path
 
 from scripts.ops.import_portfolio import load_holdings_by_account
 
-ROOT = Path(__file__).parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = ROOT / "config" / "portfolio.yaml"
 
 GREEN = "\033[0;32m"
@@ -100,15 +101,13 @@ def print_report(results: list[TickerCheckResult], *, quiet: bool = False) -> No
 
     if not quiet:
         print(f"{CYAN}=== Nuri-Quant Portfolio Validation ==={NC}")
-        print(f"  Checked: {len(results)} tickers across "
-              f"{len({r.account for r in results})} accounts")
+        print(f"  Checked: {len(results)} tickers across {len({r.account for r in results})} accounts")
         print()
 
         if valid:
             print(f"{GREEN}✓ Valid ({len(valid)}){NC}")
             for r in valid:
-                print(f"  {DIM}{r.account:20s} {r.ticker:15s} "
-                      f"{r.rows} rows{NC}")
+                print(f"  {DIM}{r.account:20s} {r.ticker:15s} {r.rows} rows{NC}")
             print()
 
     if invalid:
@@ -117,8 +116,7 @@ def print_report(results: list[TickerCheckResult], *, quiet: bool = False) -> No
             tail = r.error or "no recent data — possibly delisted, mistyped, or non-trading day"
             print(f"  {YELLOW}{r.account:20s} {r.ticker:15s}{NC}  → {tail}")
         print()
-        print(f"{YELLOW}Action: verify each ticker manually and remove from "
-              f"config/portfolio.yaml if delisted.{NC}")
+        print(f"{YELLOW}Action: verify each ticker manually and remove from config/portfolio.yaml if delisted.{NC}")
     elif not quiet:
         print(f"{GREEN}All tickers valid.{NC}")
 

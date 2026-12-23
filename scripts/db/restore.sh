@@ -3,13 +3,28 @@
 # Nuri-Quant DB 복원 — 백업에서 portfolio.db 복원
 #
 # 사용법:
-#   bash scripts/restore.sh                    # 최신 백업 복원
-#   bash scripts/restore.sh portfolio_20260330_120000.db  # 특정 백업 복원
+#   bash scripts/db/restore.sh                    # 최신 백업 복원
+#   bash scripts/db/restore.sh portfolio_20260330_120000.db  # 특정 백업 복원
 # ═══════════════════════════════════════════════════════
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
+# 심볼릭 링크로 실행해도 실제 스크립트 위치를 쓴다. 링크 위치를 기준으로 잡으면
+# 엉뚱한 트리의 DB 를 덮어쓴다. CDPATH 가 있으면 cd 가 경로를 stdout 에 찍으므로 비운다.
+SOURCE="${BASH_SOURCE[0]}"
+while [ -L "$SOURCE" ]; do
+    LINK_DIR="$(CDPATH="" cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+    SOURCE="$(readlink "$SOURCE")"
+    # 상대 링크는 링크가 있는 디렉터리 기준
+    [[ "$SOURCE" == /* ]] || SOURCE="$LINK_DIR/$SOURCE"
+done
+SCRIPT_DIR="$(CDPATH="" cd -P "$(dirname "$SOURCE")" >/dev/null 2>&1 && pwd)"
+PROJECT_DIR="$(dirname "$(dirname "$SCRIPT_DIR")")"
+
+# 저장소 루트가 아니면 DB 를 건드리기 전에 중단한다
+if [ ! -f "$PROJECT_DIR/pyproject.toml" ] || [ ! -d "$PROJECT_DIR/nuri" ]; then
+    echo "❌ 저장소 루트가 아님 (pyproject.toml 또는 nuri/ 없음): $PROJECT_DIR" >&2
+    exit 1
+fi
 
 BACKUP_DIR="$PROJECT_DIR/data/backups"
 DB_FILE="$PROJECT_DIR/data/portfolio.db"
