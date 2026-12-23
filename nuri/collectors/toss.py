@@ -34,6 +34,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 _TOSS_DIR = _PROJECT_ROOT / "config" / "toss"
 _TOKEN_CACHE = _TOSS_DIR / "cache" / "token.json"
 _EXPIRY_MARGIN_SEC = 300  # 만료 5분 전 갱신
+_STOCKS_BATCH_SIZE = 200
 
 
 class TossCredentialsError(RuntimeError):
@@ -178,6 +179,28 @@ def get_holdings(account_seq: Optional[str] = None) -> list[dict[str, Any]]:
     """
     seq = _resolve_account_seq(account_seq)
     return _unwrap_list(_authed_get("/api/v1/holdings", {}, account_seq=seq), "holdings")
+
+
+def get_stock_markets(symbols: list[str]) -> dict[str, str]:
+    """GET /api/v1/stocks — 심볼별 상장 시장 조회 (read-only, 계좌 불필요)."""
+    unique_symbols = list(dict.fromkeys(symbols))
+    markets: dict[str, str] = {}
+    for start in range(0, len(unique_symbols), _STOCKS_BATCH_SIZE):
+        batch = unique_symbols[start : start + _STOCKS_BATCH_SIZE]
+        data = _authed_get("/api/v1/stocks", {"symbols": ",".join(batch)})
+        result = data.get("result") if isinstance(data, dict) else None
+        if not isinstance(result, list):
+            continue
+        batch_symbols = set(batch)
+        for stock in result:
+            if not isinstance(stock, dict):
+                continue
+            symbol, market = stock.get("symbol"), stock.get("market")
+            if isinstance(symbol, str) and symbol in batch_symbols and isinstance(market, str) and market:
+                if symbol in markets and markets[symbol] != market:
+                    raise ValueError("종목 시장 응답 충돌")
+                markets[symbol] = market
+    return markets
 
 
 def verify() -> int:
