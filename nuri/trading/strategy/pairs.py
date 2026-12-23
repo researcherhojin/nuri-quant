@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from nuri.core.db import get_tickers, query_df
+from nuri.core.ticker_names import is_kr_ticker
 
 logger = logging.getLogger(__name__)
 
@@ -57,7 +58,7 @@ def find_pairs(
     """포트폴리오 내 상관관계 높은 종목 쌍 탐색."""
     tickers = get_tickers(db_path=db_path)
     # US 종목만 (KR 종목은 거래 시간 다름)
-    us_tickers = [t for t in tickers if not t.endswith(".KS")]
+    us_tickers = [t for t in tickers if not is_kr_ticker(t)]
 
     if len(us_tickers) < 2:
         return []

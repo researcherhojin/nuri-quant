@@ -45,6 +45,7 @@ from nuri.agents.actors.walkforward_validator import (
     _sharpe_from_returns,
 )
 from nuri.core.db import query_df, save_backtest
+from nuri.core.ticker_names import is_kr_ticker
 
 _CONFIG_PATH = Path(__file__).parent.parent.parent.parent / "config" / "walkforward.yaml"
 
@@ -130,7 +131,7 @@ def _strategy_net_returns(
 def _build_us_panel(db_path: Optional[Path] = None) -> pd.DataFrame:
     """prices 에서 미국 생존자 universe 의 date-indexed USD close 패널.
 
-    .KS(한국) 제외 — 통화 혼합 방지 (engine.py 와 동일 규율). 현재 prices 에 존재하는
+    .KS/.KQ(한국) 제외 — 통화 혼합 방지 (engine.py 와 동일 규율). 현재 prices 에 존재하는
     ticker = 생존자 (survivorship bias 는 haircut 으로 보정).
     """
     df = query_df("SELECT ticker, date, close FROM prices ORDER BY date", db_path=db_path)
@@ -138,7 +139,7 @@ def _build_us_panel(db_path: Optional[Path] = None) -> pd.DataFrame:
         return pd.DataFrame()
     pivot = df.pivot_table(index="date", columns="ticker", values="close")
     pivot.index = pd.to_datetime(pivot.index)
-    pivot = pivot[[t for t in pivot.columns if not str(t).endswith(".KS")]]
+    pivot = pivot[[t for t in pivot.columns if not is_kr_ticker(t)]]
     return pivot.dropna(axis=1, how="all").ffill()
 
 

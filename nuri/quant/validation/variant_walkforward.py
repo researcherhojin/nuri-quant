@@ -36,6 +36,7 @@ from nuri.agents.actors.walkforward_validator import (
     _sharpe_from_returns,
 )
 from nuri.core.db import query_df, save_backtest
+from nuri.core.ticker_names import is_kr_ticker
 from nuri.quant.validation.strategy_walkforward import (
     _aligned_fx_returns,
     _max_drawdown,
@@ -133,7 +134,7 @@ def _param_warmup(variant: dict, param: dict) -> int:
 def _build_panels(cfg: dict, db_path: Optional[Path] = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """prices 에서 (close, volume) US 패널 — 사전등록 품질 필터 적용.
 
-    .KS 제외(통화 혼합 방지) + exclude_tickers(지수/선물/테스트) + min_history +
+    .KS/.KQ 제외(통화 혼합 방지) + exclude_tickers(지수/선물/테스트) + min_history +
     min_breadth 선두 trim. 필터는 모든 변형과 permutation null 에 동일하게 적용된다.
     """
     pc = cfg["panel"]
@@ -141,7 +142,7 @@ def _build_panels(cfg: dict, db_path: Optional[Path] = None) -> tuple[pd.DataFra
     if df.empty:
         return pd.DataFrame(), pd.DataFrame()
     excl = set(pc["exclude_tickers"])
-    df = df[~df["ticker"].str.endswith(".KS") & ~df["ticker"].isin(excl)]
+    df = df[~df["ticker"].map(is_kr_ticker) & ~df["ticker"].isin(excl)]
     close = df.pivot_table(index="date", columns="ticker", values="close")
     close.index = pd.to_datetime(close.index)
     vol_raw = df.pivot_table(index="date", columns="ticker", values="volume")

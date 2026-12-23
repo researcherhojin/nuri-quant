@@ -132,6 +132,27 @@ class TestEstimatesCollectorMockedYFinance:
         )
         assert collector.collect() == []
 
+    def test_collect_queries_us_tickers_only(self, rich_db, monkeypatch):
+        """`.KS` 만 거르면 `.KQ` 가 yfinance 로 조회되고 `_expected_count` 분모도 부풀린다."""
+        from nuri.collectors.estimates import EstimatesCollector
+
+        collector = EstimatesCollector()
+        tickers = ["AAPL", "005930.KS", "035720.KQ", " 035720.kq ", "MSFT"]
+        monkeypatch.setattr(collector, "_get_tickers", lambda market=None, source="portfolio": tickers)
+        mock_yf = MagicMock()
+        mock_yf.Ticker.return_value.info = {
+            "regularMarketPrice": 200.0,
+            "targetMeanPrice": 220.0,
+            "numberOfAnalystOpinions": 30,
+        }
+        monkeypatch.setitem(__import__("sys").modules, "yfinance", mock_yf)
+
+        results = collector.collect()
+
+        assert sorted(call.args[0] for call in mock_yf.Ticker.call_args_list) == ["AAPL", "MSFT"]
+        assert sorted(r["ticker"] for r in results) == ["AAPL", "MSFT"]
+        assert collector._expected_count == 2
+
     def test_save_empty(self, rich_db):
         from nuri.collectors.estimates import EstimatesCollector
 

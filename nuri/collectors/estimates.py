@@ -1,7 +1,7 @@
 """
 애널리스트 컨센서스 수집기 — yfinance ticker.info 기반.
 
-목표가, 투자의견, 애널리스트 수를 수집. 한국 종목(.KS)은 yfinance가 컨센서스
+목표가, 투자의견, 애널리스트 수를 수집. 한국 종목(.KS/.KQ)은 yfinance가 컨센서스
 데이터를 제공하지 않으므로 자동 스킵.
 
 이전 OpenBB equity.estimates.consensus는 openbb-core 버전 충돌(`OBBject_EquityInfo`
@@ -22,6 +22,7 @@ import pandas as pd
 
 from nuri.collectors.base import BaseCollector
 from nuri.core.db import get_db, query
+from nuri.core.ticker_names import is_kr_ticker
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +45,10 @@ class EstimatesCollector(BaseCollector):
             self.logger.warning("수집할 종목이 없습니다")
             return []
 
-        # yfinance는 한국 종목(.KS) 컨센서스 데이터 미제공 — 스킵
-        us_tickers = [t for t in tickers if not t.endswith(".KS")]
+        # yfinance는 한국 종목(.KS/.KQ) 컨센서스 데이터 미제공 — 스킵
+        us_tickers = [t for t in tickers if not is_kr_ticker(t.strip().upper())]
         if not us_tickers:
-            self.logger.warning("US 종목이 없습니다 (yfinance 컨센서스는 .KS 미지원)")
+            self.logger.warning("US 종목이 없습니다 (yfinance 컨센서스는 .KS/.KQ 미지원)")
             return []
 
         # MAX_FAILURE_RATE 가드 활성화 — yfinance consensus 1 record/ticker. KR 제외 후
