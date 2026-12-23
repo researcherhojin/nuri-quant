@@ -1,3 +1,4 @@
+# cspell:words rootpage NOTADB
 import hashlib
 import os
 import shutil
@@ -241,6 +242,68 @@ def test_restore_refuses_an_open_wal_database(tmp_path: Path) -> None:
             ("committed in WAL",),
         ]
     assert not list((db.parent / "backups").glob("pre_restore_*.db"))
+    assert not list(db.parent.glob(".restore_corrupt_*"))
+
+
+@pytest.mark.parametrize("damage", ["header", "page", "locked-page"])
+def test_restore_quarantines_corrupt_target(tmp_path: Path, damage: str) -> None:
+    repo = tmp_path / "repo"
+    script = _make_restore_tree(repo)
+    db = repo / "data" / "portfolio.db"
+    with closing(sqlite3.connect(db)) as conn:
+        root_page = conn.execute("SELECT rootpage FROM sqlite_schema WHERE name='entries'").fetchone()[0]
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    offset = 0 if damage == "header" else (root_page - 1) * page_size
+    with db.open("r+b") as stream:
+        stream.seek(offset)
+        stream.write(b"damaged")
+    original = db.read_bytes()
+    with closing(sqlite3.connect(db)) as conn, pytest.raises(sqlite3.DatabaseError) as error:
+        conn.execute("SELECT * FROM entries").fetchall()
+    assert error.value.sqlite_errorcode == (sqlite3.SQLITE_NOTADB if damage == "header" else sqlite3.SQLITE_CORRUPT)
+
+    suffixes = ("wal", "shm") if damage == "locked-page" else ("wal", "shm", "journal")
+    sidecars = {db.with_name(f"{db.name}-{suffix}"): suffix.encode() for suffix in suffixes}
+    for path, data in sidecars.items():
+        path.write_bytes(data)
+
+    if damage == "locked-page":
+        with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            conn.execute("SELECT name FROM sqlite_schema").fetchall()
+            result = _run_restore(script, tmp_path)
+        assert result.returncode == 1
+        assert "locked" in result.stderr
+        assert not list(db.parent.glob(".restore_corrupt_*"))
+        assert db.read_bytes() == original
+        assert all(path.exists() for path in sidecars)
+        return
+
+    result = _run_restore(script, tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "대상 DB 손상" in result.stderr
+    (saved,) = db.parent.glob(".restore_corrupt_*")
+    assert (saved / db.name).read_bytes() == original
+    for path, data in sidecars.items():
+        assert (saved / path.name).read_bytes() == data
+        assert not path.exists()
+    assert _db_values(db) == ["latest backup"]
+
+
+def test_restore_refuses_orphan_rollback_journal(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    script = _make_restore_tree(repo)
+    target = repo / "data" / "missing.db"
+    journal = target.with_suffix(".db-journal")
+    journal.write_bytes(b"old journal")
+
+    result = _run_restore(script, tmp_path, NURI_DB_PATH=str(target))
+
+    assert result.returncode == 1
+    assert "사이드카" in result.stderr
+    assert not target.exists()
+    assert journal.read_bytes() == b"old journal"
 
 
 def test_restore_refuses_corrupt_backup_before_touching_target(tmp_path: Path) -> None:
@@ -252,7 +315,7 @@ def test_restore_refuses_corrupt_backup_before_touching_target(tmp_path: Path) -
     result = _run_restore(script, tmp_path)
 
     assert result.returncode == 1
-    assert "integrity_check" in result.stderr
+    assert "선택한 백업 파일 integrity_check" in result.stderr
     _assert_untouched(repo)
 
 
