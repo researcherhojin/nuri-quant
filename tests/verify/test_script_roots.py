@@ -1,7 +1,11 @@
+# cspell:words rootpage NOTADB
+import hashlib
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -82,14 +86,26 @@ def _make_restore_tree(root: Path, *, markers: bool = True) -> Path:
 
     backups = root / "data" / "backups"
     backups.mkdir(parents=True)
-    (root / "data" / "portfolio.db").write_bytes(b"current")
-    (backups / "portfolio_20260101_000000.db").write_bytes(b"older backup")
-    (backups / "portfolio_20260102_000000.db").write_bytes(b"latest backup")
+    _seed_db(root / "data" / "portfolio.db", "current")
+    _seed_db(backups / "portfolio_20260101_000000.db", "older backup")
+    _seed_db(backups / "portfolio_20260102_000000.db", "latest backup")
     return script
 
 
+def _seed_db(db: Path, value: str) -> None:
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE entries (value TEXT)")
+        conn.execute("INSERT INTO entries VALUES (?)", (value,))
+
+
+def _db_values(db: Path) -> list[str]:
+    with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+        assert conn.execute("PRAGMA integrity_check").fetchall() == [("ok",)]
+        return [value for (value,) in conn.execute("SELECT value FROM entries ORDER BY rowid")]
+
+
 def _run_restore(script: Path | str, cwd: Path, **env: str) -> subprocess.CompletedProcess[str]:
-    base = {k: v for k, v in os.environ.items() if k != "CDPATH"}
+    base = {k: v for k, v in os.environ.items() if k not in {"CDPATH", "NURI_DB_PATH"}}
     return subprocess.run(
         ["bash", str(script)],
         cwd=cwd,
@@ -102,14 +118,14 @@ def _run_restore(script: Path | str, cwd: Path, **env: str) -> subprocess.Comple
 
 def _assert_restored(root: Path) -> None:
     data = root / "data"
-    assert (data / "portfolio.db").read_bytes() == b"latest backup"
-    assert [p.read_bytes() for p in (data / "backups").glob("pre_restore_*.db")] == [b"current"]
+    assert _db_values(data / "portfolio.db") == ["latest backup"]
+    assert [_db_values(p) for p in (data / "backups").glob("pre_restore_*.db")] == [["current"]]
     assert not (root / "scripts" / "data").exists()
 
 
 def _assert_untouched(root: Path) -> None:
     data = root / "data"
-    assert (data / "portfolio.db").read_bytes() == b"current"
+    assert _db_values(data / "portfolio.db") == ["current"]
     assert not list((data / "backups").glob("pre_restore_*.db"))
 
 
@@ -159,3 +175,167 @@ def test_restore_refuses_root_without_repository_markers(tmp_path: Path, present
     assert result.returncode == 1
     assert "저장소 루트" in result.stderr
     _assert_untouched(root)
+
+
+def test_restore_preserves_committed_wal_in_pre_restore_snapshot(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    script = _make_restore_tree(repo)
+    db = repo / "data" / "portfolio.db"
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1])
+assert conn.execute("PRAGMA journal_mode=WAL").fetchone() == ("wal",)
+conn.execute("PRAGMA wal_autocheckpoint=0")
+conn.execute("INSERT INTO entries VALUES ('committed in WAL')")
+conn.commit()
+os._exit(0)
+""",
+            str(db),
+        ],
+        check=True,
+        timeout=30,
+    )
+    wal, shm = (db.with_suffix(f".db-{suffix}") for suffix in ("wal", "shm"))
+    assert wal.stat().st_size > 0
+    assert shm.is_file()
+
+    result = _run_restore(script, tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    (snapshot,) = (db.parent / "backups").glob("pre_restore_*.db")
+    assert _db_values(snapshot) == ["current", "committed in WAL"]
+    assert not wal.exists()
+    assert not shm.exists()
+    assert _db_values(db) == ["latest backup"]
+
+
+@pytest.mark.parametrize("relative", [False, True], ids=["absolute", "relative"])
+def test_restore_respects_db_path(tmp_path: Path, relative: bool) -> None:
+    repo = tmp_path / "repo"
+    script = _make_restore_tree(repo)
+    target = repo / "data" / "custom db.db"
+    override = target.relative_to(repo) if relative else target
+
+    result = _run_restore(script, tmp_path, NURI_DB_PATH=str(override))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert _db_values(repo / "data" / "portfolio.db") == ["current"]
+    assert _db_values(target) == ["latest backup"]
+
+
+def test_restore_refuses_an_open_wal_database(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    script = _make_restore_tree(repo)
+    db = repo / "data" / "portfolio.db"
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("INSERT INTO entries VALUES ('committed in WAL')")
+        conn.commit()
+        result = _run_restore(script, tmp_path)
+        assert result.returncode == 1
+        assert "locked" in result.stderr
+        assert conn.execute("SELECT value FROM entries ORDER BY rowid").fetchall() == [
+            ("current",),
+            ("committed in WAL",),
+        ]
+    assert not list((db.parent / "backups").glob("pre_restore_*.db"))
+    assert not list(db.parent.glob(".restore_corrupt_*"))
+
+
+@pytest.mark.parametrize("damage", ["header", "page", "locked-page"])
+def test_restore_quarantines_corrupt_target(tmp_path: Path, damage: str) -> None:
+    repo = tmp_path / "repo"
+    script = _make_restore_tree(repo)
+    db = repo / "data" / "portfolio.db"
+    with closing(sqlite3.connect(db)) as conn:
+        root_page = conn.execute("SELECT rootpage FROM sqlite_schema WHERE name='entries'").fetchone()[0]
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+    offset = 0 if damage == "header" else (root_page - 1) * page_size
+    with db.open("r+b") as stream:
+        stream.seek(offset)
+        stream.write(b"damaged")
+    original = db.read_bytes()
+    with closing(sqlite3.connect(db)) as conn, pytest.raises(sqlite3.DatabaseError) as error:
+        conn.execute("SELECT * FROM entries").fetchall()
+    assert error.value.sqlite_errorcode == (sqlite3.SQLITE_NOTADB if damage == "header" else sqlite3.SQLITE_CORRUPT)
+
+    suffixes = ("wal", "shm") if damage == "locked-page" else ("wal", "shm", "journal")
+    sidecars = {db.with_name(f"{db.name}-{suffix}"): suffix.encode() for suffix in suffixes}
+    for path, data in sidecars.items():
+        path.write_bytes(data)
+
+    if damage == "locked-page":
+        with closing(sqlite3.connect(f"{db.as_uri()}?mode=ro", uri=True)) as conn:
+            conn.execute("BEGIN")
+            conn.execute("SELECT name FROM sqlite_schema").fetchall()
+            result = _run_restore(script, tmp_path)
+        assert result.returncode == 1
+        assert "locked" in result.stderr
+        assert not list(db.parent.glob(".restore_corrupt_*"))
+        assert db.read_bytes() == original
+        assert all(path.exists() for path in sidecars)
+        return
+
+    result = _run_restore(script, tmp_path)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "대상 DB 손상" in result.stderr
+    (saved,) = db.parent.glob(".restore_corrupt_*")
+    assert (saved / db.name).read_bytes() == original
+    for path, data in sidecars.items():
+        assert (saved / path.name).read_bytes() == data
+        assert not path.exists()
+    assert _db_values(db) == ["latest backup"]
+
+
+def test_restore_refuses_orphan_rollback_journal(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    script = _make_restore_tree(repo)
+    target = repo / "data" / "missing.db"
+    journal = target.with_suffix(".db-journal")
+    journal.write_bytes(b"old journal")
+
+    result = _run_restore(script, tmp_path, NURI_DB_PATH=str(target))
+
+    assert result.returncode == 1
+    assert "사이드카" in result.stderr
+    assert not target.exists()
+    assert journal.read_bytes() == b"old journal"
+
+
+def test_restore_refuses_corrupt_backup_before_touching_target(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    script = _make_restore_tree(repo)
+    backup = repo / "data" / "backups" / "portfolio_20260102_000000.db"
+    backup.write_bytes(b"not a database")
+
+    result = _run_restore(script, tmp_path)
+
+    assert result.returncode == 1
+    assert "선택한 백업 파일 integrity_check" in result.stderr
+    _assert_untouched(repo)
+
+
+@pytest.mark.parametrize("matches", [True, False], ids=["matches", "other-file"])
+def test_restore_checksum_covers_selected_backup(tmp_path: Path, matches: bool) -> None:
+    repo = tmp_path / "repo"
+    script = _make_restore_tree(repo)
+    backups = repo / "data" / "backups"
+    selected = backups / "portfolio_20260102_000000.db"
+    digest_source = selected if matches else backups / "portfolio_20260101_000000.db"
+    digest = hashlib.sha256(digest_source.read_bytes()).hexdigest()
+    selected.with_suffix(".db.sha256").write_text(f"{digest}  {digest_source}\n", encoding="utf-8")
+
+    result = _run_restore(script, tmp_path)
+
+    if matches:
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Checksum 검증 통과" in result.stdout
+        _assert_restored(repo)
+    else:
+        assert result.returncode == 1
+        assert "Checksum 불일치" in result.stderr
+        _assert_untouched(repo)
