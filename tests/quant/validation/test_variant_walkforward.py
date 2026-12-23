@@ -162,6 +162,20 @@ class TestPanelFilter:
         assert set(close.columns) == {"AAA", "BBB"}  # KOSDAQ(denylist) + .KS 제외
         assert list(vol.columns) == list(close.columns)
 
+    def test_excludes_kosdaq_with_full_history(self, db_path):
+        """`.KQ` 이력이 min_history 를 넘겨도 통화 필터가 거르고, 한국 전용 날짜도 남지 않는다."""
+        dates = pd.date_range("2024-01-01", periods=12, freq="B")
+        kr_only = dates[6]  # 중간 날짜 — min_breadth 선두 trim 이 대신 지우지 못한다
+        us_dates = dates.drop([kr_only])
+        rows = [(t, d.strftime("%Y-%m-%d"), 100.0 + i, 1e6) for t in ("AAA", "BBB") for i, d in enumerate(us_dates)]
+        rows += [("035720.KQ", d.strftime("%Y-%m-%d"), 50_000.0 + i, 1e6) for i, d in enumerate(dates)]
+        self._seed(db_path, rows)
+        close, vol = _build_panels(SMALL_CFG, db_path=db_path)
+        assert list(close.columns) == ["AAA", "BBB"]
+        assert list(vol.columns) == ["AAA", "BBB"]
+        assert list(close.index) == list(us_dates)
+        assert list(vol.index) == list(us_dates)
+
     def test_min_history_drops_shallow_tickers(self, db_path):
         rows = []
         dates = pd.date_range("2024-01-01", periods=10, freq="B")

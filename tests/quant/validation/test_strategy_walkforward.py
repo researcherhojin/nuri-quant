@@ -437,6 +437,21 @@ class TestFrozenUniverse:
         assert "AAA" in panel.columns
         assert "005930.KS" not in panel.columns  # 통화 혼합 방지
 
+    def test_build_panel_excludes_kosdaq(self, db_path):
+        from nuri.core.db import get_db
+
+        with get_db(db_path) as conn:
+            conn.executemany(
+                "INSERT INTO prices (ticker, date, close) VALUES (?, ?, ?)",
+                [
+                    (t, d.strftime("%Y-%m-%d"), 100.0)
+                    for t in ("AAA", "005930.KS", "035720.KQ")
+                    for d in pd.date_range("2024-01-01", periods=5, freq="B")
+                ],
+            )
+        panel = _build_us_panel(db_path=db_path)
+        assert list(panel.columns) == ["AAA"]  # .KQ 도 KRW 가격 — USD 패널에 섞이면 안 된다
+
     def test_build_panel_empty_db(self, db_path):
         assert _build_us_panel(db_path=db_path).empty
 

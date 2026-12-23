@@ -816,6 +816,35 @@ class TestPairsFullBranches:
         # Disjoint date ranges → 0 common dates after dropna() → returns [].
         assert result == []
 
+    def test_find_pairs_ignores_kosdaq_holding(self, basic_db):
+        """`.KQ` 보유가 있어도 US 쌍 결과는 같고 `.KQ` 는 쌍 후보에 들지 않는다."""
+        from nuri.trading.strategy.pairs import find_pairs
+
+        dates = pd.date_range("2025-01-01", periods=60, freq="B").strftime("%Y-%m-%d")
+        rng = np.random.default_rng(0)
+        common = rng.normal(0.0, 0.02, len(dates))
+
+        def _hold(ticker: str, currency: str, base: float, row_slice: slice) -> None:
+            close = base * np.cumprod(1.0 + common + rng.normal(0.0, 0.002, len(dates)))
+            frame = pd.DataFrame({"ticker": ticker, "date": dates, "close": close, "volume": 1000})
+            for col in ("open", "high", "low", "adj_close"):
+                frame[col] = frame["close"]
+            upsert_prices(frame.iloc[row_slice], basic_db)
+            with get_db(basic_db) as conn:
+                conn.execute(
+                    "INSERT INTO portfolio (account, ticker, quantity, avg_price, currency) VALUES (?, ?, ?, ?, ?)",
+                    ("test", ticker, 1, base, currency),
+                )
+
+        _hold("AAA", "USD", 100.0, slice(None))
+        _hold("BBB", "USD", 200.0, slice(None))
+        us_only = find_pairs(db_path=basic_db)
+        assert [{p.ticker_a, p.ticker_b} for p in us_only] == [{"AAA", "BBB"}]
+
+        # 최근 40일만 있는 .KQ — 섞이면 dropna() 가 US 쌍의 기간까지 줄여 통계를 바꾼다
+        _hold("035720.KQ", "KRW", 50_000.0, slice(20, None))
+        assert find_pairs(db_path=basic_db) == us_only
+
     def test_backtest_pairs_no_matching_prices(self, basic_db, monkeypatch):
         """Lines 165-166: price_a or price_b empty → continue.
 
