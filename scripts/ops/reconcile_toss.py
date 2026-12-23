@@ -15,40 +15,61 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+from requests.exceptions import RequestException
+
 from nuri.collectors import toss
 from nuri.core.db import query, replace_portfolio_account
 from nuri.core.portfolio_sync import sync_portfolio_to_yaml
 
 ACCOUNT = "toss"
+_KR_SUFFIXES = {"KOSPI": "KS", "KOSDAQ": "KQ"}
 
 
-def _to_ticker(symbol: str, market_country: str) -> str:
-    """Toss 심볼 → portfolio.yaml 티커. KR 은 KRX 코드 + .KS 접미사, US 는 그대로."""
-    if (market_country or "").upper() == "KR":
-        return f"{symbol}.KS"
-    return symbol
+class UnresolvedMarketsError(RuntimeError):
+    """국내 보유 종목의 상장 시장을 확정할 수 없음."""
 
 
 def fetch_toss_records(account: str = ACCOUNT, account_seq: Optional[str] = None) -> list[dict]:
     """Toss holdings → portfolio record 리스트 (replace_portfolio_account 입력 형태)."""
-    records = []
+    holdings = []
+    kr_symbols = []
     for h in toss.get_holdings(account_seq):
         symbol = str(h.get("symbol", "")).strip()
         qty = float(h.get("quantity") or 0)
         if not symbol or qty <= 0:
             continue
-        records.append(
-            {
-                "account": account,
-                "ticker": _to_ticker(symbol, h.get("marketCountry", "")),
-                "quantity": qty,
-                "avg_price": float(h.get("averagePurchasePrice") or 0),
-                "currency": h.get("currency") or "KRW",
-                "sector": None,
-                "metadata": None,
-            }
-        )
-    return records
+        is_kr = (h.get("marketCountry") or "").upper() == "KR"
+        if is_kr:
+            kr_symbols.append(symbol)
+        holdings.append((h, symbol, qty, is_kr))
+
+    try:
+        markets = toss.get_stock_markets(kr_symbols)
+    except (RequestException, toss.TossCredentialsError, ValueError) as exc:
+        symbols = ", ".join(dict.fromkeys(kr_symbols))
+        raise UnresolvedMarketsError(f"{symbols} (시장 조회 실패: {type(exc).__name__})") from exc
+
+    unresolved = []
+    for symbol in dict.fromkeys(kr_symbols):
+        market = markets.get(symbol, "")
+        if market not in _KR_SUFFIXES:
+            reason = {"": "시장 응답 누락", "KR_ETC": "KR_ETC 미분류 시장"}.get(market, "알 수 없는 market 값")
+            unresolved.append(f"{symbol} ({reason})")
+    if unresolved:
+        raise UnresolvedMarketsError(", ".join(unresolved))
+
+    return [
+        {
+            "account": account,
+            "ticker": f"{symbol}.{_KR_SUFFIXES[markets[symbol]]}" if is_kr else symbol,
+            "quantity": qty,
+            "avg_price": float(h.get("averagePurchasePrice") or 0),
+            "currency": h.get("currency") or "KRW",
+            "sector": None,
+            "metadata": None,
+        }
+        for h, symbol, qty, is_kr in holdings
+    ]
 
 
 def _current_holdings(account: str, db_path=None) -> dict[str, dict]:
@@ -84,7 +105,14 @@ def reconcile(
     config_path: Optional[Path] = None,
 ) -> dict:
     """Toss holdings 를 fetch → 현재 DB 와 diff → dry_run=False 면 DB+yaml 반영."""
-    fetched = fetch_toss_records(account, account_seq)
+    try:
+        fetched = fetch_toss_records(account, account_seq)
+    except UnresolvedMarketsError as exc:
+        if not dry_run:
+            raise
+        print(f"=== Toss reconcile [{account}] DRY-RUN — diff 산출 보류 ===")
+        print(f"  미확인/미분류 종목: {exc}")
+        return {"fetched": None, "diff": None, "applied": False}
     current = _current_holdings(account, db_path=db_path)
     diff = compute_diff(current, fetched)
     n = len(diff["added"]) + len(diff["removed"]) + len(diff["changed"])
@@ -118,6 +146,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         reconcile(account=args.account, dry_run=not args.apply)
+    except UnresolvedMarketsError as e:
+        print(f"✗ --apply 거부 — 미확인/미분류 종목: {e}", file=sys.stderr)
+        return 2
     except toss.TossCredentialsError as e:
         print(f"✗ Toss 인증/계좌 오류: {e}")
         return 2
