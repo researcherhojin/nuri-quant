@@ -18,7 +18,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
-from nuri.core.db import init_db, upsert_prices
+from nuri.core.db import get_db, init_db, upsert_prices
 
 
 def _seed_spy(db_path, dates, closes):
@@ -35,7 +35,9 @@ def _seed_spy(db_path, dates, closes):
             "adj_close": closes,
         }
     )
-    upsert_prices(df, db_path)
+    # 0 원 종가는 upsert_prices 가 거부한다 — 이미 저장된 손상 행을 재현하려고 SQL 로 직접 넣는다
+    with get_db(db_path) as conn:
+        df.to_sql("prices", conn, if_exists="append", index=False)
 
 
 # ═══════════════════════════════════════════════════════

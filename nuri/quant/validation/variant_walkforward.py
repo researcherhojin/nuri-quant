@@ -42,6 +42,7 @@ from nuri.quant.validation.strategy_walkforward import (
     _max_drawdown,
     _permute_prices,
     _pooled_oos_sharpe,
+    _require_positive_prices,
 )
 
 logger = logging.getLogger(__name__)
@@ -161,6 +162,7 @@ def _build_panels(cfg: dict, db_path: Optional[Path] = None) -> tuple[pd.DataFra
     if ok.empty:
         return pd.DataFrame(), pd.DataFrame()
     close = close.loc[ok.index[0] :]
+    _require_positive_prices(close)
     vol = vol_raw.reindex(index=close.index, columns=close.columns)
     return close.ffill(), vol.ffill()
 

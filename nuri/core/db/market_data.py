@@ -6,12 +6,56 @@ go through `query()` / `query_df()` at the facade root.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Optional
 
 import pandas as pd
 
 from .connection import get_db
+from .discord_outbox_ops import stage_outbox
+
+logger = logging.getLogger(__name__)
+
+# 거부 로그·카드에 이름을 적는 최대 종목 수 — 피드 전체가 깨져도 #ops 카드 한 장에 들어가야 한다
+_REJECT_SAMPLE = 5
+
+
+def _impossible_price_mask(df: pd.DataFrame) -> pd.Series:
+    """시장에서 나올 수 없는 행 — `alerts/data_sanity.py` 의 전체 이력 SQL 과 같은 조건이다.
+
+    O/H/L 의 0 은 거부하지 않는다: KIS 해외 현재가는 last 만 주어 O/H/L 이 0.0 이고(#1636),
+    거래정지일 봉도 0 일 수 있다. 0 은 "값 없음" 이라 high < low 도 둘 다 양수일 때만 본다.
+    close 가 [low, high] 밖인 행은 공급자 반올림으로도 생겨 여기서 막지 않는다.
+    """
+    o, h, low, c = (pd.to_numeric(df[k], errors="coerce") for k in ("open", "high", "low", "close"))
+    return (c <= 0) | (o < 0) | (h < 0) | (low < 0) | ((h > 0) & (low > 0) & (h < low))
+
+
+def _report_rejected_prices(bad: pd.DataFrame, source: Optional[str], db_path: Optional[Path]) -> None:
+    """거부한 종목·날짜를 로그와 #ops 에 남긴다. 거부된 행은 DB 에 없어 data_sanity 가 볼 수 없다."""
+    dates = bad["date"].astype(str).groupby(bad["ticker"]).agg(["nunique", "min", "max"])
+    parts = [f"{t} {n}일 ({first}~{last})" for t, n, first, last in dates.itertuples(name=None)]
+    detail = "; ".join(parts[:_REJECT_SAMPLE])
+    if len(parts) > _REJECT_SAMPLE:
+        detail += f" 외 {len(parts) - _REJECT_SAMPLE}종목"
+    logger.error("불가능한 가격 — %d종목 배치 저장 거부 (source=%s): %s", len(parts), source, detail)
+    try:
+        stage_outbox(
+            "ops",
+            {
+                "kind": "alert",
+                "event": "price_batch_rejected",
+                "summary": f"⚠️ 불가능한 가격 {len(parts)}종목 저장 거부 — {detail}",
+            },
+            priority="high",
+            dedupe_key=f"price-reject:{source}:{','.join(str(t) for t in dates.index)}",
+            dedupe_window_days=1,  # 장중 수집기가 반복 실행돼도 같은 종목 집합은 하루 한 번
+            actor_name="upsert_prices",
+            db_path=db_path,
+        )
+    except Exception:
+        logger.exception("가격 거부 알림 stage 실패")  # 알림 실패가 정상 종목 저장을 막으면 안 된다
 
 
 def upsert_prices(df: pd.DataFrame, db_path: Optional[Path] = None, source: Optional[str] = None) -> int:
@@ -21,9 +65,17 @@ def upsert_prices(df: pd.DataFrame, db_path: Optional[Path] = None, source: Opti
     이기고(KIS 수집기는 KIS 행과 yfinance 폴백 행을, KR 수집기는 pykrx 종목 행과 yfinance 지수 행을
     한 프레임에 섞는다), 그 값이 비었거나 컬럼이 없으면 인자 값을 쓴다.
     `INSERT OR REPLACE` 라 같은 (ticker, date) 를 다른 공급자가 덮으면 출처도 마지막 writer 로 바뀐다.
+
+    불가능한 가격이 한 행이라도 있는 종목은 **이번 배치 전체**를 버린다 — 일부만 쓰면 조정 기준이
+    다른 행이 기존 이력에 섞인다. 다른 종목은 그대로 쓴다. 반환값은 실제로 쓴 행 수다.
     """
     if df.empty:
         return 0
+    bad = _impossible_price_mask(df).to_numpy()
+    if bad.any():
+        rejected = df.loc[bad]
+        _report_rejected_prices(rejected, source, db_path)
+        df = df.loc[~df["ticker"].isin(rejected["ticker"]).to_numpy()]
     # yfinance 는 미확정 세션을 가격 NaN + volume 만 채운 행으로 준다. INSERT OR REPLACE 라 그대로 쓰면
     # 정상 행까지 NULL 로 덮이고, 그 행 하나가 technical agent 의 지표 전체를 NaN 으로 만들었다 (#1479).
     df = df.loc[df["close"].notna().to_numpy()]  # close 는 필수 컬럼 — 아래 INSERT 도 :close 를 요구한다

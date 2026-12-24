@@ -1,5 +1,7 @@
 """nuri.core.db 모듈 테스트 — in-memory SQLite로 격리."""
 
+import json
+
 import pandas as pd
 import pytest
 
@@ -140,6 +142,98 @@ class TestUpsertPrices:
     def test_empty_dataframe(self, db_path):
         """빈 DataFrame은 0 반환."""
         assert upsert_prices(pd.DataFrame(), db_path) == 0
+
+
+class TestUpsertPricesRejectsImpossibleRows:
+    """불가능한 가격이 섞인 종목은 배치째 거부하고, 다른 종목은 그대로 쓴다 (합성 티커 TST_*)."""
+
+    @staticmethod
+    def _bar(ticker="TST_BAD", date="2026-08-03", **over):
+        bar = {"open": 10.0, "high": 11.0, "low": 9.0, "close": 10.0, "volume": 100, "adj_close": 10.0}
+        return {"ticker": ticker, "date": date, **bar, **over}
+
+    @staticmethod
+    def _ops(db_path):
+        return query(
+            "SELECT payload_json, priority FROM discord_outbox WHERE channel='ops' ORDER BY id", db_path=db_path
+        )
+
+    @pytest.mark.parametrize(
+        "over",
+        [
+            {"close": -1.0},
+            {"close": 0.0},
+            {"open": -0.01},
+            {"high": -5.0},
+            {"low": -5.0},
+            {"high": 9.0, "low": 11.0},
+            {"close": None, "open": -1.0},  # 종가 없는 반쪽 행도 음수면 배치를 믿을 수 없다
+        ],
+    )
+    def test_one_bad_row_rejects_the_whole_ticker_only(self, db_path, over):
+        upsert_prices(pd.DataFrame([self._bar(close=10.5)]), db_path)
+        batch = pd.DataFrame(
+            [
+                self._bar(close=9.5),  # 같은 배치의 정상 행 — 기존 10.5 를 덮으면 안 된다
+                self._bar(date="2026-08-04", **over),
+                self._bar(date="2026-08-05"),
+                self._bar(ticker="TST_OK"),
+            ],
+            index=[0, 0, 1, 1],  # concat 프레임처럼 중복 인덱스
+        )
+
+        assert upsert_prices(batch, db_path) == 1
+
+        rows = query("SELECT ticker, date, close FROM prices ORDER BY ticker, date", db_path=db_path)
+        assert [(r["ticker"], r["date"], r["close"]) for r in rows] == [
+            ("TST_BAD", "2026-08-03", 10.5),
+            ("TST_OK", "2026-08-03", 10.0),
+        ]
+
+    @pytest.mark.parametrize(
+        "over",
+        [
+            {"open": 0.0, "high": 0.0, "low": 0.0},  # KIS 해외 현재가 — last 만 온다
+            {"high": 0.0},  # 0 은 값 없음 — high < low 로 보지 않는다
+            {"open": None, "high": None, "low": None},
+            {"high": 9.98},  # close 가 high 를 반올림 수준으로 넘는 정상 공급자 행
+        ],
+    )
+    def test_valid_incomplete_rows_are_kept(self, db_path, over):
+        assert upsert_prices(pd.DataFrame([self._bar(**over)]), db_path) == 1
+        assert self._ops(db_path) == []
+
+    def test_rejection_is_logged_and_staged_once_a_day(self, db_path, caplog):
+        df = pd.DataFrame([self._bar(close=-1.0), self._bar(ticker="TST_OK")])
+        upsert_prices(df, db_path, source="yfinance")
+        upsert_prices(df, db_path, source="yfinance")
+
+        assert "TST_BAD 1일 (2026-08-03~2026-08-03)" in caplog.text and "source=yfinance" in caplog.text
+        rows = self._ops(db_path)
+        assert len(rows) == 1 and rows[0]["priority"] == "high"
+        assert "TST_BAD 1일 (2026-08-03~2026-08-03)" in json.loads(rows[0]["payload_json"])["summary"]
+        assert "TST_OK" not in rows[0]["payload_json"]
+
+    def test_mass_rejection_is_one_bounded_card(self, db_path):
+        rows = [
+            self._bar(ticker=f"TST_{i}", date=f"2026-08-{d:02d}", close=-1.0) for i in range(7) for d in range(1, 8)
+        ]
+        assert upsert_prices(pd.DataFrame(rows), db_path) == 0
+
+        (row,) = self._ops(db_path)
+        summary = json.loads(row["payload_json"])["summary"]
+        assert "7종목" in summary and "TST_0 7일 (2026-08-01~2026-08-07)" in summary and "외 2종목" in summary
+        assert "TST_6" not in summary
+
+    def test_alert_failure_does_not_block_valid_tickers(self, db_path, monkeypatch, caplog):
+        def _boom(*_a, **_k):
+            raise RuntimeError("outbox down")
+
+        monkeypatch.setattr("nuri.core.db.market_data.stage_outbox", _boom)
+        df = pd.DataFrame([self._bar(close=-1.0), self._bar(ticker="TST_OK")])
+
+        assert upsert_prices(df, db_path) == 1
+        assert "알림 stage 실패" in caplog.text
 
 
 class TestUpsertPortfolio:

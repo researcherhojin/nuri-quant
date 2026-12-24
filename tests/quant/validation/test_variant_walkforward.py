@@ -236,6 +236,23 @@ class TestPanelFilter:
         assert "NOVOL" not in close.columns
         assert {"FULL", "FULL2"} <= set(close.columns)
 
+    @pytest.mark.parametrize("bad", [-3.0, 0.0])
+    def test_non_positive_close_is_refused(self, db_path, bad):
+        dates = pd.date_range("2024-01-01", periods=10, freq="B")
+        rows = [(t, d.strftime("%Y-%m-%d"), 100.0 + i, 1e6) for t in ("AAA", "BBB") for i, d in enumerate(dates)]
+        rows[3] = ("AAA", rows[3][1], bad, 1e6)
+        self._seed(db_path, rows)
+        with pytest.raises(ValueError, match=r"non-positive prices.*AAA \(1 dates\)"):
+            _build_panels(SMALL_CFG, db_path=db_path)
+
+    def test_non_positive_close_in_an_excluded_ticker_is_ignored(self, db_path):
+        dates = pd.date_range("2024-01-01", periods=10, freq="B")
+        rows = [(t, d.strftime("%Y-%m-%d"), 100.0 + i, 1e6) for t in ("AAA", "BBB") for i, d in enumerate(dates)]
+        rows += [("KOSDAQ", d.strftime("%Y-%m-%d"), -1.0, 1e6) for d in dates]
+        self._seed(db_path, rows)
+        close, _ = _build_panels(SMALL_CFG, db_path=db_path)
+        assert list(close.columns) == ["AAA", "BBB"]
+
     def test_all_filtered_returns_empty(self, db_path):
         # min_history 미달만 존재 → 빈 패널
         rows = [("X", "2024-01-02", 100.0, 1e6)]

@@ -14,7 +14,7 @@ import pytest
 import yaml
 
 from nuri.alerts import risk_signals
-from nuri.core.db import init_db, query, upsert_portfolio, upsert_prices
+from nuri.core.db import get_db, init_db, query, upsert_portfolio, upsert_prices
 from nuri.core.timezone import today_kst
 from nuri.trading.recommend import stop_loss
 
@@ -147,7 +147,9 @@ def test_zero_price_skipped_no_false_breach(db_path, monkeypatch):
     """
     monkeypatch.setattr(stop_loss, "get_account_strategy_name", lambda a: "core")
     monkeypatch.setattr(stop_loss, "get_stop_loss_for_account", lambda a: -7)
-    _seed(db_path, ticker="TST_A", account="Brokerage Alpha", avg=100.0, current=0.0)
+    _seed(db_path, ticker="TST_A", account="Brokerage Alpha", avg=100.0, current=100.0)
+    with get_db(db_path) as conn:  # 0 원 종가는 upsert_prices 가 거부한다 — 이미 저장된 손상 행을 재현
+        conn.execute("UPDATE prices SET close = 0 WHERE ticker = 'TST_A'")
 
     assert risk_signals.scan_stop_breaches(db_path=db_path) == []  # -100% false breach 없음
 

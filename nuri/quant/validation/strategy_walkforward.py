@@ -146,6 +146,17 @@ def _build_us_panel(db_path: Optional[Path] = None) -> pd.DataFrame:
     return pivot.dropna(axis=1, how="all").ffill()
 
 
+def _require_positive_prices(prices: pd.DataFrame) -> None:
+    """0 이하 가격이 있으면 거부 — 부호가 바뀐 수익률이 Sharpe 를 조용히 왜곡한다. NaN 은 허용."""
+    counts = (prices <= 0).sum()
+    counts = counts[counts > 0]
+    if counts.empty:
+        return
+    sample = ", ".join(f"{t} ({n} dates)" for t, n in counts.head(5).items())
+    more = f", +{len(counts) - 5} more" if len(counts) > 5 else ""
+    raise ValueError(f"non-positive prices in walk-forward panel: {len(counts)} ticker(s): {sample}{more}")
+
+
 def _aligned_fx_returns(fx_series: pd.Series, dates: pd.Index, warmup: int) -> pd.Series:
     rates = fx_series.sort_index().reindex(dates, method="ffill")
     if not (np.isfinite(rates.iloc[warmup - 1 :]) & (rates.iloc[warmup - 1 :] > 0)).all():
@@ -244,6 +255,7 @@ def run_strategy_walkforward(
         prices = _build_us_panel(db_path)
     if prices.empty or len(prices) < 2:
         raise InsufficientHistoryError("insufficient price history for walk-forward")
+    _require_positive_prices(prices)
 
     grid: list[int] = cfg["strategy"]["lookback_grid"]
     top_n: int = cfg["strategy"]["top_n"]
