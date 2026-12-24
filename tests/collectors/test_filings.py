@@ -254,6 +254,17 @@ class TestFilingSelection:
         with pytest.raises(LookupError, match="재무제표"):
             _parse(_amendment(), _amendment(filed="2026-03-02"))
 
+    def test_year_with_only_amendments_does_not_fall_back_to_an_older_year(self):
+        """최신 회계연도에 원본 없이 제표 없는 수정 공시만 있으면 전년도 수치로 대신하지 않고 실패한다."""
+        older = _original(700.0, income_periods=(PRIOR_FY,), period="2024-12-31", filed="2025-02-15")
+        with pytest.raises(LookupError, match="재무제표"):
+            _parse(_amendment(), _amendment(filed="2026-03-02"), older)
+
+    def test_earlier_amendment_of_the_same_year_is_used_before_the_original(self):
+        restated = _amendment(filed="2026-03-02", income=[row("us-gaap_Revenues", 900.0)])
+        result = _parse(_amendment(), restated, _original()) or {}
+        assert (result["filing_date"], result["revenue"]) == ("2026-03-02", 900.0)
+
     def test_batch_reports_failure_apart_from_missing_and_continues(self, caplog):
         from nuri.collectors.filings import collect_filings
 
