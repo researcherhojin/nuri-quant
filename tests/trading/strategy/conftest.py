@@ -23,8 +23,13 @@ def db_path(tmp_path, monkeypatch):
 @pytest.fixture
 def bull_data(db_path):
     """상승장 데이터: SPY 상승 + VIX 낮음."""
+    return _build_bull_data(db_path)
+
+
+def _build_bull_data(db_path):
+    rng = np.random.default_rng(42)
     dates = pd.date_range(end=today_kst(), periods=300)
-    close = np.linspace(100, 200, 300) + np.random.normal(0, 1, 300)
+    close = np.linspace(100, 200, 300) + rng.normal(0, 1, 300)
 
     for ticker in ["SPY", "QQQ", "TEST"]:
         df = pd.DataFrame({
@@ -53,6 +58,11 @@ def bull_data(db_path):
 @pytest.fixture
 def rich_db(db_path):
     """풍부한 테스트 데이터 — 포트폴리오 + 300일 가격 + 매크로."""
+    return _build_rich_db(db_path)
+
+
+def _build_rich_db(db_path):
+    rng = np.random.default_rng(42)
     today = today_kst()
 
     with get_db(db_path) as conn:
@@ -65,7 +75,7 @@ def rich_db(db_path):
 
     dates = pd.date_range(end=today, periods=300)
     for ticker, base in [("SPY", 400), ("AAPL", 140), ("MSFT", 280), ("TSLA", 300), ("NVDA", 110)]:
-        close = np.linspace(base, base * 1.2, 300) + np.random.normal(0, 1, 300)
+        close = np.linspace(base, base * 1.2, 300) + rng.normal(0, 1, 300)
         df = pd.DataFrame({
             "ticker": ticker, "date": [d.strftime("%Y-%m-%d") for d in dates],
             "open": close * 0.99, "high": close * 1.01,
@@ -94,14 +104,19 @@ def rich_db(db_path):
 @pytest.fixture
 def backtest_data(db_path):
     """5년 SPY + SH + VIX 시뮬레이션 데이터."""
+    return _build_backtest_data(db_path)
+
+
+def _build_backtest_data(db_path):
+    rng = np.random.default_rng(42)
     dates = pd.bdate_range("2020-01-01", periods=1200)
 
     phase1 = np.linspace(300, 450, 400)
     phase2 = np.linspace(450, 350, 200)
     phase3 = np.linspace(350, 500, 600)
-    spy_close = np.concatenate([phase1, phase2, phase3]) + np.random.normal(0, 2, 1200)
+    spy_close = np.concatenate([phase1, phase2, phase3]) + rng.normal(0, 2, 1200)
 
-    sh_close = 40 - (spy_close - 400) * 0.08 + np.random.normal(0, 0.5, 1200)
+    sh_close = 40 - (spy_close - 400) * 0.08 + rng.normal(0, 0.5, 1200)
 
     for ticker, close in [("SPY", spy_close), ("SH", sh_close)]:
         df = pd.DataFrame({
@@ -114,9 +129,9 @@ def backtest_data(db_path):
         upsert_prices(df, db_path)
 
     vix = np.concatenate([
-        np.full(400, 15) + np.random.normal(0, 2, 400),
-        np.full(200, 30) + np.random.normal(0, 3, 200),
-        np.full(600, 16) + np.random.normal(0, 2, 600),
+        np.full(400, 15) + rng.normal(0, 2, 400),
+        np.full(200, 30) + rng.normal(0, 3, 200),
+        np.full(600, 16) + rng.normal(0, 2, 600),
     ]).clip(10, 80)
 
     records = [{"indicator": "vix", "date": dates[i].strftime("%Y-%m-%d"),

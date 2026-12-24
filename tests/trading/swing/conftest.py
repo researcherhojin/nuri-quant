@@ -23,8 +23,13 @@ def db_path(tmp_path, monkeypatch):
 @pytest.fixture
 def bull_data(db_path):
     """상승장 데이터: SPY 상승 + VIX 낮음."""
+    return _build_bull_data(db_path)
+
+
+def _build_bull_data(db_path):
+    rng = np.random.default_rng(42)
     dates = pd.date_range(end=today_kst(), periods=300)
-    close = np.linspace(100, 200, 300) + np.random.normal(0, 1, 300)
+    close = np.linspace(100, 200, 300) + rng.normal(0, 1, 300)
 
     for ticker in ["SPY", "QQQ", "TEST"]:
         df = pd.DataFrame({
@@ -53,6 +58,11 @@ def bull_data(db_path):
 @pytest.fixture
 def rich_db(db_path):
     """풍부한 테스트 데이터 — 포트폴리오 + 300일 가격 + 매크로."""
+    return _build_rich_db(db_path)
+
+
+def _build_rich_db(db_path):
+    rng = np.random.default_rng(42)
     today = today_kst()
 
     with get_db(db_path) as conn:
@@ -65,7 +75,7 @@ def rich_db(db_path):
 
     dates = pd.date_range(end=today, periods=300)
     for ticker, base in [("SPY", 400), ("AAPL", 140), ("MSFT", 280), ("TSLA", 300), ("NVDA", 110)]:
-        close = np.linspace(base, base * 1.2, 300) + np.random.normal(0, 1, 300)
+        close = np.linspace(base, base * 1.2, 300) + rng.normal(0, 1, 300)
         df = pd.DataFrame({
             "ticker": ticker, "date": [d.strftime("%Y-%m-%d") for d in dates],
             "open": close * 0.99, "high": close * 1.01,

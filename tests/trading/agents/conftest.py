@@ -27,6 +27,11 @@ def db_path(tmp_path, monkeypatch):
 @pytest.fixture
 def agent_data(db_path):
     """에이전트 테스트용 데이터 (포트폴리오 + 가격)."""
+    return _build_agent_data(db_path)
+
+
+def _build_agent_data(db_path):
+    rng = np.random.default_rng(42)
     with get_db(db_path) as conn:
         conn.execute(
             "INSERT INTO portfolio (account, ticker, quantity, avg_price, currency, sector) "
@@ -35,7 +40,7 @@ def agent_data(db_path):
         )
 
     dates = pd.bdate_range("2024-01-01", periods=250)
-    close = np.linspace(40, 80, 250) + np.random.normal(0, 1, 250)
+    close = np.linspace(40, 80, 250) + rng.normal(0, 1, 250)
     df = pd.DataFrame({
         "ticker": "TEST",
         "date": [d.strftime("%Y-%m-%d") for d in dates],
@@ -50,7 +55,13 @@ def agent_data(db_path):
 @pytest.fixture
 def rich_db(db_path):
     """풍부한 테스트 데이터."""
+    return _build_rich_db(db_path)
+
+
+def _build_rich_db(db_path):
     from nuri.core.timezone import today_kst
+
+    rng = np.random.default_rng(42)
     today = today_kst()
 
     with get_db(db_path) as conn:
@@ -62,7 +73,7 @@ def rich_db(db_path):
 
     dates = pd.date_range(end=today, periods=300)
     for ticker, base in [("SPY", 400), ("AAPL", 140), ("MSFT", 280), ("TSLA", 300)]:
-        close = np.linspace(base, base * 1.2, 300) + np.random.normal(0, 1, 300)
+        close = np.linspace(base, base * 1.2, 300) + rng.normal(0, 1, 300)
         df = pd.DataFrame({
             "ticker": ticker, "date": [d.strftime("%Y-%m-%d") for d in dates],
             "open": close * 0.99, "high": close * 1.01,

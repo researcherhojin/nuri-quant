@@ -186,14 +186,18 @@ def _seed_positions(db_path):
 @pytest.fixture()
 def _seed_prices(db_path):
     """Insert price data for AAPL and MSFT (80 rows each)."""
+    return _build_seed_prices(db_path)
+
+
+def _build_seed_prices(db_path):
     dates = pd.bdate_range("2025-01-01", periods=80).strftime("%Y-%m-%d").tolist()
     rows = []
-    np.random.seed(42)
+    rng = np.random.default_rng(42)
     base_aapl = 150.0
     base_msft = 300.0
     for i, d in enumerate(dates):
-        aapl_close = base_aapl + np.random.randn() * 2 + i * 0.1
-        msft_close = base_msft + np.random.randn() * 3 + i * 0.15
+        aapl_close = base_aapl + rng.standard_normal() * 2 + i * 0.1
+        msft_close = base_msft + rng.standard_normal() * 3 + i * 0.15
         rows.append(("AAPL", d, aapl_close - 1, aapl_close + 1, aapl_close - 2, aapl_close, 1000000, aapl_close))
         rows.append(("MSFT", d, msft_close - 1, msft_close + 1, msft_close - 2, msft_close, 800000, msft_close))
         rows.append(

@@ -248,6 +248,10 @@ def full_db(tmp_path, monkeypatch):
     path = tmp_path / "test.db"
     init_db(path)
     monkeypatch.setattr(db_mod, "DB_PATH", path)
+    return _build_full_db(path)
+
+
+def _build_full_db(path):
     today = today_kst()
 
     with get_db(path) as conn:
@@ -259,14 +263,13 @@ def full_db(tmp_path, monkeypatch):
             )
 
     dates = pd.date_range(end=today, periods=400)
+    rng = np.random.default_rng(42)
+    noise = rng.standard_normal(400)
+    volume = rng.integers(500000, 2000000, 400)
     for ticker, base in [("SPY", 400), ("AAPL", 140), ("MSFT", 280), ("TSLA", 300)]:
-        np.random.seed(42)
-        close = np.linspace(base, base * 1.2, 400)
-        noise = np.random.normal(0, base * 0.01, 400)
-        close = close + noise
+        close = np.linspace(base, base * 1.2, 400) + noise * (base * 0.01)
         high = close * 1.01
         low = close * 0.99
-        volume = np.random.randint(500000, 2000000, 400)
 
         df = pd.DataFrame(
             {
@@ -292,7 +295,7 @@ def full_db(tmp_path, monkeypatch):
                 sma200 = 145 + i * 0.05
                 bb_upper = sma20 * 1.04
                 bb_lower = sma20 * 0.96
-                macd = 0.5 * np.sin(i / 10) + np.random.normal(0, 0.2)
+                macd = 0.5 * np.sin(i / 10) + rng.normal(0, 0.2)
                 macd_signal = 0.5 * np.sin((i - 3) / 10)
 
                 conn.execute(
