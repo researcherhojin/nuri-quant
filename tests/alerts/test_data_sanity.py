@@ -15,6 +15,7 @@ import pytest
 from nuri.alerts import data_sanity as ds
 from nuri.core.db import get_db, init_db, upsert_prices
 
+INF = float("inf")
 CFG = {"lookback_bars": 20, "divergence_1d_pp": 8.0, "divergence_3d_pp": 12.0, "proxy_max_lag_days": 5}
 
 
@@ -63,6 +64,30 @@ def test_zero_price_is_flagged(db_path):
     _seed(db_path, "TST_ZERO", [("2026-07-31", 0, 0, 0, 0)])
 
     assert ds.check_impossible_ohlc("TST_ZERO", 20, db_path=db_path) == ["2026-07-31 0 이하 가격"]
+
+
+def test_quote_without_ohl_is_not_flagged(db_path):
+    """KIS 해외 현재가는 종가만 준다 — O/H/L 이 모두 0 이고 종가가 양수면 값 없음이지 손상이 아니다."""
+    _seed(db_path, "TST_KIS", [("2026-07-31", 0, 0, 0, 100)])
+
+    assert ds.check_impossible_ohlc("TST_KIS", 20, db_path=db_path) == []
+
+
+@pytest.mark.parametrize(
+    ("bar", "reason"),
+    [
+        ((0, 0, 0, -1), "0 이하 가격"),
+        ((100, 0, 95, 100), "0 이하 가격"),
+        ((0, 105, 95, 100), "0 이하 가격"),
+        ((100, INF, 95, 100), "무한대 가격"),
+        ((100, 105, 95, INF), "무한대 가격"),
+        ((100, 105, 95, -INF), "무한대 가격"),
+    ],
+)
+def test_partial_zero_and_infinite_bars_are_flagged(db_path, bar, reason):
+    _seed(db_path, "TST_BAD", [("2026-07-31", *bar)])
+
+    assert ds.check_impossible_ohlc("TST_BAD", 20, db_path=db_path) == [f"2026-07-31 {reason}"]
 
 
 def test_healthy_bars_are_silent(db_path):
@@ -127,6 +152,11 @@ def one_scoped(monkeypatch):
         ((10, -1, 9, 10), "O/H/L 음수 1행"),
         ((10, 11, -1, 10), "O/H/L 음수 1행"),
         ((10, 9, 11, 10), "high < low 1행"),
+        ((10, 0, 9, 10), "high < low 1행"),
+        ((INF, 11, 9, 10), "무한대 1행"),
+        ((10, INF, 9, 10), "무한대 1행"),
+        ((10, 11, 9, INF), "무한대 1행"),
+        ((10, 11, -INF, 10), "O/H/L 음수 1행, 무한대 1행"),
     ],
 )
 def test_old_corruption_outside_the_scope_is_found(db_path, one_scoped, bar, reason):
@@ -146,7 +176,7 @@ def test_history_scan_ignores_incomplete_bars_and_large_moves(db_path, one_scope
         "TST_OTHER",
         [
             ("2020-01-02", 0, 0, 0, 10),
-            ("2020-01-03", 10, 0, 9, 10),
+            ("2020-01-03", 0, 11, 9, 10),
             ("2020-01-06", None, None, None, 10),
             ("2020-01-07", 10, 9.98, 9, 10),
             ("2020-01-08", 30, 30, 30, 30),

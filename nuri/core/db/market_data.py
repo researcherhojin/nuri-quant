@@ -10,6 +10,7 @@ import logging
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import pandas as pd
 
 from .connection import get_db
@@ -21,15 +22,21 @@ logger = logging.getLogger(__name__)
 _REJECT_SAMPLE = 5
 
 
-def _impossible_price_mask(df: pd.DataFrame) -> pd.Series:
+def _impossible_price_mask(df: pd.DataFrame) -> np.ndarray:
     """시장에서 나올 수 없는 행 — `alerts/data_sanity.py` 의 전체 이력 SQL 과 같은 조건이다.
 
     O/H/L 의 0 은 거부하지 않는다: KIS 해외 현재가는 last 만 주어 O/H/L 이 0.0 이고(#1636),
-    거래정지일 봉도 0 일 수 있다. 0 은 "값 없음" 이라 high < low 도 둘 다 양수일 때만 본다.
+    거래정지일 봉도 0 일 수 있다. 다만 high 만 0 이고 low 가 양수면 high < low 라 거부한다.
+    결측(None · NaN · pd.NA)은 어느 조건에도 걸리지 않는다.
     close 가 [low, high] 밖인 행은 공급자 반올림으로도 생겨 여기서 막지 않는다.
     """
-    o, h, low, c = (pd.to_numeric(df[k], errors="coerce") for k in ("open", "high", "low", "close"))
-    return (c <= 0) | (o < 0) | (h < 0) | (low < 0) | ((h > 0) & (low > 0) & (h < low))
+    # numpy 로 내려서 비교한다 — nullable dtype 은 비교 결과가 pd.NA 라 bool 마스크로 못 쓴다
+    ohlc = [
+        pd.to_numeric(df[k], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        for k in ("open", "high", "low", "close")
+    ]
+    o, h, low, c = ohlc
+    return (c <= 0) | (o < 0) | (h < 0) | (low < 0) | (h < low) | np.isinf(ohlc).any(axis=0)
 
 
 def _report_rejected_prices(bad: pd.DataFrame, source: Optional[str], db_path: Optional[Path]) -> None:
@@ -71,7 +78,7 @@ def upsert_prices(df: pd.DataFrame, db_path: Optional[Path] = None, source: Opti
     """
     if df.empty:
         return 0
-    bad = _impossible_price_mask(df).to_numpy()
+    bad = _impossible_price_mask(df)
     if bad.any():
         rejected = df.loc[bad]
         _report_rejected_prices(rejected, source, db_path)

@@ -23,7 +23,7 @@ from nuri.quant.validation.strategy_walkforward import (
     _load_wf_config,
     _max_drawdown,
     _portfolio_usd_returns,
-    _require_positive_prices,
+    _require_valid_prices,
     _strategy_net_returns,
     run_strategy_walkforward,
 )
@@ -59,11 +59,13 @@ def _flat_fx(idx: pd.Index, rate: float = 1300.0) -> pd.Series:
 
 
 class TestNonPositivePricesAreRefused:
-    @pytest.mark.parametrize("bad", [-3.0, 0.0])
+    @pytest.mark.parametrize("bad", [-3.0, 0.0, np.inf, -np.inf])
     def test_run_names_the_ticker_and_date_count(self, db_path_mp, bad):
         p = _panel()
         p.iloc[[4, 9], 1] = bad
-        with pytest.raises(ValueError, match=r"non-positive prices.*1 ticker\(s\): BBB \(2 dates\)$") as exc:
+        with pytest.raises(
+            ValueError, match=r"non-positive or infinite prices.*1 ticker\(s\): BBB \(2 dates\)$"
+        ) as exc:
             run_strategy_walkforward(cost_bps=10.0, fx_series=_flat_fx(p.index), prices=p, config=SMALL_CFG)
         assert not isinstance(exc.value, InsufficientHistoryError)  # 손상을 표본 부족으로 보고하면 안 된다
 
@@ -83,12 +85,13 @@ class TestNonPositivePricesAreRefused:
     def test_message_is_bounded(self):
         p = _panel(tickers=tuple(f"T{i}" for i in range(7)))
         with pytest.raises(ValueError, match=r"7 ticker\(s\).*, \+2 more$"):
-            _require_positive_prices(p * -1)
+            _require_valid_prices(p * -1)
 
     def test_missing_prices_are_allowed(self):
         p = _panel()
         p.iloc[:5, 0] = np.nan  # 상장 전
-        _require_positive_prices(p)
+        _require_valid_prices(p)
+        _require_valid_prices(p.astype("Float64"))  # nullable 패널의 pd.NA 도 결측이다
 
 
 # ── known-answer ──────────────────────────────────────────────

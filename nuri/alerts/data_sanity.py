@@ -10,11 +10,11 @@
 
 검사는 둘뿐이고, 둘 다 "진짜 폭락"과 "깨진 피드"를 혼동하지 않는 것만 고른다:
 
-1. **물리적으로 불가능한 OHLC** — close 가 [low, high] 밖, low > high, 음수 가격.
+1. **물리적으로 불가능한 OHLC** — close 가 [low, high] 밖, low > high, 음수·무한대 가격.
    시장이 아무리 험해도 이런 행은 나오지 않는다. 오탐이 원리적으로 없다.
    판단을 좌우하는 시리즈(`scoped_tickers`)는 최근 봉을 이 조건 전부로 보고, `prices`
    전 종목·전체 이력은 `upsert_prices` 가 거부하는 조건(close ≤ 0, O/H/L 음수,
-   high < low)만 본다 — O/H/L 0 과 반올림 수준의 close 이탈은 정상 공급자도 준다.
+   high < low, 무한대)만 본다 — O/H/L 0 과 반올림 수준의 close 이탈은 정상 공급자도 준다.
 2. **짝 프록시 대비 괴리** — 같은 시장을 다른 경로로 재는 시리즈와 같은 날 수익률이
    임계 이상 벌어지면 경고. 진짜 폭락이면 프록시도 같이 빠지므로 조용하다.
 
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 from datetime import date as dt_date
 from pathlib import Path
 from typing import Any, Optional
@@ -82,7 +83,11 @@ def check_impossible_ohlc(ticker: str, bars: int, db_path: Optional[Path] = None
     bad: list[str] = []
     for r in rows:
         o, h, low, c = r["open"], r["high"], r["low"], r["close"]
-        if any(v is not None and v <= 0 for v in (o, h, low, c)):
+        if any(v is not None and math.isinf(v) for v in (o, h, low, c)):
+            bad.append(f"{r['date']} 무한대 가격")
+        elif c is not None and c > 0 and not (o or h or low):
+            continue  # 종가만 있는 행(KIS 해외 현재가) — O/H/L 0 은 값 없음이다
+        elif any(v is not None and v <= 0 for v in (o, h, low, c)):
             bad.append(f"{r['date']} 0 이하 가격")
         elif h is not None and low is not None and h < low:
             bad.append(f"{r['date']} high < low")
@@ -100,16 +105,23 @@ def check_impossible_history(db_path: Optional[Path] = None) -> dict[str, str]:
         """SELECT ticker, COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last,
                   SUM(close <= 0) AS bad_close,
                   SUM(open < 0 OR high < 0 OR low < 0) AS bad_ohl,
-                  SUM(high > 0 AND low > 0 AND high < low) AS inverted
+                  SUM(high >= 0 AND high < low) AS inverted,
+                  SUM(ABS(open) = 9e999 OR ABS(high) = 9e999 OR ABS(low) = 9e999
+                      OR ABS(close) = 9e999) AS infinite  -- 9e999 는 REAL 범위를 넘어 Inf 로 읽힌다
              FROM prices
-            WHERE close <= 0 OR open < 0 OR high < 0 OR low < 0
-               OR (high > 0 AND low > 0 AND high < low)
+            WHERE close <= 0 OR open < 0 OR high < 0 OR low < 0 OR high < low
+               OR ABS(open) = 9e999 OR ABS(high) = 9e999 OR ABS(low) = 9e999 OR ABS(close) = 9e999
             GROUP BY ticker ORDER BY ticker""",
         db_path=db_path,
     )
     out: dict[str, str] = {}
     for r in rows:
-        labels = (("bad_close", "close 0 이하"), ("bad_ohl", "O/H/L 음수"), ("inverted", "high < low"))
+        labels = (
+            ("bad_close", "close 0 이하"),
+            ("bad_ohl", "O/H/L 음수"),
+            ("inverted", "high < low"),
+            ("infinite", "무한대"),
+        )
         reasons = ", ".join(f"{label} {r[key]}행" for key, label in labels if r[key])
         out[str(r["ticker"])] = f"전체 이력 {r['n']}행 ({r['first']}~{r['last']}): {reasons}"
     return out

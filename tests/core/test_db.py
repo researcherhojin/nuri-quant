@@ -167,6 +167,13 @@ class TestUpsertPricesRejectsImpossibleRows:
             {"high": -5.0},
             {"low": -5.0},
             {"high": 9.0, "low": 11.0},
+            {"high": 0.0},  # low 는 양수 — 0 이어도 high < low 다
+            {"open": 0.0, "high": 0.0},
+            {"close": float("inf")},
+            {"close": float("-inf")},
+            {"open": float("inf")},
+            {"high": float("inf")},
+            {"low": float("-inf")},
             {"close": None, "open": -1.0},  # 종가 없는 반쪽 행도 음수면 배치를 믿을 수 없다
         ],
     )
@@ -194,7 +201,7 @@ class TestUpsertPricesRejectsImpossibleRows:
         "over",
         [
             {"open": 0.0, "high": 0.0, "low": 0.0},  # KIS 해외 현재가 — last 만 온다
-            {"high": 0.0},  # 0 은 값 없음 — high < low 로 보지 않는다
+            {"low": 0.0},
             {"open": None, "high": None, "low": None},
             {"high": 9.98},  # close 가 high 를 반올림 수준으로 넘는 정상 공급자 행
         ],
@@ -202,6 +209,28 @@ class TestUpsertPricesRejectsImpossibleRows:
     def test_valid_incomplete_rows_are_kept(self, db_path, over):
         assert upsert_prices(pd.DataFrame([self._bar(**over)]), db_path) == 1
         assert self._ops(db_path) == []
+
+    @pytest.mark.parametrize("missing", ["open", "high", "low", "close", "volume"])
+    @pytest.mark.parametrize("nullable", [True, False])
+    def test_missing_values_do_not_abort_the_batch(self, db_path, missing, nullable):
+        """pd.NA 는 비교 결과도 NA 라 마스크를 깨뜨릴 수 있다 — 결측은 NULL 로 쓴다."""
+        numeric = {k: "Float64" for k in ("open", "high", "low", "close", "adj_close")} | {"volume": "Int64"}
+        df = pd.DataFrame(
+            [
+                {**self._bar(ticker="TST_NA"), missing: pd.NA},
+                self._bar(ticker="TST_OK"),
+                self._bar(ticker="TST_BAD", close=-1.0),
+            ]
+        ).astype(numeric if nullable else object)
+        assert df[missing].isna().sum() == 1
+
+        upsert_prices(df, db_path)
+
+        rows = {r["ticker"]: r for r in query("SELECT * FROM prices", db_path=db_path)}
+        # 종가가 없는 행은 쓰지 않고(#1480), 나머지 결측은 NULL 로 쓴다
+        assert set(rows) == ({"TST_OK"} if missing == "close" else {"TST_OK", "TST_NA"})
+        assert missing == "close" or rows["TST_NA"][missing] is None
+        assert (rows["TST_OK"]["close"], rows["TST_OK"]["volume"]) == (10.0, 100)
 
     def test_rejection_is_logged_and_staged_once_a_day(self, db_path, caplog):
         df = pd.DataFrame([self._bar(close=-1.0), self._bar(ticker="TST_OK")])
