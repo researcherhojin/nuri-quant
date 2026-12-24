@@ -419,7 +419,7 @@ Configured in `.env` (see `.env.example`) unless noted otherwise. Every key is o
 - `NURI_ROLE`: the value `production` gates two things: §3.11 ledger-backed surfacing (the monthly alpha progress report is staged to `#brief` only when set) and the off-box dead-man heartbeat push (`nuri/alerts/offbox_heartbeat.py`, #1191 option C; a no-op on dev machines). Adjudication runs on the Mac mini DB; the MBP is a read replica, so dev numbers must not reach the brief. Set it in `scripts/launchd/com.nuri-quant.scheduler.plist` under `EnvironmentVariables`, not in `.env`: `make deploy-mini` copies the MBP `.env` over the mini's, so a value kept in `.env` is overwritten by the next deploy (the same applies to `DEV2_HOST`).
 - `NURI_SCHEDULER_LOG_DIR` / `NURI_SCHEDULER_LOG_DISABLE_FILE`, `NURI_DISCORD_INBOUND_DIR`: log and inbound-message locations
 - `FRONTEND_PORT` (default `3000`): the dashboard port the heartbeat watchdog checks
-- `THESIS_DEFER_HOURS` (default `6`): how long autopull holds a deploy while a thesis batch is open (#1989)
+- `THESIS_DEFER_HOURS` (default `6`): how long autopull holds a deploy while a thesis batch is open, and when the scheduled pilot check reports the batch as stuck (#1989). Autopull does not read `.env`; set the value for it under `EnvironmentVariables` in `scripts/launchd/com.nuri-quant.autopull.plist`
 - `MACMINI_HOST` / `MACMINI_USER` / `MACMINI_PATH`, `DEV2_HOST`: deploy and replication targets
 - `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` / `ALPACA_BASE_URL` are used by the broker adapter. Its HTTP requests are restricted to the [Alpaca paper endpoint](https://docs.alpaca.markets/us/docs/paper-trading). The offline CLI is the default. `--paper` checks the paper account and positions and accepts `--live` as a legacy alias. Invalid configuration falls back to DryRun in the broker factory.
 
@@ -456,7 +456,7 @@ The total table count appears once, in the [Runtime Topology](#runtime-topology)
 
 Additional: `agent_audit_ledger`, `agent_messages`, `agent_run_ledger`, `ark`, `ark_source_dates`, `audit_log`, `backtests`, `candidate_ledger`, `candidate_runs`, `causal_audits`, `certifications`, `challenger_attempts`, `collector_runs`, `discord_outbox`, `discord_outbox_attempts`, `dr_replicas`, `drift_alerts`, `etf_flows`, `events`, `execution_blocks`, `external_analysis`, `external_llm_calls`, `factors`, `feature_flags`, `foundation_benchmarks`, `held_add_shadow`, `held_add_would_fire`, `hypotheses`, `incidents`, `institutional_flows`, `macro_events`, `maintenance_candidates`, `market_postmortem`, `news`, `regime_posteriors`, `regime_transitions`, `theses`, `thesis_batches`, `thesis_criteria`, `thesis_criteria_checks`, `thesis_evidence`, `thesis_pilot_nights`, `thesis_pilot_samples`, `thesis_reflections`, `thesis_returns`, `thesis_run_seals`, `thesis_runs`, `walkforward_runs`.
 
-`etf_flows` is historical: no code reads or writes the table, and the thesis evidence packet no longer includes ETF flows (#2288).
+`etf_flows` is historical: no production code reads or writes the table, and the thesis evidence packet no longer includes ETF flows (#2288).
 
 ### Three decision-related tables — intentional, not duplicate
 

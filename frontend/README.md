@@ -77,9 +77,12 @@ running. [CI and testing](../docs/ARCHITECTURE.md#cicd-pipeline-main-ci-cdyml)
 - The live indicator (`src/lib/use-stream.ts`) keeps one `/api/stream` connection across pages. It does not
   connect on `/login`, and it closes when an expired session returns there. A successful sign-in opens `/` as a
   new document, because the client router can still hold the redirect to `/login` it prefetched before sign-in (#2265).
-- Currency symbols are decided only in `src/lib/format.ts`. Signs and colors follow these rules (#2271, #2276, #2283):
+- `formatMoney()` in `src/lib/format.ts` picks KRW or USD from the ticker or currency.
+- Signs and colors on the Strategy page and in the shared tables (`src/components/ui/client-table.tsx`,
+  `src/components/ui/excess-win-rate.tsx`) follow these rules (#2271, #2276, #2283):
   - Returns and differences (drift, excess win rate) carry a sign. Gains are green, losses are red and zero is neutral.
-  - A win rate is a level, not a return: `60.0%`, without a sign or gain/loss color.
+  - A win rate is a level, not a return: `60.0%`, without a sign or gain/loss color. The bars of
+    `src/components/evidence/signal-performance-chart.tsx` are colored by drift status, not by the win rate.
   - Maximum drawdown is always neutral.
   - In the Strategy page's crisis table, the sign shows the strategy's own return and the color compares it with SPY; a tie is neutral.
 - The Strategy page shows only results the API returns. It makes no fixed significance claim (#2287).

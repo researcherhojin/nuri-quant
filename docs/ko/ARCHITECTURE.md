@@ -419,7 +419,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 - `NURI_ROLE`: 값 `production` 이 두 가지를 gate 한다. §3.11 ledger 기반 surfacing(설정됐을 때만 월간 alpha 진행 보고가 `#brief` 에 적재된다)과 off-box dead-man heartbeat push(`nuri/alerts/offbox_heartbeat.py`, #1191 option C, 개발 머신에서는 no-op)다. adjudication 은 Mac mini DB 에서 수행되고 MBP 는 read replica 이므로, 개발 환경의 수치가 brief 에 닿으면 안 된다. 이 값은 `.env` 가 아니라 `scripts/launchd/com.nuri-quant.scheduler.plist` 의 `EnvironmentVariables` 아래에 설정한다. `make deploy-mini` 가 MBP 의 `.env` 로 mini 의 `.env` 를 덮어쓰므로 `.env` 에 둔 값은 다음 배포 때 덮어써진다(`DEV2_HOST` 도 마찬가지다).
 - `NURI_SCHEDULER_LOG_DIR` / `NURI_SCHEDULER_LOG_DISABLE_FILE`, `NURI_DISCORD_INBOUND_DIR`: 로그와 inbound 메시지 위치
 - `FRONTEND_PORT`(기본 `3000`): heartbeat watchdog 이 확인하는 dashboard 포트
-- `THESIS_DEFER_HOURS`(기본 `6`): thesis 배치가 열려 있을 때 autopull 이 배포를 미루는 최대 시간(#1989)
+- `THESIS_DEFER_HOURS`(기본 `6`): thesis 배치가 열려 있을 때 autopull 이 배포를 미루는 최대 시간. 예약된 파일럿 점검이 배치를 멈춘 것으로 보고하는 기준이기도 하다(#1989). autopull 은 `.env` 를 읽지 않으므로 그 값은 `scripts/launchd/com.nuri-quant.autopull.plist` 의 `EnvironmentVariables` 에 설정한다
 - `MACMINI_HOST` / `MACMINI_USER` / `MACMINI_PATH`, `DEV2_HOST`: 배포와 복제 대상
 - 브로커 어댑터는 `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` / `ALPACA_BASE_URL`을 사용하며 HTTP 요청은 [Alpaca 공식 모의투자 주소](https://docs.alpaca.markets/us/docs/paper-trading)로 제한한다. CLI 기본값은 오프라인이며, `--paper`는 모의 계좌와 포지션을 조회한다. 이전 옵션 `--live`도 같은 조회를 수행한다. 설정 오류 시 팩토리는 DryRun을 반환한다.
 
@@ -456,7 +456,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 그 밖의 테이블: `agent_audit_ledger`, `agent_messages`, `agent_run_ledger`, `ark`, `ark_source_dates`, `audit_log`, `backtests`, `candidate_ledger`, `candidate_runs`, `causal_audits`, `certifications`, `challenger_attempts`, `collector_runs`, `discord_outbox`, `discord_outbox_attempts`, `dr_replicas`, `drift_alerts`, `etf_flows`, `events`, `execution_blocks`, `external_analysis`, `external_llm_calls`, `factors`, `feature_flags`, `foundation_benchmarks`, `held_add_shadow`, `held_add_would_fire`, `hypotheses`, `incidents`, `institutional_flows`, `macro_events`, `maintenance_candidates`, `market_postmortem`, `news`, `regime_posteriors`, `regime_transitions`, `theses`, `thesis_batches`, `thesis_criteria`, `thesis_criteria_checks`, `thesis_evidence`, `thesis_pilot_nights`, `thesis_pilot_samples`, `thesis_reflections`, `thesis_returns`, `thesis_run_seals`, `thesis_runs`, `walkforward_runs`.
 
-`etf_flows` 는 과거 기록이다. 이 테이블을 읽거나 쓰는 코드가 없고, thesis 근거 패킷에도 ETF 자금 흐름이 더는 들어가지 않는다(#2288).
+`etf_flows` 는 과거 기록이다. 이 테이블을 읽거나 쓰는 운영 코드가 없고, thesis 근거 패킷에도 ETF 자금 흐름이 더는 들어가지 않는다(#2288).
 
 ### 결정 관련 테이블 세 개 — 중복이 아니라 의도된 구조
 
