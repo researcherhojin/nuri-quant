@@ -149,6 +149,9 @@ def main(argv: Optional[list[str]] = None) -> int:
     except UnresolvedMarketsError as e:
         print(f"✗ --apply 거부 — 미확인/미분류 종목: {e}", file=sys.stderr)
         return 2
+    except toss.TossResponseError as e:
+        print(f"✗ Toss 동기화 중단 — {e}", file=sys.stderr)
+        return 2
     except toss.TossCredentialsError as e:
         print(f"✗ Toss 인증/계좌 오류: {e}")
         return 2

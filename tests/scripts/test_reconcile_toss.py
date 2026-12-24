@@ -153,6 +153,33 @@ class TestReconcile:
         assert res["applied"] is True
         sync.assert_called_once()  # yaml 동기 호출됨
 
+    def test_apply_rejects_malformed_http_200_without_writing(self, db, tmp_path, monkeypatch, capsys):
+        _seed(db)
+        config = tmp_path / "portfolio.yaml"
+        R.sync_portfolio_to_yaml(config_path=config, db_path=db)
+        db_before = query("SELECT * FROM portfolio", db_path=db)
+        yaml_before = config.read_bytes()
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"error": {"message": "response detail"}}
+        monkeypatch.setenv("TOSS_ACCOUNT_SEQ", "test")
+
+        with (
+            patch.object(R.toss, "get_access_token", return_value="test"),
+            patch("requests.get", return_value=response),
+            patch.object(R, "reconcile", side_effect=partial(R.reconcile, db_path=db, config_path=config)),
+            patch.object(R, "replace_portfolio_account", wraps=R.replace_portfolio_account) as replace,
+            patch.object(R, "sync_portfolio_to_yaml", wraps=R.sync_portfolio_to_yaml) as sync,
+        ):
+            rc = R.main(["--apply"])
+
+        assert (query("SELECT * FROM portfolio", db_path=db), config.read_bytes()) == (db_before, yaml_before)
+        replace.assert_not_called()
+        sync.assert_not_called()
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert "응답" in err
+        assert "response detail" not in err
+
     @pytest.mark.parametrize(
         ("response", "error", "reason"),
         [

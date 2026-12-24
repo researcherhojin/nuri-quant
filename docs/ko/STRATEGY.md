@@ -420,7 +420,7 @@ PR 전에 확인한다.
 
 | 항목 | 기준 | 현재 |
 |---|---|---|
-| Backend tests | Codecov project 1%p threshold vs `target: auto` — required 아님, 보고만 (목표 ≥ 95%) | 10,625 tests, 478 files (statement coverage: 30,488개 중 5개 미실행, branch coverage: 9,412개 중 6개 partial; [main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767), 2026-12-24) |
+| Backend tests | Codecov project 1%p threshold vs `target: auto` — required 아님, 보고만 (목표 ≥ 95%) | 10,641 tests, 478 files (statement coverage: 30,488개 중 5개 미실행, branch coverage: 9,412개 중 6개 partial; [main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767), 2026-12-24) |
 | Frontend tests | 목표 ≥ 90% | 1,613 tests, 119 files (coverage: statements 99.87%, branches 100%; [main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767), 2026-12-24) |
 | E2E | 핵심 flow | 10 spec files · 93 Playwright tests (`playwright test --list`, 2026-12-24) |
 | CI | 필수 | lint + test + coverage + security + privacy |

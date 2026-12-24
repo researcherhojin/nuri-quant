@@ -420,7 +420,7 @@ Check these before opening a PR.
 
 | Item | Standard | Current |
 |---|---|---|
-| Backend tests | Codecov project 1%p threshold vs `target: auto` — not required, report-only (target ≥ 95%) | 10,625 tests, 478 files (statement coverage: 5 of 30,488 missed; branch coverage: 6 of 9,412 partial; [main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767), 2026-12-24) |
+| Backend tests | Codecov project 1%p threshold vs `target: auto` — not required, report-only (target ≥ 95%) | 10,641 tests, 478 files (statement coverage: 5 of 30,488 missed; branch coverage: 6 of 9,412 partial; [main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767), 2026-12-24) |
 | Frontend tests | target ≥ 90% | 1,613 tests, 119 files (coverage: statements 99.87%, branches 100%; [main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767), 2026-12-24) |
 | E2E | Core flows | 10 spec files · 93 Playwright tests (`playwright test --list`, 2026-12-24) |
 | CI | Required | lint + test + coverage + security + privacy |

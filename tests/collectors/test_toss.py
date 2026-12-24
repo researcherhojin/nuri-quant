@@ -193,7 +193,43 @@ class TestAccountsHoldings:
         assert toss._unwrap_list({"result": [{"a": 1}]}, "x") == [{"a": 1}]
         assert toss._unwrap_list({"result": {"holdings": [{"a": 1}]}}, "holdings") == [{"a": 1}]
         assert toss._unwrap_list([{"a": 1}], "x") == [{"a": 1}]
-        assert toss._unwrap_list({"result": {}}, "x") == []
+
+    @pytest.mark.parametrize(
+        "payload",
+        [[], {"result": []}, {"result": {"items": []}}, {"result": {"holdings": []}}, {"holdings": []}],
+    )
+    def test_get_holdings_accepts_empty_lists(self, payload):
+        with patch.object(toss, "_authed_get", return_value=payload):
+            assert toss.get_holdings("test") == []
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"error": {"message": "response detail"}},
+            {"unexpected": []},
+            {"result": {}},
+            {"result": {"unexpected": []}},
+            {"result": {"items": {}, "holdings": []}},
+            {"result": "notalist"},
+            {"result": None},
+            "notalist",
+            1,
+            None,
+        ],
+    )
+    def test_get_holdings_rejects_unexpected_payload(self, payload):
+        with (
+            patch.object(toss, "_authed_get", return_value=payload),
+            pytest.raises(toss.TossResponseError, match="Toss .*응답"),
+        ):
+            toss.get_holdings("test")
+
+    def test_get_accounts_rejects_holdings_wrapper(self):
+        with (
+            patch.object(toss, "_authed_get", return_value={"result": {"items": []}}),
+            pytest.raises(toss.TossResponseError, match="Toss .*응답"),
+        ):
+            toss.get_accounts()
 
     def test_get_accounts(self):
         _seed_token()
@@ -228,7 +264,7 @@ class TestAccountsHoldings:
         _seed_token()
         resp = MagicMock()
         resp.raise_for_status.return_value = None
-        resp.json.return_value = {"result": [{"symbol": "005930", "quantity": 10}]}
+        resp.json.return_value = {"result": {"items": [{"symbol": "005930", "quantity": 10}]}}
         with patch("requests.get", return_value=resp) as get:
             h = toss.get_holdings(account_seq="seq9")
         assert h[0]["symbol"] == "005930"
@@ -244,8 +280,3 @@ class TestCoverageGaps:
         resp.json.return_value = {"access_token": "fetched", "expires_in": 86400}
         with patch("requests.post", return_value=resp):
             assert toss.get_access_token(force=False) == "fetched"
-
-    def test_unwrap_list_non_dict_result_returns_empty(self):
-        # result 가 list/dict 아님 → return [] (L149)
-        assert toss._unwrap_list({"result": "notalist"}, "k") == []
-        assert toss._unwrap_list({"result": None}, "k") == []

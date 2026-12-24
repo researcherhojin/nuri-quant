@@ -41,6 +41,10 @@ class TossCredentialsError(RuntimeError):
     """TOSS_API_KEY / TOSS_SECRET_KEY 미설정 또는 인증 실패."""
 
 
+class TossResponseError(RuntimeError):
+    """Toss API 목록 응답 형식이 올바르지 않음."""
+
+
 def _load_creds() -> tuple[str, str]:
     """(api_key, secret) — env 우선, config/toss/toss_devlp.yaml fallback.
 
@@ -136,18 +140,17 @@ def get_exchange_rate(base: str = "USD", quote: str = "KRW") -> dict[str, Any]:
     return data.get("result", data)
 
 
-def _unwrap_list(data: dict[str, Any] | list[Any], key: str) -> list[dict[str, Any]]:
-    """result 언랩 후 list 정규화 — list / {result:[...]} / {result:{key:[...]}} 모두 처리."""
-    if isinstance(data, list):
-        return data
-    r = data.get("result", data)
-    if isinstance(r, list):
-        return r
-    if isinstance(r, dict):
-        if isinstance(r.get(key), list):
-            return r[key]
-        return next((v for v in r.values() if isinstance(v, list)), [])
-    return []
+def _unwrap_list(data: object, key: str, *legacy_keys: str) -> list[dict[str, Any]]:
+    """목록 또는 result 안의 목록을 읽고, 객체에서는 지정한 키만 허용한다."""
+    result = data.get("result", data) if isinstance(data, dict) else data
+    if isinstance(result, dict):
+        for list_key in (key, *legacy_keys):
+            if list_key in result:
+                result = result[list_key]
+                break
+    if isinstance(result, list):
+        return result
+    raise TossResponseError(f"Toss 목록 응답 형식 오류: 리스트 또는 '{key}' 리스트 필드가 필요합니다.")
 
 
 def get_accounts() -> list[dict[str, Any]]:
@@ -178,7 +181,7 @@ def get_holdings(account_seq: Optional[str] = None) -> list[dict[str, Any]]:
     Returns: [{symbol, quantity, averagePurchasePrice, marketCountry, currency, ...}, ...].
     """
     seq = _resolve_account_seq(account_seq)
-    return _unwrap_list(_authed_get("/api/v1/holdings", {}, account_seq=seq), "holdings")
+    return _unwrap_list(_authed_get("/api/v1/holdings", {}, account_seq=seq), "items", "holdings")
 
 
 def get_stock_markets(symbols: list[str]) -> dict[str, str]:
