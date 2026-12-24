@@ -337,6 +337,100 @@ def test_documented_tool_payloads(name, args, decision):
     assert evaluate_hook(_documented(name, args), repo_root=REPO_ROOT)["decision"] == decision
 
 
+def _edits(path: str, *replacements: object) -> dict:
+    """여러 곳을 한 번에 고치는 edit_file 입력 (Edits: [{Target, Replacement}, ...])."""
+    edits = [{"Target": f"t{i}", "Replacement": text} for i, text in enumerate(replacements)]
+    return _documented("edit_file", {"Path": path, "Edits": edits})
+
+
+_PRIVATE_TEXT = "/".join(("", "Users", "sample_account", "a.txt"))
+_OPENAI_REASON = "openai may only be imported in nuri/llm/openai_client.py (AGENTS.md Rule #6)."
+_NOW_REASON = "Direct datetime.now() is forbidden in nuri/; use kst_now()/today_kst()/utc_now() (Rule #3)."
+_PRIVACY_REASON = "Privacy leak detected (STRATEGY §4.4.1)."
+
+
+@pytest.mark.parametrize("before", [(), ("pass\n", None)], ids=["only-entry", "later-entry"])
+@pytest.mark.parametrize(
+    ("path", "bad", "reason"),
+    [
+        ("nuri/x.py", "import sqlite3\n", _SQLITE_REASON),
+        ("nuri/x.py", "import openai\n", _OPENAI_REASON),
+        ("nuri/x.py", "x = datetime.now()\n", _NOW_REASON),
+        ("notes.txt", _PRIVATE_TEXT, _PRIVACY_REASON),
+    ],
+    ids=["sqlite3", "openai", "datetime-now", "privacy"],
+)
+def test_edit_file_edits_blocks_violations(path, bad, reason, before):
+    res = evaluate_hook(_edits(path, *before, bad), repo_root=REPO_ROOT)
+    assert res == {"decision": "deny", "reason": reason}
+
+
+@pytest.mark.parametrize(
+    ("path", "replacements"),
+    [
+        ("nuri/x.py", ("import os\n", "pass\n")),
+        ("nuri/x.py", (None,)),
+        ("nuri/x.py", ()),
+        ("nuri/core/db/connection.py", ("import sqlite3\n",)),
+        ("nuri/llm/openai_client.py", ("import openai\n",)),
+        (".env.new", (_PRIVATE_TEXT,)),
+        ("data/llm_consults/notes.md", (_PRIVATE_TEXT,)),
+    ],
+    ids=["benign", "null-replacement", "empty-list", "sqlite3-owner", "openai-owner", "staged-env", "gitignored"],
+)
+def test_edit_file_edits_allows_permitted_content(path, replacements):
+    assert evaluate_hook(_edits(path, *replacements), repo_root=REPO_ROOT) == {"decision": "allow"}
+
+
+@pytest.mark.parametrize("path", [".env", "config/portfolio.yaml"])
+def test_edit_file_edits_blocks_protected_paths(path):
+    res = evaluate_hook(_edits(str(REPO_ROOT / path), "X=1"), repo_root=REPO_ROOT)
+    assert res == {"decision": "deny", "reason": f"Protected file cannot be accessed directly: {path}"}
+
+
+@pytest.mark.parametrize(
+    ("replacement", "edits", "expected"),
+    [
+        ("import sqlite3\n", [{"Target": "a", "Replacement": "pass\n"}], "deny"),
+        ("pass\n", [{"Target": "a", "Replacement": "import sqlite3\n"}], "deny"),
+        # Edits 가 null 이면 단일 편집이다.
+        ("import sqlite3\n", None, "deny"),
+        ("pass\n", None, "allow"),
+    ],
+    ids=["bad-replacement", "bad-edits", "null-edits-bad", "null-edits-benign"],
+)
+def test_edit_file_checks_replacement_and_edits_together(replacement, edits, expected):
+    args = {"Path": "nuri/x.py", "Target": "t", "Replacement": replacement, "Edits": edits}
+    assert evaluate_hook(_documented("edit_file", args), repo_root=REPO_ROOT)["decision"] == expected
+
+
+@pytest.mark.parametrize(
+    "edits",
+    [
+        {"Target": "a", "Replacement": "import sqlite3\n"},
+        "import sqlite3\n",
+        {},
+        "",
+        False,
+        ["import sqlite3\n"],
+        [{"Target": "a", "Replacement": "pass\n"}, None],
+        [{"Target": "a", "Replacement": ["import sqlite3\n"]}],
+        [{"Target": "a", "Replacement": 0}],
+    ],
+    ids=["dict", "str", "empty-dict", "empty-str", "false", "str-entry", "null-entry", "list-text", "int-text"],
+)
+def test_edit_file_denies_malformed_edits(edits):
+    res = evaluate_hook(_documented("edit_file", {"Path": "nuri/x.py", "Edits": edits}), repo_root=REPO_ROOT)
+    assert res == {"decision": "deny", "reason": "Malformed edit_file Edits; tool call blocked."}
+
+
+@pytest.mark.parametrize("shell", _SHELLS)
+def test_hook_command_denies_multiline_edits_end_to_end(shell, tmp_path):
+    payload = _edits("nuri/x.py", "import os\n\nx = 1\n", "import json\nimport sqlite3\n")
+    rc, out = _run_hook_command(payload, REPO_ROOT, _bin_dir(tmp_path, git=True), shell)
+    assert (rc, out) == (0, {"decision": "deny", "reason": _SQLITE_REASON})
+
+
 def test_matcher_covers_every_guarded_tool():
     config = json.loads((REPO_ROOT / ".agents/hooks.json").read_text(encoding="utf-8"))
     matcher = set(config["nuri-invariants"]["PreToolUse"][0]["matcher"].split("|"))

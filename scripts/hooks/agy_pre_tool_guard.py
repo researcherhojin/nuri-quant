@@ -117,11 +117,7 @@ def evaluate_hook(payload: dict[str, Any], repo_root: Path = _REPO_ROOT) -> dict
         target = repo_root / raw_path
         requested = Path(os.path.abspath(target))
         resolved = target.resolve()
-        if (
-            not is_read
-            and requested == resolved == repo_root / ".env.new"
-            and _is_gitignored(resolved, repo_root)
-        ):
+        if not is_read and requested == resolved == repo_root / ".env.new" and _is_gitignored(resolved, repo_root):
             return _allow()
 
         for path in (requested, resolved):
@@ -135,6 +131,15 @@ def evaluate_hook(payload: dict[str, Any], repo_root: Path = _REPO_ROOT) -> dict
 
         if name == "multi_replace_file_content":
             content = "\n".join(chunk.get("ReplacementContent", "") for chunk in args.get("ReplacementChunks", []))
+        elif name == "edit_file" and args.get("Edits") is not None:
+            # 여러 곳을 한 번에 고칠 때는 Replacement 대신 Edits: [{Target, Replacement}, ...] 로 온다 (#2301).
+            # 훅은 시스템 python3 (3.9 일 수 있다) 로 돈다 — isinstance 에 `str | None` 을 쓰면 TypeError 다.
+            edits = args["Edits"]
+            if not isinstance(edits, list) or not all(
+                isinstance(edit, dict) and isinstance(edit.get("Replacement"), (str, type(None))) for edit in edits
+            ):
+                return _deny("Malformed edit_file Edits; tool call blocked.")
+            content = "\n".join([str(args.get(content_key) or ""), *(edit.get("Replacement") or "" for edit in edits)])
         else:
             content = str(args.get(content_key) or "")
         if not content:
