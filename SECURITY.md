@@ -70,33 +70,26 @@ The repository runs the following on every PR and every push to `main`:
 
 For Python dependencies, inspect the dynamic `Dependency Graph` workflow and
 exported SBOM as well as `uv.lock`. A stale graph can retain alerts after a
-patch is installed. The freeze tracked in [#1899](https://github.com/researcherhojin/nuri-quant/issues/1899)
-ended after [#1926](https://github.com/researcherhojin/nuri-quant/pull/1926):
-[run 39907392741](https://github.com/researcherhojin/nuri-quant/actions/runs/39907392741)
-succeeded on 2026-10-23 with lock revision 5. The SBOM reported Pillow 13.0.0,
-certifi 2026.10.19, aiohttp 3.14.4, OpenTelemetry API 1.45.1 and Next.js 16.4.1.
-The Next.js and OpenTelemetry patches were also verified in production.
+patch is installed, and a graph refresh does not by itself prove that alert
+status has reconciled: GitHub has taken from about one minute (2026-10-26) to
+about 2 h 50 min (2026-10-23) after a graph run to mark an alert `fixed`. An
+alert still `open` shortly after a graph run is therefore not evidence of a
+missed patch. Compare its manifest and version with the lock file, the SBOM and
+production before deciding on further action.
 
-On 2026-12-02, [PR #2147](https://github.com/researcherhojin/nuri-quant/pull/2147) updated the four affected frontend development paths for `minimatch` to `11.0.7`. A clean install and the installed dependency tree confirmed the versions. [Alert #286](https://github.com/researcherhojin/nuri-quant/security/dependabot/286) initially reported `open`. GitHub marked it `fixed` on 2026-12-02 at 08:50 UTC.
+Dated record of dependency fixes (times in UTC):
 
-<!-- cspell:ignore hqmv -->
-The follow-up for [#2152](https://github.com/researcherhojin/nuri-quant/issues/2152) raises those four paths to `11.0.8` for [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4) and [GHSA-hqmv-qgp3-jx75](https://github.com/advisories/GHSA-hqmv-qgp3-jx75). A clean locked install and a full frontend npm audit, including development dependencies, reported zero vulnerabilities.
+<!-- cspell:ignore cjwv filelock hqmv rfgr -->
+| Date | Package | Alerts and advisories | Resolution |
+|------|---------|-----------------------|------------|
+| 2026-10-23 | Next.js, OpenTelemetry API | #241–#243, #254 | The dependency graph freeze ([#1899](https://github.com/researcherhojin/nuri-quant/issues/1899)) ended after [#1926](https://github.com/researcherhojin/nuri-quant/pull/1926); [run 39907392741](https://github.com/researcherhojin/nuri-quant/actions/runs/39907392741) recorded the patched versions, which were also verified in production. Marked `fixed` at 08:35 |
+| 2026-10-26 | `undici`, `setuptools`, `filelock` | #258; #259; #260–#262 | [#1933](https://github.com/researcherhojin/nuri-quant/pull/1933), [#1941](https://github.com/researcherhojin/nuri-quant/pull/1941) |
+| 2026-12-02 | `minimatch` (four frontend development paths) | [#286](https://github.com/researcherhojin/nuri-quant/security/dependabot/286); [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4), [GHSA-hqmv-qgp3-jx75](https://github.com/advisories/GHSA-hqmv-qgp3-jx75) | [#2147](https://github.com/researcherhojin/nuri-quant/pull/2147) raised the paths to 11.0.7 (`fixed` at 08:50); the follow-up [#2152](https://github.com/researcherhojin/nuri-quant/issues/2152) raised them to 11.0.8 |
+| 2026-12-07 | `filelock`, `minimatch` | #288–#317, [#287](https://github.com/researcherhojin/nuri-quant/security/dependabot/287) ([GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w)) | [#2177](https://github.com/researcherhojin/nuri-quant/pull/2177): `filelock` 4.3.3, `minimatch` 11.0.10; [run 47731314744](https://github.com/researcherhojin/nuri-quant/actions/runs/47731314744) reconciled all 31 alerts |
+| 2026-12-22 | `orjson` | #321–#323 ([GHSA-x24x-6cph-g679](https://github.com/advisories/GHSA-x24x-6cph-g679), no patched release) | [#2256](https://github.com/researcherhojin/nuri-quant/pull/2256) removed it: `edgartools` no longer requires it from 6.7.0, now the lower bound in `pyproject.toml`. Marked `fixed` at 15:03 |
+| 2026-12-22 | `semver` 6.x (frontend development) | #319 ([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)) | [#2281](https://github.com/researcherhojin/nuri-quant/pull/2281): 6.3.2. Marked `fixed` at 19:42 |
+| 2026-12-22 | `es-toolkit` | #325 ([GHSA-mc5p-3gj7-h877](https://github.com/advisories/GHSA-mc5p-3gj7-h877)) | [#2284](https://github.com/researcherhojin/nuri-quant/pull/2284): 1.54.0. Marked `fixed` at 20:20 |
 
-<!-- cspell:ignore filelock -->
-On 2026-12-07, [PR #2177](https://github.com/researcherhojin/nuri-quant/pull/2177) upgraded `filelock` in `uv.lock` from `4.2.4` to `4.3.3` for alerts #288–#317 (all patched in `4.3.0`), and raised the four scoped frontend `minimatch` override paths from `11.0.8` to `11.0.10` for [Alert #287](https://github.com/researcherhojin/nuri-quant/security/dependabot/287) ([GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w)). A clean locked install, `npm audit` (0 vulnerabilities), and ESLint file-count check (273 files) confirmed the fix; [Dependency Graph run 47731314744](https://github.com/researcherhojin/nuri-quant/actions/runs/47731314744) reconciled all 31 alerts to `fixed` (0 open alerts).
-
-On 2026-12-22, [PR #2256](https://github.com/researcherhojin/nuri-quant/pull/2256) removed `orjson` from `uv.lock` for alerts #321–#323; [GHSA-x24x-6cph-g679](https://github.com/advisories/GHSA-x24x-6cph-g679) had no patched release. `edgartools`, the only package that required it, no longer does from `6.7.0`, which is now the lower bound in `pyproject.toml`. GitHub marked the three alerts `fixed` at 15:03 UTC, after [Dependency Graph run 51089976320](https://github.com/researcherhojin/nuri-quant/actions/runs/51089976320).
-
-Graph refresh does not by itself prove that alert status has reconciled.
-Alerts #241–#243 and #254 still showed `open` at the post-deploy check despite
-patched versions in main, production and the SBOM; GitHub marked all four
-`fixed` at 08:35 UTC, about 2 h 50 min after that graph run. On 2026-10-26
-the same step took about one minute: alerts #258–#262 went `fixed` right after
-the graph runs for [#1933](https://github.com/researcherhojin/nuri-quant/pull/1933)
-and [#1941](https://github.com/researcherhojin/nuri-quant/pull/1941). An alert
-still `open` shortly after a graph run is therefore not evidence of a missed
-patch. Compare each alert's manifest and version with those sources before
-deciding on further action.
 These patched dependencies are not accepted risks. An alert dismissal, when
 supported by evidence, must retain that evidence and must not be reported as
 GitHub automatically marking the alert `fixed`.

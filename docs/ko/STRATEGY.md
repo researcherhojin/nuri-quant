@@ -46,7 +46,7 @@ Maintainer note: 이 파일은 `CLAUDE.md` 에서 import 되지 않고 "load on 
 
 - `candidates.py:203` win_rate=0.5, pf=1.0 폴백이 confidence ~45 로 emit (B-2 에서 제거)
 - SELL 시그널 역방향 측정 bug 로 모두 PF>1 (B-1 sign-flip fix 후 0.52–0.60 로 드러남, B-2-ext 에서 avoid 자동 분류)
-- Learning Memory warming up: recommendations.agent_verdicts 144 rows 누적, 가중치는 recommendations.outcome_30d 를 읽으므로 첫 weight drift ~2026-05-17 예상 (TODO.md Tier 1 row 20). 그 전까지 DEFAULT_WEIGHTS 정적.
+- Learning Memory 가 학습할 30일 outcome 이 없었다: 당시 `recommendations.agent_verdicts` 는 144행이었고 첫 weight drift 를 2026-05-17 무렵으로 예상했으므로 DEFAULT_WEIGHTS 가 그대로 쓰였다. 현재 동작: [ARCHITECTURE: 시스템 흐름](ARCHITECTURE.md#시스템-흐름) (Learn)
 
 ### 2.2 기계적 실행 (Mechanical execution)
 
@@ -420,13 +420,13 @@ PR 전에 확인한다.
 
 | 항목 | 기준 | 현재 |
 |---|---|---|
-| Backend tests | Codecov project 1%p threshold vs `target: auto` — required 아님, 보고만 (목표 ≥ 95%) | 10,625 tests, 478 files (statement coverage **100%**, branch coverage **100%**; fast suite 9,606 passed / 0 skipped, `make test-fast`, 2026-10-28) |
-| Frontend tests | 목표 ≥ 90% | 1,584 tests, 119 files (2026-12-23 로컬 Vitest 실행) |
-| E2E | 핵심 flow | 10 spec files · 93 Playwright tests (`playwright test --list`, 2026-10-12) |
+| Backend tests | Codecov project 1%p threshold vs `target: auto` — required 아님, 보고만 (목표 ≥ 95%) | 10,625 tests, 478 files (statement coverage: 30,488개 중 5개 미실행, branch coverage: 9,412개 중 6개 partial; [main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767), 2026-12-24) |
+| Frontend tests | 목표 ≥ 90% | 1,613 tests, 119 files (coverage: statements 99.87%, branches 100%; [main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767), 2026-12-24) |
+| E2E | 핵심 flow | 10 spec files · 93 Playwright tests (`playwright test --list`, 2026-12-24) |
 | CI | 필수 | lint + test + coverage + security + privacy |
 | 네트워크 | 금지 | conftest.py mock |
 
-과거 기준선은 2026-09-29 `make ci-cov` 의 statement 99%(150/25,528 미커버), partial branch 123/7,888 이었다. 위 최신 수치는 fast suite 범위다. collection 수는 제외된 slow/integration 테스트도 포함하며, fast 100%를 미실행 범위의 검증으로 해석하지 않는다.
+coverage 수치는 fast shard 와 slow shard 를 합친 값이다. collection 수에는 CI 가 실행하지 않는 `integration` 테스트 15개도 들어 있다. 통과·건너뜀 수는 [ARCHITECTURE: 테스트](ARCHITECTURE.md#테스트)에 있다.
 
 ### 4.2 코드
 

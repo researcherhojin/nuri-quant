@@ -152,17 +152,7 @@ npx vitest run src/__tests__/pages/overview.test.tsx src/__tests__/pages/overvie
 npx playwright test e2e/overview-layout.spec.ts --reporter=line
 ```
 
-Local run record of 2026-10-06 (after the detail pass, at the 2nd commit of PR #1658):
-
-| Scope | Result |
-|---|---|
-| `tests/api/test_pipeline_refresh.py` · `test_routes.py` · `test_pipeline.py` · `test_limits.py` · `tests/core/test_pipeline_events.py` · `test_pipeline_observability.py` | 163 passed |
-| Preview Vitest, 3 files | 22 passed |
-| Full frontend `npx vitest run` | 143 files · 1,697 tests passed |
-| `npm run lint` (eslint + oxlint) · `tsc --noEmit` | 0 findings |
-| Preview resolution Playwright (6 viewports) | 6 passed |
-
-These numbers are the results of running the commands above, not coverage measurements.
+The size and latest CI results of the full suites are in [ARCHITECTURE: Testing](ARCHITECTURE.md#testing).
 
 E2E uses the real local API. Do not commit expected values pinned to personal holdings, or screenshots that contain personal information.
 
@@ -174,7 +164,7 @@ E2E uses the real local API. Do not commit expected values pinned to personal ho
 - Because of the summary API and the server-side query caches, job results may not reach every card immediately.
 - The freshness-to-job mapping covers only some sources. In particular, `macro` is preselected through its mapping to `macro_vix`, and other macro sources are not selected automatically.
 - Passing the tests for the changed scope is distinct from a successful full production build. The page export errors in `.next/dev/types` that `tsc --noEmit` reports while the dev server is running come from dev server output (they disappear once `.next` is cleared); the CI `next build` and the `Frontend Build` check are the real verdict.
-- The draft went in unchanged as the first commit of PR #1658, and the detail pass is the later commit. When #1698 promoted the screen to `/`, the panels that existed only on the old dashboard (regime transition banner, macro event card, coverage status, hero metrics, composition tabs) were deleted along with it.
+- When #1698 promoted the screen to `/`, the panels that existed only on the old dashboard (regime transition banner, macro event card, coverage status, hero metrics, composition tabs) were deleted.
 
 ## Detail-pass rules (#1658)
 

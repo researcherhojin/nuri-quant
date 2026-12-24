@@ -46,7 +46,7 @@ Past failure modes (archived 2026-04-17):
 
 - The win_rate=0.5, pf=1.0 fallback at `candidates.py:203` emitted at confidence ~45 (removed in B-2)
 - A bug that measured SELL signals in the reverse direction made all of them PF>1 (the B-1 sign-flip fix revealed 0.52–0.60; B-2-ext classifies them as avoid automatically)
-- Learning Memory warming up: recommendations.agent_verdicts has accumulated 144 rows; the weights read recommendations.outcome_30d, so the first weight drift is expected ~2026-05-17 (TODO.md Tier 1 row 20). Until then, DEFAULT_WEIGHTS is static.
+- Learning Memory had no 30-day outcomes to learn from: `recommendations.agent_verdicts` held 144 rows and the first weight drift was expected around 2026-05-17, so DEFAULT_WEIGHTS was static at the time. Current behavior: [ARCHITECTURE: System Flow](ARCHITECTURE.md#system-flow) (Learn)
 
 ### 2.2 Mechanical execution
 
@@ -420,13 +420,13 @@ Check these before opening a PR.
 
 | Item | Standard | Current |
 |---|---|---|
-| Backend tests | Codecov project 1%p threshold vs `target: auto` — not required, report-only (target ≥ 95%) | 10,625 tests, 478 files (statement coverage **100%**, branch coverage **100%**; fast suite 9,606 passed / 0 skipped, `make test-fast`, 2026-10-28) |
-| Frontend tests | target ≥ 90% | 1,584 tests, 119 files (local Vitest run, 2026-12-23) |
-| E2E | Core flows | 10 spec files · 93 Playwright tests (`playwright test --list`, 2026-10-12) |
+| Backend tests | Codecov project 1%p threshold vs `target: auto` — not required, report-only (target ≥ 95%) | 10,625 tests, 478 files (statement coverage: 5 of 30,488 missed; branch coverage: 6 of 9,412 partial; [main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767), 2026-12-24) |
+| Frontend tests | target ≥ 90% | 1,613 tests, 119 files (coverage: statements 99.87%, branches 100%; [main CI](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767), 2026-12-24) |
+| E2E | Core flows | 10 spec files · 93 Playwright tests (`playwright test --list`, 2026-12-24) |
 | CI | Required | lint + test + coverage + security + privacy |
 | Network | Forbidden | conftest.py mock |
 
-The historical 2026-09-29 `make ci-cov` baseline was 99% statements (150/25,528 uncovered), with 123/7,888 partial branches. The current measurement above is the fast-suite scope. The collection count also includes excluded slow/integration tests; fast-suite 100% does not establish their execution.
+The coverage figures combine the fast and slow shards. The collection count also includes 15 `integration` tests, which CI does not run. Pass and skip counts are in [ARCHITECTURE: Testing](ARCHITECTURE.md#testing).
 
 ### 4.2 Code
 

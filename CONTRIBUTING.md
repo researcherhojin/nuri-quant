@@ -72,11 +72,10 @@ without first catching up with `main`. The combined tree is checked by main CI
 for that commit, and the Mac mini deploys a commit only after such a run
 succeeds (`scripts/deploy/autopull_receiver.sh`, #1808). That run is the push
 run, except for a merge made with `GITHUB_TOKEN` (Dependabot auto-merge), which
-starts no workflows at all: each scheduled run of `main-ci-catchup.yml` dispatches
-main CI for such a commit (#1812). GitHub starts only some scheduled runs: from
-2026-10-12T18:15Z to 2026-10-19T01:52Z this one ran 39 times, all successful,
-a median 3.3 h and at most 8 h apart (#1865), so that can take hours or wait for
-the next human merge. A PR that conflicts with `main` still needs a rebase.
+starts no workflows at all; `main-ci-catchup.yml` dispatches main CI for such a
+commit later, which can take hours
+([schedule and measured intervals](docs/ARCHITECTURE.md#cicd-pipeline-main-ci-cdyml)).
+A PR that conflicts with `main` still needs a rebase.
 
 ### Advisory
 
@@ -84,7 +83,7 @@ the next human merge. A PR that conflicts with `main` still needs a rebase.
   `scope-expand-approved`, also read from the API). Not a required check.
 - Codecov: project status allows a 1 % drop against the base commit; the patch
   status targets 100 % of changed lines. Codecov statuses are advisory; the separate required `Patch Coverage` check enforces the patch target.
-- `Frontend E2E` (Playwright, 93 tests in 10 spec files (`--list`, 2026-12-07) against a seeded DB) runs on PRs that
+- `Frontend E2E` (Playwright, 93 tests in 10 spec files (`--list`, 2026-12-24) against a seeded DB) runs on PRs that
   touch the frontend or the backend. Not required.
 - Agent session guardrails (`scripts/hooks/agy_pre_tool_guard.py` and local
   untracked editor/agent configs kept outside git since #2120) block
@@ -112,7 +111,7 @@ the most common failure mode for coding agents.
 4. Push; the pre-push hook runs the local gates above.
 5. Open the PR with a `Closes #N` line and the checks you ran.
 6. Non-trivial changes get a cross-model review before merge
-   (`scripts/dev/codex_review.sh`; for external contributors the maintainer
+   (`scripts/dev/codex_review.sh <pr> <round>`; for external contributors the maintainer
    runs it).
 7. Merge with `gh pr merge --squash --auto` once CI is green. The repository
    deletes the head branch on merge (`delete_branch_on_merge`), so delete only
@@ -147,7 +146,8 @@ not precedent. Comments inside code may be Korean; identifiers are English.
   itself; locally it runs against the dev DB).
 - Default backend tests exclude the `integration` marker and mock network access. `tests/conftest.py` mocks
   `yfinance.download` and `yfinance.Ticker` for every test; override the
-  monkeypatch per test rather than removing the global mock.
+  monkeypatch per test rather than removing the global mock. The same file isolates tests from the
+  API settings in your `.env`; see [ARCHITECTURE: Testing](docs/ARCHITECTURE.md#testing).
 - Defensive code needs a regression test that fails if the fix is reverted
   (`docs/STRATEGY.md` §5.3.1). A gotcha without such a test is removed the
   next time nobody remembers why it exists.

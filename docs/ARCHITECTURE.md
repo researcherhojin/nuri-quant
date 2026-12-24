@@ -70,9 +70,9 @@ The diagram shows the main path. The table lists each step's inputs and outputs;
 | 7 | **Track** | `decision_pnl`, `recommendation_outcomes`, `thesis_criteria`, `alpha_tracking`; `alpha_report` (an operate job that seals the ledger) | `recommendations`, `decisions`, `agent_decisions`, `prices`, `portfolio`, `theses`, `thesis_criteria`, `thesis_criteria_checks`, `signals`, `factors`, `fundamentals` | `recommendations.outcome_{7,14,21,30,60,90}d`, `decisions.pnl_*`, `agent_decisions`, `decision_outcomes`, `thesis_criteria_checks`, `theses.verdict`, `recommendation_seals` |
 | 8 | **Learn** | The next consensus run | `recommendations.outcome_30d` (provisional `outcome_21d`) with `agent_verdicts` | The agent weights for that run, recomputed each time and kept in the `scoring_detail` of `recommendations` and `decisions` |
 
-**Collect.** Of the 30 data collectors in `nuri/collectors`, 18 run as scheduled jobs and write the tables above (some write several). The other 12 have no job of their own: they are run by hand or called by other modules. One of them, `filings` (`make filings`), prints figures from each company's latest annual filing (10-K or 10-K/A) that contains financial statements and writes no table. A failed fetch or parse is reported as a failure, not as a missing 10-K. It matches specific XBRL concepts, uses only values the filing reports for the fiscal year without a dimension (not a segment or other breakdown), and omits a figure it cannot identify. If the filing has no line for net income attributable to the parent, it subtracts the noncontrolling share from consolidated net income (#2261). The `technical` collector computes TA-Lib indicators from `prices`. The operator imports holdings from `config/portfolio.yaml` (`scripts/ops/import_portfolio.py`, run by `make setup` or by hand) or edits them through the portfolio API; database triggers log every insert and delete, and every update that changes a quantity, account or ticker, to `portfolio_changes`.
+**Collect.** Of the 30 data collectors in `nuri/collectors`, 18 run as scheduled jobs and write the tables above (some write several). The other 12 have no job of their own: they are run by hand or called by other modules. One of them, `filings` (`make filings`), prints figures from each company's latest annual filing (10-K or 10-K/A) that contains financial statements and writes no table. It takes the newest filing of the latest fiscal year that reports a consolidated balance-sheet total. Korean tickers (`.KS`, `.KQ`) have no SEC filing: a batch run skips them, and `--ticker` with one exits with status 1 (#2277, #2278). A failed fetch or parse is reported as a failure, not as a missing 10-K. It matches specific XBRL concepts, uses only values the filing reports for the fiscal year without a dimension (not a segment or other breakdown), and omits a figure it cannot identify. If the filing has no line for net income attributable to the parent, it subtracts the noncontrolling share from consolidated net income (#2261). The `technical` collector computes TA-Lib indicators from `prices`. The operator imports holdings from `config/portfolio.yaml` (`scripts/ops/import_portfolio.py`, run by `make setup` or by hand) or edits them through the portfolio API; database triggers log every insert and delete, and every update that changes a quantity, account or ticker, to `portfolio_changes`.
 
-**Data sources.** The universe is US equities and the KOSPI 200. Korean prices come from pykrx; the KOSPI 200 list is approximated by the 200 largest KOSPI listings by market cap from FinanceDataReader (`nuri/collectors/universe_sync.py`); Korean fundamentals come from yfinance. When KIS Open API credentials are set, KIS supplies the Korean P/E, P/B and market cap and the optional real-time quotes ([KIS_INTEGRATION.md](KIS_INTEGRATION.md)).
+**Data sources.** The universe is US equities and the KOSPI 200. Korean prices come from pykrx; the KOSPI 200 list is approximated by the 200 largest KOSPI listings by market cap from FinanceDataReader (`nuri/collectors/universe_sync.py`); Korean fundamentals come from yfinance. When KIS Open API credentials are set, KIS supplies the Korean P/E, P/B and market cap and the optional real-time quotes ([KIS_INTEGRATION.md](KIS_INTEGRATION.md)). Code that needs only one market classifies tickers with `is_kr_ticker()` (`nuri/core/ticker_names.py`), which covers both `.KS` and `.KQ`. The US-only paths (`estimates`, the strategy and variant walk-forward panels, and pair trading) exclude both suffixes (#2296).
 
 **Analyze.** The daily `factors` job computes the factor composite (see [Scoring Model](#scoring-model)) for every ticker with at least 14 closing prices. Its readers include the BUY-candidate emitter, the held-add shadow check, the thesis criteria and the rebalance advisor. No consensus agent reads `factors`, and the job runs after the consensus job. No scheduled job maintains a regime or macro-score table: each consumer computes them when it needs them (see [Regime Classifier](#regime-classifier-6-base--4-special)), and the decision record and the candidate runs keep the values they used.
 
@@ -84,7 +84,7 @@ The diagram shows the main path. The table lists each step's inputs and outputs;
 
 The US close brief uses two KST schedules, 05:30 and 06:30, and runs in the one that matches its 16:30 Eastern window. That window follows daylight saving time and uses the regular close time.
 
-The Korean close brief leads with dated SPY and USD/KRW observations and lists account stop breaches separately from other SELL signals. The weekday job starts at 16:00 KST. If any covered holding lacks the current session close, the brief withholds aggregate holdings PnL and lists a price check before 17:00 KST. When prices are complete, it points to existing account risk alerts. The 17:00 scheduler job tracks realized outcomes.
+The Korean close brief covers `.KS` and `.KQ` holdings; the US brief covers all others (#2279). The Korean brief leads with dated SPY and USD/KRW observations and lists account stop breaches separately from other SELL signals. The weekday job starts at 16:00 KST. If any covered holding lacks the current session close, the brief withholds aggregate holdings PnL and lists a price check before 17:00 KST. When prices are complete, it points to existing account risk alerts. The 17:00 scheduler job tracks realized outcomes.
 
 Direct webhook sends request a receipt with `wait=true` and count a delivery only after receiving a message ID. A rate-limit rejection (HTTP 429) can be retried. A timeout, server error or missing receipt leaves delivery unknown because Discord may already have stored the message. Check the destination channel before resending. Failure logs and `agent_messages` audit entries record only the HTTP status code or exception type, never raw upstream bodies or exception strings that could expose webhook URLs or tokens. [Discord webhook receipts](https://docs.discord.com/developers/resources/webhook#execute-webhook)
 
@@ -94,7 +94,7 @@ Direct webhook sends request a receipt with `wait=true` and count a delivery onl
 
 Daily investment and risk cards and post-market briefs expire at the next Korean midnight after their issue date. Replaying an old decision retains its original issue date. This deadline controls notification delivery. Monthly research reports keep their separate publication policy. Direct webhook messages are outside this history.
 
-For the v80 rollout, stop existing dispatchers and take a consistent snapshot with `make backup` before migration. Restoring a snapshot can requeue messages Discord received after the backup. Reconcile the queue with channel history before restarting dispatch.
+For the v80 rollout, stop existing dispatchers and take a consistent snapshot with `make backup` before migration. Restoring a snapshot can requeue messages Discord received after the backup. Reconcile the queue with channel history before restarting dispatch. The restore procedure is in the [scripts index](../scripts/README.md#db-복원).
 
 **Track.** Outcome jobs grade what was recommended:
 
@@ -178,13 +178,15 @@ Every job reads its inputs from the database and writes its results back. The th
 
 `decide` (named `certify` until #1619) has no job of its own: `record_decisions()` runs inside the consensus job. The portfolio-wide certifier that used to live in this stage is gone — the brief, the dashboard health and violations endpoints and `/api/certify` were detached and the engine module deleted; dashboard violations come from `rebalance_advisor.detect_violations()` (prudential constraints only, execution fields stripped). The `certifications` table stays as a historical ledger.
 
-| Stage | Scheduled as | Reads | Writes |
-|-------|--------------|-------|--------|
-| **Collect** | Collector jobs, from every 5 minutes during market hours to weekly | External APIs; `prices` (technical indicators) | The collector tables listed in [System Flow](#system-flow) |
-| **Analyze** | 1 job: `factors` at `10 8 * * *` | `prices`, `signals`, `fundamentals`, `macro` | `factors` |
-| **Consensus** | 1 job: `consensus` at `5 7 * * *` | `portfolio`, collector tables, `recommendations.outcome_30d` / `outcome_21d` (for weights) | `recommendations` with `agent_verdicts` |
-| **Decide** | No dedicated job; `record_decisions()` runs inside the consensus job (see above) | Consensus result, handed over in memory; the market-context tables listed in [System Flow](#system-flow) | `decisions`, `decision_evidence` |
-| **Track** | `decision_pnl`, `recommendation_outcomes`, `thesis_criteria`, `alpha_tracking` | `recommendations`, `decisions`, `agent_decisions`, `prices`, `portfolio`, `theses`, `thesis_criteria`, `thesis_criteria_checks`, `signals`, `factors`, `fundamentals` | `recommendations.outcome_{7,14,21,30,60,90}d`, `decisions`, `agent_decisions`, `decision_outcomes`, `thesis_criteria_checks`, `theses.verdict` |
+The inputs and outputs of each stage are in the [System Flow](#system-flow) table. Their schedules are:
+
+| Stage | Scheduled as |
+|-------|--------------|
+| **Collect** | Collector jobs, from every 5 minutes during market hours to weekly |
+| **Analyze** | 1 job: `factors` at `10 8 * * *` |
+| **Consensus** | 1 job: `consensus` at `5 7 * * *` |
+| **Decide** | No dedicated job; `record_decisions()` runs inside the consensus job (see above) |
+| **Track** | `decision_pnl`, `recommendation_outcomes`, `thesis_criteria`, `alpha_tracking` |
 
 The stage directories are `nuri/collectors`, `nuri/analysis`, `nuri/trading/agents`, `nuri/trading/engine` and `nuri/trading/recommend`. Imports that cross these boundaries are allowed only inside function bodies, never at module level, and each one must be listed in an allowlist with a stated reason. `tests/core/test_cross_stage_imports.py` enforces this in both directions.
 
@@ -303,7 +305,7 @@ Special regimes, in priority order, override the base `regime` field: euphoria, 
 
 The regime is computed on demand by each consumer (`classify_regime()`, memoized per scope) rather than stored by a scheduled job. In live mode it returns `None` when the newest SPY bar is more than 120 hours old or SPY has fewer than 200 bars; consumers report that as `unknown`.
 
-`RegimeState.trend` and `.volatility` always reflect the base classification. `details["special_regime"]` is `None` or the special regime name, and `details["base_regime"]` always holds the base regime name. The signal × regime cross-analysis labels trades with the 6 base regimes only, so under a special regime `nuri/quant/regime/strategy_map.py::resolve_stats_regime` looks its stats up under the base regime (`details["base_regime"]`, else trend × volatility; #2242).
+`RegimeState.trend` and `.volatility` always reflect the base classification. `details["special_regime"]` is `None` or the special regime name, and `details["base_regime"]` always holds the base regime name. The signal × regime cross-analysis labels trades with the 6 base regimes only, so under a special regime `nuri/quant/regime/strategy_map.py::resolve_stats_regime` looks its stats up under the base regime (`details["base_regime"]`, else trend × volatility; #2242). To label each day, `strategy_map.py` reads the VIX series once and takes the last row on or before that day; a row without a value counts as no VIX (#2274).
 
 `REGIME_ALLOCATION` covers all 10 regimes. `position.py` looks the regime up in `REGIME_ALLOCATION`; an unregistered regime fails closed (entry is treated as misaligned).
 
@@ -393,7 +395,7 @@ Configured in `.env` (see `.env.example`) unless noted otherwise. Every key is o
 
 - `DISCORD_WEBHOOK_URL`: the webhook for the `make full-scan` notice, and the fallback for the watchdog and for the pre-market brief, the daily report and holdings-monitor alerts when `DISCORD_WEBHOOK_BRIEF` is empty
 - `DISCORD_WEBHOOK_BRIEF` / `_OPS` / `_INCIDENTS` / `_ROLLOUT` / `_AGENT_CONTROL` / `_AGENT_DEV_LOG`: per-channel webhooks used by the outbox dispatchers; the direct sends above also use `_BRIEF`, and the watchdog uses `_INCIDENTS`, then `_OPS`
-- `DISCORD_BOT_TOKEN` / `DISCORD_GUILD_ID`: the inbound Discord bot
+- `DISCORD_BOT_TOKEN` / `DISCORD_GUILD_ID`: the inbound Discord bot; `DISCORD_CHANNEL_AGENT_CONTROL_ID` / `DISCORD_CHANNEL_AGENT_DEV_LOG_ID` are the channel IDs it listens to
 - `DISCORD_TOKEN` / `DISCORD_CHANNEL_ID`: the bot mode of the manual sender `python -m nuri.alerts.discord_bot --bot`
 - `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`: Telegram notice from `make full-scan` only
 
@@ -416,6 +418,8 @@ Configured in `.env` (see `.env.example`) unless noted otherwise. Every key is o
 - `NURI_DB_PATH`: SQLite DB location override (default `data/portfolio.db`)
 - `NURI_ROLE`: the value `production` gates two things: §3.11 ledger-backed surfacing (the monthly alpha progress report is staged to `#brief` only when set) and the off-box dead-man heartbeat push (`nuri/alerts/offbox_heartbeat.py`, #1191 option C; a no-op on dev machines). Adjudication runs on the Mac mini DB; the MBP is a read replica, so dev numbers must not reach the brief. Set it in `scripts/launchd/com.nuri-quant.scheduler.plist` under `EnvironmentVariables`, not in `.env`: `make deploy-mini` copies the MBP `.env` over the mini's, so a value kept in `.env` is overwritten by the next deploy (the same applies to `DEV2_HOST`).
 - `NURI_SCHEDULER_LOG_DIR` / `NURI_SCHEDULER_LOG_DISABLE_FILE`, `NURI_DISCORD_INBOUND_DIR`: log and inbound-message locations
+- `FRONTEND_PORT` (default `3000`): the dashboard port the heartbeat watchdog checks
+- `THESIS_DEFER_HOURS` (default `6`): how long autopull holds a deploy while a thesis batch is open (#1989)
 - `MACMINI_HOST` / `MACMINI_USER` / `MACMINI_PATH`, `DEV2_HOST`: deploy and replication targets
 - `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` / `ALPACA_BASE_URL` are used by the broker adapter. Its HTTP requests are restricted to the [Alpaca paper endpoint](https://docs.alpaca.markets/us/docs/paper-trading). The offline CLI is the default. `--paper` checks the paper account and positions and accepts `--live` as a legacy alias. Invalid configuration falls back to DryRun in the broker factory.
 
@@ -451,6 +455,8 @@ The total table count appears once, in the [Runtime Topology](#runtime-topology)
 | `trades` | Trade execution records, written through `POST` / `PUT /api/trades` and `make trade-log` |
 
 Additional: `agent_audit_ledger`, `agent_messages`, `agent_run_ledger`, `ark`, `ark_source_dates`, `audit_log`, `backtests`, `candidate_ledger`, `candidate_runs`, `causal_audits`, `certifications`, `challenger_attempts`, `collector_runs`, `discord_outbox`, `discord_outbox_attempts`, `dr_replicas`, `drift_alerts`, `etf_flows`, `events`, `execution_blocks`, `external_analysis`, `external_llm_calls`, `factors`, `feature_flags`, `foundation_benchmarks`, `held_add_shadow`, `held_add_would_fire`, `hypotheses`, `incidents`, `institutional_flows`, `macro_events`, `maintenance_candidates`, `market_postmortem`, `news`, `regime_posteriors`, `regime_transitions`, `theses`, `thesis_batches`, `thesis_criteria`, `thesis_criteria_checks`, `thesis_evidence`, `thesis_pilot_nights`, `thesis_pilot_samples`, `thesis_reflections`, `thesis_returns`, `thesis_run_seals`, `thesis_runs`, `walkforward_runs`.
+
+`etf_flows` is historical: no code reads or writes the table, and the thesis evidence packet no longer includes ETF flows (#2288).
 
 ### Three decision-related tables — intentional, not duplicate
 
@@ -505,23 +511,7 @@ Add incremental schema changes to `_MIGRATIONS` in `nuri/core/db_migrations.py` 
 
 ## Scripts (`scripts/`)
 
-Scripts are grouped in category subdirectories since #557. The full per-script index is `scripts/README.md`.
-
-- `dev/setup.sh`: creates `.venv` via `uv` and installs dependencies
-- `db/migrate.py`: DB schema creation and migration runner (`db/backup.sh`: 30-day rolling DB backup, run by the scheduler's nightly `backup` job)
-- `ops/import_portfolio.py`: syncs `config/portfolio.yaml` → DB
-- `verify/verify.py`: master verification orchestrator → `data/reports/YYYY-MM-DD/`
-- `verify/gate_check.py`: pipeline gate verifier (exits 1 if BLOCKED)
-- `verify/check_privacy_leak.py`: privacy scanner (broker names, monetary literals, ticker+PnL, personal-identifier shapes)
-- `verify/pre_push_check.sh`: pre-push gate (drift, lint, doc counts, tests, privacy, commit format)
-- `ci/patch_coverage_gate.py`: the CI `Patch Coverage` check
-- `deploy/deploy_to_mini.sh`: `make deploy-mini`, the development → Mac mini deploy
-- `deploy/deploy_remote.sh`: `make deploy`, rsync from dev to the production host
-- `deploy/sync_dev.sh`: dev↔dev state sync (gitignored files + ~/.claude Tier 3)
-- `deploy/autopull_receiver.sh`: Mac mini receiver (launchd 5-minute auto-pull)
-- `deploy/state_replicator.sh`: hourly snapshot to the development host's `data/replicas/`
-- `deploy/thesis_remote.sh`: `make thesis-remote`, runs Discord `/thesis` on the development host's local model (separate from the scored host's pilot workload), on the newest replica DB
-- `launchd/`: LaunchAgent plists (including `com.nuri-quant.api` / `com.nuri-quant.dashboard` KeepAlive, #838), the system LaunchDaemon in `system/`, and install/uninstall scripts
+Scripts are grouped in category subdirectories since #557. The [scripts index](../scripts/README.md) is the canonical list, with the purpose and command of every script, plist and hook. Day-to-day entry points are `make` targets (`make help`).
 
 ## Data Directory
 
@@ -540,7 +530,17 @@ data/
 
 ## Testing
 
-10,625 backend tests across 478 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. On 2026-12-22 (UTC), main CI ran 1,584 Vitest tests across 119 files. Playwright reported 88 passed and 5 skipped across 10 spec files. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/51122938177/job/157873266717) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/51122938177/job/157873266548) For change-scoped verification, see the run records in [Overview](OVERVIEW.md).
+10,625 backend tests across 478 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. The collection consists of 10,582 fast, 28 `slow` and 15 `integration` tests.
+
+Results of the [main CI run for `9b37740e`](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767) on 2026-12-24 (UTC):
+
+| Scope | Result |
+|---|---|
+| Backend, 8 fast shards | 10,510 passed, 72 skipped |
+| Backend, 2 slow shards | 28 passed |
+| Backend coverage, all shards combined | 5 of 30,488 statements missed; 6 of 9,412 branches partial |
+| [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767/job/159503289812) | 1,613 Vitest tests across 119 files passed; coverage 99.87% statements, 100% branches, 99.63% functions, 100% lines |
+| [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767/job/159503289861) | 93 Playwright tests in 10 spec files: 88 passed, 5 skipped |
 
 Tests run with `pytest-xdist`. The fast CI shards use `-n 8 --dist worksteal` because the suite is wait-bound (2x oversubscription on 4-core runners, #1414); the slow shards and local runs keep `-n auto`. In CI, tests marked `@pytest.mark.slow` run only in the slow shards of `main` runs, push or the catch-up's dispatch (#1812) (PR CI and `make test-fast` use `-m "not slow and not integration"`; locally `make test` includes them and `make test-slow` selects them), and tests marked `integration` are deselected by default (`addopts`) because they call real services.
 
@@ -554,7 +554,7 @@ def db_path(tmp_path):
     return path
 ```
 
-Pass `db_path` to all DB functions. An autouse fixture in `tests/conftest.py` mocks `yfinance.download` (empty DataFrame) and `yfinance.Ticker` (stub), so the default test run (integration tests excluded) needs no network.
+Pass `db_path` to all DB functions. An autouse fixture in `tests/conftest.py` mocks `yfinance.download` (empty DataFrame) and `yfinance.Ticker` (stub), so the default test run (integration tests excluded) needs no network. The same file fixes the API authentication, CORS and allowed-host variables before the app is imported, so a developer's `.env` cannot change test results (#2285). Random fixtures in `tests/quant/conftest.py` each use their own seeded generator, so their data does not depend on test order (#2300).
 
 ### Verifying Numeric Claims
 

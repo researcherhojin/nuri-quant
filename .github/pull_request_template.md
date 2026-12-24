@@ -21,11 +21,9 @@ tree and the commit, non-atomic commits, and scope creep.
 
 <!-- How did you verify this works? -->
 
-- [ ] `bash scripts/verify/pre_push_check.sh` passes locally (full run, including tests)
-- [ ] `bash scripts/dev/ci_local.sh` passes (CI test command parity)
+- [ ] `bash scripts/verify/pre_push_check.sh` passes locally (full run: drift, lint, doc counts, spelling, tests, privacy)
+- [ ] Frontend changes: `npm run lint`, `npm test` and `npm run build` pass in `frontend/`
 - [ ] If multi-commit: `bash scripts/verify/check_atomic.sh` passes (each commit stands alone)
-- [ ] `make lint` passes
-- [ ] `make test` passes (or `make verify-quick`)
 
 ## Drift check
 

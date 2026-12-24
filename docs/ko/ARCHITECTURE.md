@@ -70,9 +70,9 @@ flowchart LR
 | 7 | **Track** | `decision_pnl`, `recommendation_outcomes`, `thesis_criteria`, `alpha_tracking`; `alpha_report` (ledger 를 봉인하는 operate job) | `recommendations`, `decisions`, `agent_decisions`, `prices`, `portfolio`, `theses`, `thesis_criteria`, `thesis_criteria_checks`, `signals`, `factors`, `fundamentals` | `recommendations.outcome_{7,14,21,30,60,90}d`, `decisions.pnl_*`, `agent_decisions`, `decision_outcomes`, `thesis_criteria_checks`, `theses.verdict`, `recommendation_seals` |
 | 8 | **Learn** | 다음 consensus 실행 | `agent_verdicts` 와 함께 `recommendations.outcome_30d` (잠정값 `outcome_21d`) | 그 실행의 agent 가중치. 실행마다 다시 계산되며 `recommendations` 와 `decisions` 의 `scoring_detail` 에 보관된다 |
 
-**Collect.** `nuri/collectors` 의 데이터 수집기 30개 가운데 18개는 scheduler job 으로 돌며 위 표의 테이블에 쓴다(여러 테이블에 쓰는 것도 있다). 나머지 12개는 자체 job 이 없고, 수동으로 실행하거나 다른 모듈이 호출한다. 그중 `filings`(`make filings`)는 재무제표가 실린 최신 연차 공시(10-K 또는 10-K/A)의 수치를 출력할 뿐 테이블에 쓰지 않는다. 조회나 파싱에 실패하면 10-K 가 없다고 하지 않고 실패로 알린다. 정해진 XBRL concept 만 찾고, 공시가 해당 회계연도에 차원 없이(부문 등 세부 구분이 아닌) 보고한 값만 쓰며, 확정할 수 없는 수치는 뺀다. 지배주주 귀속 순이익 행이 없으면 연결 순이익에서 비지배지분을 뺀다(#2261). `technical` collector 는 `prices` 로부터 TA-Lib 지표를 계산한다. 운영자는 `config/portfolio.yaml` 에서 보유 종목을 가져오거나(`scripts/ops/import_portfolio.py`, `make setup` 이 실행하거나 수동으로 실행) portfolio API 로 수정한다. 데이터베이스 trigger 가 모든 insert 와 delete, 그리고 수량·계좌·ticker 를 바꾸는 모든 update 를 `portfolio_changes` 에 기록한다.
+**Collect.** `nuri/collectors` 의 데이터 수집기 30개 가운데 18개는 scheduler job 으로 돌며 위 표의 테이블에 쓴다(여러 테이블에 쓰는 것도 있다). 나머지 12개는 자체 job 이 없고, 수동으로 실행하거나 다른 모듈이 호출한다. 그중 `filings`(`make filings`)는 재무제표가 실린 최신 연차 공시(10-K 또는 10-K/A)의 수치를 출력할 뿐 테이블에 쓰지 않는다. 최신 회계연도의 공시 가운데 연결 재무상태표 총계가 있는 가장 최근 것을 쓴다. 한국 ticker(`.KS`, `.KQ`)는 SEC 공시가 없으므로 일괄 실행에서는 건너뛰고, `--ticker` 로 지정하면 종료 코드 1 로 끝난다(#2277, #2278). 조회나 파싱에 실패하면 10-K 가 없다고 하지 않고 실패로 알린다. 정해진 XBRL concept 만 찾고, 공시가 해당 회계연도에 차원 없이(부문 등 세부 구분이 아닌) 보고한 값만 쓰며, 확정할 수 없는 수치는 뺀다. 지배주주 귀속 순이익 행이 없으면 연결 순이익에서 비지배지분을 뺀다(#2261). `technical` collector 는 `prices` 로부터 TA-Lib 지표를 계산한다. 운영자는 `config/portfolio.yaml` 에서 보유 종목을 가져오거나(`scripts/ops/import_portfolio.py`, `make setup` 이 실행하거나 수동으로 실행) portfolio API 로 수정한다. 데이터베이스 trigger 가 모든 insert 와 delete, 그리고 수량·계좌·ticker 를 바꾸는 모든 update 를 `portfolio_changes` 에 기록한다.
 
-**Data sources.** universe 는 미국 주식과 KOSPI 200 이다. 한국 가격은 pykrx 에서 오고, KOSPI 200 목록은 FinanceDataReader 의 KOSPI 상장 종목 중 시가총액 상위 200개로 근사한다(`nuri/collectors/universe_sync.py`). 한국 fundamentals 는 yfinance 에서 온다. KIS Open API credential 이 설정되면 KIS 가 한국 P/E, P/B, 시가총액과 선택적 실시간 시세를 제공한다([KIS_INTEGRATION.md](KIS_INTEGRATION.md)).
+**Data sources.** universe 는 미국 주식과 KOSPI 200 이다. 한국 가격은 pykrx 에서 오고, KOSPI 200 목록은 FinanceDataReader 의 KOSPI 상장 종목 중 시가총액 상위 200개로 근사한다(`nuri/collectors/universe_sync.py`). 한국 fundamentals 는 yfinance 에서 온다. KIS Open API credential 이 설정되면 KIS 가 한국 P/E, P/B, 시가총액과 선택적 실시간 시세를 제공한다([KIS_INTEGRATION.md](KIS_INTEGRATION.md)). 한 시장만 다루는 코드는 `.KS` 와 `.KQ` 를 모두 인식하는 `is_kr_ticker()`(`nuri/core/ticker_names.py`)로 ticker 를 가른다. 미국 전용 경로(`estimates`, strategy·variant walk-forward panel, pair trading)는 두 접미사를 모두 제외한다(#2296).
 
 **Analyze.** 매일 실행되는 `factors` job 은 종가가 14개 이상인 모든 ticker 에 대해 factor composite 를 계산한다([점수 모델](#점수-모델) 참조). 이를 읽는 쪽에는 BUY 후보 emitter, held-add shadow check, thesis criteria, rebalance advisor 등이 있다. `factors` 를 읽는 consensus agent 는 없으며, 이 job 은 consensus job 뒤에 실행된다. regime 이나 macro score 테이블을 유지하는 scheduled job 은 없다. 각 소비처가 필요할 때 계산하고([레짐 분류기](#레짐-분류기-기본-6--특수-4) 참조), 결정 기록과 candidate run 은 자신이 사용한 값을 보관한다.
 
@@ -84,7 +84,7 @@ flowchart LR
 
 미장 마감 브리프는 한국 시각 05:30과 06:30에 예약하고, 서머타임에 맞춰 미국 동부 시각 16:30에 해당하는 실행만 통과시킨다. 기준은 정규 폐장 시각이다.
 
-국장 마감 브리프는 기준일이 붙은 SPY와 USD/KRW를 먼저 보여 주고, 계좌 손절선 이탈을 일반 SELL과 별도 집계한다. 평일 16:00 KST에 브리프를 생성한다. 집계 대상 종목에 당일 종가가 빠지면 합산 손익을 미확인으로 표시하고 17시 전에 가격 누락·지연을 확인하도록 안내한다. 가격이 갖춰지면 기존 계좌 위험 경보를 확인하도록 안내한다. 17:00 예약 작업은 실현 성과 추적이다.
+국장 마감 브리프는 `.KS`와 `.KQ` 보유 종목을 다루고 나머지는 미장 브리프가 다룬다(#2279). 국장 브리프는 기준일이 붙은 SPY와 USD/KRW를 먼저 보여 주고, 계좌 손절선 이탈을 일반 SELL과 별도 집계한다. 평일 16:00 KST에 브리프를 생성한다. 집계 대상 종목에 당일 종가가 빠지면 합산 손익을 미확인으로 표시하고 17시 전에 가격 누락·지연을 확인하도록 안내한다. 가격이 갖춰지면 기존 계좌 위험 경보를 확인하도록 안내한다. 17:00 예약 작업은 실현 성과 추적이다.
 
 직송 알림은 `wait=true`로 전송 확인을 요청하고 메시지 ID를 받아야 발송 건수에 포함한다. 요청 한도 초과(HTTP 429)로 거절되면 재시도할 수 있다. 타임아웃이나 서버 오류가 발생하거나 확인 응답에 메시지 ID가 없으면 이미 저장됐을 수 있으므로 전송 여부를 미확인으로 기록한다. 수동 재전송 전에는 해당 채널을 확인한다. 실패 로그와 `agent_messages` 감사 기록에는 HTTP 상태 코드나 예외 유형만 남기며, 웹훅 URL·토큰이 노출될 수 있는 원문 응답 본문이나 예외 문자열은 저장하지 않는다. [Discord 웹훅 전송 확인](https://docs.discord.com/developers/resources/webhook#execute-webhook)
 
@@ -94,7 +94,7 @@ flowchart LR
 
 일간 투자·위험 카드와 장 마감 브리프는 발행 기준일의 다음 한국 자정부터 `expired`로 처리한다. 과거 결정 재실행에도 원래 기준일을 사용한다. 이 시각은 알림의 발송 기한이다. 월간 연구 보고서는 별도의 월 단위 발행 정책을 따른다. 직송 알림은 이 조회 범위 밖이다.
 
-v80 배포 시 기존 디스패처를 먼저 중지하고 `make backup`으로 일관된 스냅숏을 확보한 뒤 마이그레이션을 적용한다. 복구 시 백업 이후 Discord가 수신한 알림을 다시 전송할 수 있으므로 디스패처 재시작 전 대기열을 채널 이력과 대조한다.
+v80 배포 시 기존 디스패처를 먼저 중지하고 `make backup`으로 일관된 스냅숏을 확보한 뒤 마이그레이션을 적용한다. 복구 시 백업 이후 Discord가 수신한 알림을 다시 전송할 수 있으므로 디스패처 재시작 전 대기열을 채널 이력과 대조한다. 복원 절차는 [스크립트 색인](../../scripts/README.md#db-복원)에 있다.
 
 **Track.** outcome job 이 추천된 내용을 채점한다:
 
@@ -178,13 +178,15 @@ flowchart TB
 
 `decide`(#1619 전까지 이름은 `certify`)에는 자체 job 이 없다. `record_decisions()` 는 consensus job 안에서 실행된다. 예전에 이 스테이지에 있던 portfolio 전체 certifier 는 없어졌다 — brief, dashboard 의 health · violations endpoint, `/api/certify` 는 분리됐고 engine module 은 삭제됐다. dashboard 의 violations 는 `rebalance_advisor.detect_violations()` 에서 온다(prudential 제약만, 실행 관련 필드는 제거). `certifications` 테이블은 과거 기록용 ledger 로 남는다.
 
-| 스테이지 | 스케줄 형태 | 읽는 것 | 쓰는 것 |
-|-------|--------------|-------|--------|
-| **Collect** | collector job. 주기는 장중 5분 간격부터 주 1회까지 | 외부 API; `prices` (기술 지표) | [시스템 흐름](#시스템-흐름)에 나열한 collector 테이블 |
-| **Analyze** | job 1개: `10 8 * * *` 에 `factors` | `prices`, `signals`, `fundamentals`, `macro` | `factors` |
-| **Consensus** | job 1개: `5 7 * * *` 에 `consensus` | `portfolio`, collector 테이블, `recommendations.outcome_30d` / `outcome_21d` (가중치용) | `agent_verdicts` 가 담긴 `recommendations` |
-| **Decide** | 전용 job 없음. `record_decisions()` 가 consensus job 안에서 실행된다(위 참조) | 메모리로 넘겨받은 consensus 결과; [시스템 흐름](#시스템-흐름)에 나열한 시장 맥락 테이블 | `decisions`, `decision_evidence` |
-| **Track** | `decision_pnl`, `recommendation_outcomes`, `thesis_criteria`, `alpha_tracking` | `recommendations`, `decisions`, `agent_decisions`, `prices`, `portfolio`, `theses`, `thesis_criteria`, `thesis_criteria_checks`, `signals`, `factors`, `fundamentals` | `recommendations.outcome_{7,14,21,30,60,90}d`, `decisions`, `agent_decisions`, `decision_outcomes`, `thesis_criteria_checks`, `theses.verdict` |
+스테이지별 입력과 출력은 [시스템 흐름](#시스템-흐름) 표에 있다. 스케줄은 다음과 같다:
+
+| 스테이지 | 스케줄 형태 |
+|-------|--------------|
+| **Collect** | collector job. 주기는 장중 5분 간격부터 주 1회까지 |
+| **Analyze** | job 1개: `10 8 * * *` 에 `factors` |
+| **Consensus** | job 1개: `5 7 * * *` 에 `consensus` |
+| **Decide** | 전용 job 없음. `record_decisions()` 가 consensus job 안에서 실행된다(위 참조) |
+| **Track** | `decision_pnl`, `recommendation_outcomes`, `thesis_criteria`, `alpha_tracking` |
 
 스테이지 디렉터리는 `nuri/collectors`, `nuri/analysis`, `nuri/trading/agents`, `nuri/trading/engine`, `nuri/trading/recommend` 다. 이 경계를 넘는 import 는 함수 본문 안에서만 허용되고 module level 에서는 절대 허용되지 않으며, 하나하나 이유와 함께 allowlist 에 등재돼야 한다. `tests/core/test_cross_stage_imports.py` 가 이를 양방향으로 강제한다.
 
@@ -303,7 +305,7 @@ risk veto 는 `alpha_action` 을 읽는다(alpha action 이 없는 verdict 에 �
 
 regime 은 scheduled job 이 저장하지 않고 각 소비처가 필요할 때 계산한다(`classify_regime()`, scope 단위 memoize). live 모드에서는 가장 최근 SPY bar 가 120시간보다 오래됐거나 SPY bar 가 200개 미만이면 `None` 을 반환하며, 소비처는 이를 `unknown` 으로 보고한다.
 
-`RegimeState.trend` 와 `.volatility` 는 항상 기본 분류를 반영한다. `details["special_regime"]` 은 `None` 이거나 특수 regime 이름이고, `details["base_regime"]` 에는 항상 기본 regime 이름이 들어 있다. 시그널 × regime 교차분석은 거래를 기본 regime 6개로만 라벨링하므로, 특수 regime 에서는 `nuri/quant/regime/strategy_map.py::resolve_stats_regime` 이 그 밑의 기본 regime(`details["base_regime"]`, 없으면 trend × volatility)으로 stats 를 조회한다(#2242).
+`RegimeState.trend` 와 `.volatility` 는 항상 기본 분류를 반영한다. `details["special_regime"]` 은 `None` 이거나 특수 regime 이름이고, `details["base_regime"]` 에는 항상 기본 regime 이름이 들어 있다. 시그널 × regime 교차분석은 거래를 기본 regime 6개로만 라벨링하므로, 특수 regime 에서는 `nuri/quant/regime/strategy_map.py::resolve_stats_regime` 이 그 밑의 기본 regime(`details["base_regime"]`, 없으면 trend × volatility)으로 stats 를 조회한다(#2242). `strategy_map.py` 는 날짜별 라벨을 붙일 때 VIX 시계열을 한 번만 읽고 그날까지의 마지막 행을 쓴다. 값이 없는 행은 VIX 없음으로 본다(#2274).
 
 `REGIME_ALLOCATION` 은 regime 10개를 모두 다룬다. `position.py` 는 `REGIME_ALLOCATION` 에서 regime 을 찾는다. 등록되지 않은 regime 은 fail closed 로 처리된다(진입이 misaligned 로 취급된다).
 
@@ -393,7 +395,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 - `DISCORD_WEBHOOK_URL`: `make full-scan` 공지용 webhook. watchdog 의 fallback 이며, `DISCORD_WEBHOOK_BRIEF` 가 비어 있을 때 pre-market brief, daily report, holdings monitor 알림의 fallback 이기도 하다
 - `DISCORD_WEBHOOK_BRIEF` / `_OPS` / `_INCIDENTS` / `_ROLLOUT` / `_AGENT_CONTROL` / `_AGENT_DEV_LOG`: outbox dispatcher 가 쓰는 채널별 webhook. 위의 직접 전송도 `_BRIEF` 를 쓰고, watchdog 은 `_INCIDENTS`, `_OPS` 순으로 쓴다
-- `DISCORD_BOT_TOKEN` / `DISCORD_GUILD_ID`: inbound Discord bot
+- `DISCORD_BOT_TOKEN` / `DISCORD_GUILD_ID`: inbound Discord bot. `DISCORD_CHANNEL_AGENT_CONTROL_ID` / `DISCORD_CHANNEL_AGENT_DEV_LOG_ID` 는 이 bot 이 듣는 채널 ID 다
 - `DISCORD_TOKEN` / `DISCORD_CHANNEL_ID`: 수동 발송기 `python -m nuri.alerts.discord_bot --bot` 의 bot 모드
 - `TELEGRAM_BOT_TOKEN` / `TELEGRAM_CHAT_ID`: `make full-scan` 의 Telegram 공지 전용
 
@@ -416,6 +418,8 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 - `NURI_DB_PATH`: SQLite DB 위치 override(기본 `data/portfolio.db`)
 - `NURI_ROLE`: 값 `production` 이 두 가지를 gate 한다. §3.11 ledger 기반 surfacing(설정됐을 때만 월간 alpha 진행 보고가 `#brief` 에 적재된다)과 off-box dead-man heartbeat push(`nuri/alerts/offbox_heartbeat.py`, #1191 option C, 개발 머신에서는 no-op)다. adjudication 은 Mac mini DB 에서 수행되고 MBP 는 read replica 이므로, 개발 환경의 수치가 brief 에 닿으면 안 된다. 이 값은 `.env` 가 아니라 `scripts/launchd/com.nuri-quant.scheduler.plist` 의 `EnvironmentVariables` 아래에 설정한다. `make deploy-mini` 가 MBP 의 `.env` 로 mini 의 `.env` 를 덮어쓰므로 `.env` 에 둔 값은 다음 배포 때 덮어써진다(`DEV2_HOST` 도 마찬가지다).
 - `NURI_SCHEDULER_LOG_DIR` / `NURI_SCHEDULER_LOG_DISABLE_FILE`, `NURI_DISCORD_INBOUND_DIR`: 로그와 inbound 메시지 위치
+- `FRONTEND_PORT`(기본 `3000`): heartbeat watchdog 이 확인하는 dashboard 포트
+- `THESIS_DEFER_HOURS`(기본 `6`): thesis 배치가 열려 있을 때 autopull 이 배포를 미루는 최대 시간(#1989)
 - `MACMINI_HOST` / `MACMINI_USER` / `MACMINI_PATH`, `DEV2_HOST`: 배포와 복제 대상
 - 브로커 어댑터는 `ALPACA_API_KEY` / `ALPACA_SECRET_KEY` / `ALPACA_BASE_URL`을 사용하며 HTTP 요청은 [Alpaca 공식 모의투자 주소](https://docs.alpaca.markets/us/docs/paper-trading)로 제한한다. CLI 기본값은 오프라인이며, `--paper`는 모의 계좌와 포지션을 조회한다. 이전 옵션 `--live`도 같은 조회를 수행한다. 설정 오류 시 팩토리는 DryRun을 반환한다.
 
@@ -451,6 +455,8 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 | `trades` | 매매 실행 기록. `POST` / `PUT /api/trades` 와 `make trade-log` 로 쓰인다 |
 
 그 밖의 테이블: `agent_audit_ledger`, `agent_messages`, `agent_run_ledger`, `ark`, `ark_source_dates`, `audit_log`, `backtests`, `candidate_ledger`, `candidate_runs`, `causal_audits`, `certifications`, `challenger_attempts`, `collector_runs`, `discord_outbox`, `discord_outbox_attempts`, `dr_replicas`, `drift_alerts`, `etf_flows`, `events`, `execution_blocks`, `external_analysis`, `external_llm_calls`, `factors`, `feature_flags`, `foundation_benchmarks`, `held_add_shadow`, `held_add_would_fire`, `hypotheses`, `incidents`, `institutional_flows`, `macro_events`, `maintenance_candidates`, `market_postmortem`, `news`, `regime_posteriors`, `regime_transitions`, `theses`, `thesis_batches`, `thesis_criteria`, `thesis_criteria_checks`, `thesis_evidence`, `thesis_pilot_nights`, `thesis_pilot_samples`, `thesis_reflections`, `thesis_returns`, `thesis_run_seals`, `thesis_runs`, `walkforward_runs`.
+
+`etf_flows` 는 과거 기록이다. 이 테이블을 읽거나 쓰는 코드가 없고, thesis 근거 패킷에도 ETF 자금 흐름이 더는 들어가지 않는다(#2288).
 
 ### 결정 관련 테이블 세 개 — 중복이 아니라 의도된 구조
 
@@ -505,23 +511,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 ## 스크립트 (`scripts/`)
 
-script 는 #557 이후 category 별 하위 디렉터리로 묶여 있다. script 별 전체 목록은 `scripts/README.md` 다.
-
-- `dev/setup.sh`: `uv` 로 `.venv` 를 만들고 의존성을 설치한다
-- `db/migrate.py`: DB schema 생성과 migration runner(`db/backup.sh`: 30일 rolling DB backup, scheduler 의 야간 `backup` job 이 실행한다)
-- `ops/import_portfolio.py`: `config/portfolio.yaml` → DB 동기화
-- `verify/verify.py`: 전체 검증 orchestrator → `data/reports/YYYY-MM-DD/`
-- `verify/gate_check.py`: pipeline gate 검증기(BLOCKED 이면 exit 1)
-- `verify/check_privacy_leak.py`: privacy scanner(broker 이름, 금액 literal, ticker+PnL, 개인 식별자 형태)
-- `verify/pre_push_check.sh`: pre-push gate(drift, lint, doc count, test, privacy, commit 형식)
-- `ci/patch_coverage_gate.py`: CI 의 `Patch Coverage` check
-- `deploy/deploy_to_mini.sh`: `make deploy-mini`, 개발 머신 → Mac mini 배포
-- `deploy/deploy_remote.sh`: `make deploy`, 개발 머신에서 production 호스트로 rsync
-- `deploy/sync_dev.sh`: dev↔dev 상태 동기화(gitignored 파일 + ~/.claude Tier 3)
-- `deploy/autopull_receiver.sh`: Mac mini receiver(launchd 5분 auto-pull)
-- `deploy/state_replicator.sh`: 개발 호스트의 `data/replicas/` 로 매시 snapshot
-- `deploy/thesis_remote.sh`: `make thesis-remote`, Discord `/thesis` 를 개발 호스트의 로컬 모델로 실행 (채점 호스트의 파일럿 부하와 분리), 최신 replica DB 사용
-- `launchd/`: LaunchAgent plist(`com.nuri-quant.api` / `com.nuri-quant.dashboard` KeepAlive 포함, #838), `system/` 의 system LaunchDaemon, install/uninstall script
+script 는 #557 이후 category 별 하위 디렉터리로 묶여 있다. 모든 script, plist, hook 의 용도와 명령은 [스크립트 색인](../../scripts/README.md)이 정본이다. 일상 작업은 `make` target 으로 시작한다(`make help`).
 
 ## 데이터 디렉터리
 
@@ -540,7 +530,17 @@ data/
 
 ## 테스트
 
-10,625 backend tests across 478 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. 2026-12-22(UTC) main CI 에서 Vitest 는 파일 119개의 테스트 1,584개를 통과했다. Playwright 는 spec 파일 10개에서 88개 통과, 5개 건너뜀을 보고했다. [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/51122938177/job/157873266717) · [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/51122938177/job/157873266548) 변경 범위 검증은 [Overview](OVERVIEW.md)의 실행 기록을 참조한다.
+10,625 backend tests across 478 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. collection 은 fast 10,582개, `slow` 28개, `integration` 15개로 이루어진다.
+
+2026-12-24(UTC) [`9b37740e` 의 main CI run](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767) 결과:
+
+| 범위 | 결과 |
+|---|---|
+| Backend, fast shard 8개 | 10,510 통과, 72 건너뜀 |
+| Backend, slow shard 2개 | 28 통과 |
+| Backend coverage, 모든 shard 합산 | statement 30,488개 중 5개 미실행, branch 9,412개 중 6개 partial |
+| [Frontend Tests](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767/job/159503289812) | 파일 119개의 Vitest 테스트 1,613개 통과. coverage 는 statement 99.87%, branch 100%, function 99.63%, line 100% |
+| [Frontend E2E](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767/job/159503289861) | spec 파일 10개의 Playwright 테스트 93개 중 88개 통과, 5개 건너뜀 |
 
 테스트는 `pytest-xdist` 로 실행한다. suite 가 대기 시간에 묶여 있어(wait-bound) CI fast shard 는 `-n 8 --dist worksteal` 을 쓴다(4-core runner 에서 2배 oversubscription, #1414). slow shard 와 로컬 실행은 `-n auto` 를 유지한다. CI 에서 `@pytest.mark.slow` 가 붙은 테스트는 `main` run(push, 또는 catch-up 의 dispatch, #1812)의 slow shard 에서만 실행된다(PR CI 와 `make test-fast` 는 `-m "not slow and not integration"` 을 쓰고, 로컬에서는 `make test` 가 이를 포함하며 `make test-slow` 가 이것만 고른다). `integration` 이 붙은 테스트는 실제 서비스를 호출하므로 기본적으로 제외된다(`addopts`).
 
@@ -554,7 +554,7 @@ def db_path(tmp_path):
     return path
 ```
 
-모든 DB 함수에 `db_path` 를 넘긴다. `tests/conftest.py` 의 autouse fixture 가 `yfinance.download`(빈 DataFrame)와 `yfinance.Ticker`(stub)를 mock 하므로, 기본 테스트 실행(integration 테스트 제외)에는 네트워크가 필요 없다.
+모든 DB 함수에 `db_path` 를 넘긴다. `tests/conftest.py` 의 autouse fixture 가 `yfinance.download`(빈 DataFrame)와 `yfinance.Ticker`(stub)를 mock 하므로, 기본 테스트 실행(integration 테스트 제외)에는 네트워크가 필요 없다. 같은 파일이 앱을 import 하기 전에 API 인증·CORS·허용 호스트 변수를 고정하므로 개발자의 `.env` 가 테스트 결과를 바꾸지 못한다(#2285). `tests/quant/conftest.py` 의 난수 fixture 는 저마다 seed 를 고정한 generator 를 쓰므로 데이터가 테스트 순서에 좌우되지 않는다(#2300).
 
 ### 수치 claim 검증
 

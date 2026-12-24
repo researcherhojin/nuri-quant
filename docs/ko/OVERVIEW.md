@@ -152,17 +152,7 @@ npx vitest run src/__tests__/pages/overview.test.tsx src/__tests__/pages/overvie
 npx playwright test e2e/overview-layout.spec.ts --reporter=line
 ```
 
-2026-10-06 로컬 실행 기록 (디테일 패스 뒤, PR #1658 2번째 커밋 기준):
-
-| 검증 범위 | 결과 |
-|---|---|
-| `tests/api/test_pipeline_refresh.py` · `test_routes.py` · `test_pipeline.py` · `test_limits.py` · `tests/core/test_pipeline_events.py` · `test_pipeline_observability.py` | 163 passed |
-| Preview Vitest 3개 파일 | 22 passed |
-| 프런트 전체 `npx vitest run` | 143 files · 1,697 tests passed |
-| `npm run lint` (eslint + oxlint) · `tsc --noEmit` | 0 findings |
-| Preview 해상도 Playwright (6 viewports) | 6 passed |
-
-이 수치는 위 명령의 실행 결과이며 커버리지 측정값이 아니다.
+전체 suite 규모와 최신 CI 결과는 [ARCHITECTURE: 테스트](ARCHITECTURE.md#테스트)에 있다.
 
 E2E는 실제 로컬 API를 사용한다. 개인 보유값을 고정한 기대값이나 개인 정보가 담긴 스크린샷은 커밋하지 않는다.
 
@@ -174,7 +164,7 @@ E2E는 실제 로컬 API를 사용한다. 개인 보유값을 고정한 기대�
 - 요약 API·서버 조회 캐시가 있어 작업 결과가 즉시 모든 카드에 반영되지는 않을 수 있다.
 - 신선도 작업 매핑은 일부 소스만 지원한다. 특히 `macro` 사전 선택은 `macro_vix`에 매핑되어 있으며 다른 매크로 소스는 자동 선택되지 않는다.
 - 변경 범위 테스트 통과와 프로덕션 전체 빌드 성공은 구분한다. 개발 서버가 떠 있는 동안 `tsc --noEmit` 이 내는 `.next/dev/types` 의 page export 오류는 개발 서버 산출물이 만드는 것이며(`.next` 를 치우면 사라진다), CI 의 `next build` 와 `Frontend Build` 검사가 실제 판정이다.
-- 초안은 PR #1658 의 첫 커밋으로 그대로 들어갔고 디테일 패스가 뒤 커밋이다. #1698 에서 `/` 로 승격되며 기존 대시보드에만 있던 패널(레짐 전환 배너·매크로 이벤트 카드·커버리지 상태·히어로 지표·구성 탭)은 함께 삭제됐다.
+- #1698 에서 `/` 로 승격되며 기존 대시보드에만 있던 패널(레짐 전환 배너·매크로 이벤트 카드·커버리지 상태·히어로 지표·구성 탭)은 삭제됐다.
 
 ## 디테일 패스 규칙 (#1658)
 
