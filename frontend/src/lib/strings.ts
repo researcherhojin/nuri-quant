@@ -141,6 +141,8 @@ export const PORTFOLIO = {
   TICKER_ERROR: "Ticker를 입력하세요",
   ADD_FAILED: "추가 실패",
   EDIT_FAILED: "수정 실패",
+  CASH: "예수금",
+  CASH_NOTE: "예수금은 계좌별로 따로 표시하며 종목 수에 넣지 않습니다. 홈의 총 평가액과 비중에는 현금으로 포함됩니다.",
 } as const;
 
 /* ── Report Page ────────────────────────────────────────────── */

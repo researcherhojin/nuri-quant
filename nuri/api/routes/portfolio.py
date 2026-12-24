@@ -177,7 +177,7 @@ def _enrich_with_history(holdings: list[dict]) -> None:
 @router.get("/portfolio")
 def get_portfolio():
     """종목별 보유 현황 + 계좌별 cash 잔액 (#213) + 일변/sparkline (#214)."""
-    from nuri.api.routes.dashboard import _get_cash_balances
+    from nuri.api.routes.dashboard import _get_account_labels, _get_cash_balances
     from nuri.core.ticker_names import get_ticker_name
 
     rows = query("""
@@ -192,8 +192,11 @@ def get_portfolio():
         ORDER BY p.ticker
     """)
     holdings = [dict(r) for r in rows]
+    # YAML 의 숫자 계좌 키도 DB 의 문자열 account 와 맞춘다
+    account_labels = {str(k): v for k, v in _get_account_labels().items()}
     for h in holdings:
         h["name"] = get_ticker_name(h["ticker"])
+        h["account_label"] = account_labels.get(h["account"], h["account"])
 
     _enrich_with_history(holdings)
 

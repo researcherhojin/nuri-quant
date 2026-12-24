@@ -7,10 +7,12 @@ import { Button } from "@/components/ui/button";
 import { DataTable } from "@/components/ui/data-table";
 import { PORTFOLIO } from "@/lib/strings";
 import Link from "next/link";
+import { z } from "zod";
 
 interface Holding {
   ticker: string;
   account: string;
+  account_label?: string;
   quantity: number;
   avg_price: number;
   currency: string;
@@ -19,6 +21,38 @@ interface Holding {
   price_date: string | null;
   // /api/portfolio 가 .KS/.KQ 에만 채운다. 미국 종목·이름 미확인은 null.
   name?: string | null;
+}
+
+const accountCashSchema = z.object({
+  // 예전 응답에는 없다 — 그때는 표시 이름(account)으로 계좌를 찾는다
+  account_id: z.string().optional(),
+  account: z.string(),
+  cash_usd: z.number(),
+  cash_krw: z.number(),
+});
+
+const cashResponseSchema = z.object({ accounts: z.array(accountCashSchema) }).optional();
+
+type AccountCash = z.infer<typeof accountCashSchema>;
+
+interface PortfolioData {
+  holdings: Holding[];
+  cash: AccountCash[];
+}
+
+interface AccountGroup {
+  label: string;
+  items: Holding[];
+  cash: AccountCash | null;
+}
+
+const USD = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+
+const KRW = new Intl.NumberFormat("ko-KR", { style: "currency", currency: "KRW" });
+
+// 원래 통화 그대로 보인다 — 환율이 없어도 잔액은 아는 값이다
+function cashText(cash: AccountCash): string {
+  return [cash.cash_usd ? USD.format(cash.cash_usd) : null, cash.cash_krw ? KRW.format(cash.cash_krw) : null].filter(Boolean).join(" · ");
 }
 
 // 한국 종목만 이름을 앞세운다. 이름이 없으면 티커만 — 이름을 지어내지 않는다.
@@ -33,11 +67,16 @@ function krName(row: Holding): string | null {
 // (test fixtures can mock either source).
 const FALLBACK_ACCOUNTS = ["test", "demo", "sample"];
 
-async function getHoldings(): Promise<Holding[]> {
+async function getPortfolio(): Promise<PortfolioData> {
   const res = await fetch(`/api/portfolio`);
   const data = await res.json();
 
-  return data.holdings || [];
+  const cash = cashResponseSchema.safeParse(data.cash);
+
+  // 예수금 형식이 틀려도 보유 종목은 보인다
+  if (!cash.success) console.warn("[portfolio] cash unavailable (schema)");
+
+  return { holdings: data.holdings || [], cash: cash.data?.accounts ?? [] };
 }
 
 export default function PortfolioPage() {
@@ -53,6 +92,7 @@ function PortfolioContent() {
   const isOnboarding = searchParams.get("onboarding") === "true";
 
   const [holdings, setHoldings] = useState<Holding[]>([]);
+  const [cash, setCash] = useState<AccountCash[]>([]);
   const [loading, setLoading] = useState(true);
   const [showForm, setShowForm] = useState(false);
   const [loadingSample, setLoadingSample] = useState(false);
@@ -75,16 +115,23 @@ function PortfolioContent() {
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<{ imported: number; errors: string[] } | null>(null);
 
-  // 계좌별 그룹핑
+  // 계좌별 그룹핑 — 보유가 없어도 예수금이 있으면 계좌가 나온다
   const grouped = useMemo(() => {
-    const map: Record<string, Holding[]> = {};
+    const map = new Map<string, AccountGroup>();
 
-    for (const h of holdings) {
-      (map[h.account] ||= []).push(h);
-    }
+    const groupFor = (id: string, label: string) => {
+      const group = map.get(id) ?? { label, items: [], cash: null };
+      map.set(id, group);
+
+      return group;
+    };
+
+    for (const h of holdings) groupFor(h.account, h.account_label ?? h.account).items.push(h);
+
+    for (const c of cash) groupFor(c.account_id ?? c.account, c.account).cash = c;
 
     return map;
-  }, [holdings]);
+  }, [holdings, cash]);
 
   // ACCOUNTS는 기존 holdings에서 동적 추출. 없으면 fallback 사용.
   const ACCOUNTS = useMemo(() => {
@@ -97,20 +144,21 @@ function PortfolioContent() {
   // FALLBACK 계좌가 박혀, 로드 뒤 select 에 없는 계좌가 제출될 수 있었다.
   const formAccount = form.account || ACCOUNTS[0];
 
-  function applyHoldings(rows: Holding[]) {
-    setHoldings(rows);
+  function applyPortfolio(data: PortfolioData) {
+    setHoldings(data.holdings);
+    setCash(data.cash);
     setLoading(false);
   }
 
   // 다시 읽기 — 로딩 표시를 켠다
   function fetchHoldings() {
     setLoading(true);
-    getHoldings().then(applyHoldings);
+    getPortfolio().then(applyPortfolio);
   }
 
   // 첫 로드 — 표시는 loading 의 초기값(true)이 맡고, 상태는 비동기 콜백에서만 바꾼다
   // (effect 본문에서 동기 setState 를 하면 연쇄 렌더 — react-hooks/set-state-in-effect)
-  useEffect(() => { getHoldings().then(applyHoldings); }, []);
+  useEffect(() => { getPortfolio().then(applyPortfolio); }, []);
 
   async function handleLoadSample() {
     setLoadingSample(true);
@@ -441,7 +489,7 @@ function PortfolioContent() {
       {/* ── Holdings by Account ── */}
       {loading ? (
         <div className="h-32 bg-muted rounded-sm animate-pulse" />
-      ) : Object.keys(grouped).length === 0 ? (
+      ) : grouped.size === 0 ? (
         <Card className={`bg-card border-border ${isOnboarding ? "border-emerald-700" : ""}`}>
           <CardContent className="pt-5 space-y-4">
             {isOnboarding && (
@@ -484,28 +532,38 @@ function PortfolioContent() {
           </CardContent>
         </Card>
       ) : (
-        Object.entries(grouped).sort(([, a], [, b]) => {
+        <>
+        {cash.length > 0 && <p className="text-xs text-muted-foreground">{PORTFOLIO.CASH_NOTE}</p>}
+        {[...grouped].sort(([, a], [, b]) => {
           // Sort by total holdings value descending (largest account first)
-          const aVal = a.reduce((s, h) => s + (h.quantity || 0) * (h.latest_price || h.avg_price || 0), 0);
-          const bVal = b.reduce((s, h) => s + (h.quantity || 0) * (h.latest_price || h.avg_price || 0), 0);
+          const aVal = a.items.reduce((s, h) => s + (h.quantity || 0) * (h.latest_price || h.avg_price || 0), 0);
+          const bVal = b.items.reduce((s, h) => s + (h.quantity || 0) * (h.latest_price || h.avg_price || 0), 0);
 
           return bVal - aVal;
-        }).map(([account, items]) => (
-          <Card key={account} className="bg-card border-border">
+        }).map(([account, { label, items, cash: accountCash }]) => (
+          <Card key={account} role="group" aria-label={account} className="bg-card border-border">
             <CardContent className="pt-5">
               <div className="flex items-center gap-2 mb-3">
                 <span className="text-sm font-medium">{account}</span>
+                {label !== account && <span className="text-xs text-muted-foreground">{label}</span>}
                 <span className="text-[10px] text-muted-foreground">
-                  {items.length} holdings · {items[0]?.currency}
+                  {items.length} holdings{items.length > 0 && ` · ${items[0].currency}`}
                 </span>
               </div>
               {editError && editKey?.startsWith(account + "/") && (
                 <p className="text-xs text-red-400 mb-2">{editError}</p>
               )}
-              <DataTable columns={columns} data={items} compact />
+              {items.length > 0 && <DataTable columns={columns} data={items} compact />}
+              {accountCash && (
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3 px-3 pt-2 text-xs">
+                  <span className="text-muted-foreground">{PORTFOLIO.CASH}</span>
+                  <span className="tabular-nums">{cashText(accountCash)}</span>
+                </div>
+              )}
             </CardContent>
           </Card>
-        ))
+        ))}
+        </>
       )}
     </div>
   );

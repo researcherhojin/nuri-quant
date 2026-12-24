@@ -553,7 +553,7 @@ def _get_cash_balances(exchange_rate: float | None = None) -> dict:
     Returns:
         {
             "accounts": [
-                {"account": "<label>", "cash_usd": N, "cash_krw": N, "total_usd": N},
+                {"account_id": "<id>", "account": "<label>", "cash_usd": N, "cash_krw": N, "total_usd": N},
                 ...
             ],
             "total_cash_usd": N,
@@ -600,6 +600,7 @@ def _get_cash_balances(exchange_rate: float | None = None) -> dict:
             continue
         accounts_out.append(
             {
+                "account_id": str(raw_acc),  # 보유 종목의 account 와 같은 키 — 화면이 계좌별로 묶는 기준
                 "account": labels.get(raw_acc, raw_acc),
                 "cash_usd": round(cash_usd, 2),
                 "cash_krw": round(cash_krw, 2),

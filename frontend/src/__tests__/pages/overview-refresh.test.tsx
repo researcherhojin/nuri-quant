@@ -94,6 +94,20 @@ it("merges duplicate tickers, converts KRW and includes cash in account weights"
   expect(summarizePortfolio(portfolio, 10, "account").rows[0]).toMatchObject({ label: "demo", value: 200 });
 });
 
+it("groups holdings and cash by account id and shows the account label", () => {
+  const [holding] = portfolio.holdings;
+
+  const data = {
+    holdings: [{ ...holding, account: "acct_a", account_label: "Brokerage Alpha" }, { ...holding, account: "acct_b", account_label: "Brokerage Beta" }],
+    cash: { total_cash_usd: 60, accounts: [{ account_id: "acct_a", account: "Brokerage Alpha", total_usd: 50 }, { account_id: "acct_c", account: "Brokerage Beta", total_usd: 10 }] },
+  };
+
+  const result = summarizePortfolio(data, 10, "account");
+  // 라벨이 같아도 ID 가 다르면 다른 계좌다. 현금만 있는 계좌도 남는다
+  expect(result.rows.map(({ key, label, value }) => [key, label, value])).toEqual([["acct_a", "Brokerage Alpha", 150], ["acct_b", "Brokerage Beta", 100], ["acct_c", "Brokerage Beta", 10]]);
+  expect(result.total).toBe(260);
+});
+
 it("does not invent totals or weights when FX, prices or cash are missing", () => {
   for (const result of [summarizePortfolio(portfolio, null, "ticker"), summarizePortfolio({ ...portfolio, cash: { ...portfolio.cash, total_cash_usd: null } }, 10, "account"), summarizePortfolio({ ...portfolio, holdings: [{ ...portfolio.holdings[0], latest_price: null }] }, 10, "ticker")]) {
     expect(result.total).toBeNull();
