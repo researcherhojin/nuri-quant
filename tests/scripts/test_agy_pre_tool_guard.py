@@ -391,17 +391,25 @@ def test_edit_file_edits_blocks_protected_paths(path):
 @pytest.mark.parametrize(
     ("replacement", "edits", "expected"),
     [
-        ("import sqlite3\n", [{"Target": "a", "Replacement": "pass\n"}], "deny"),
-        ("pass\n", [{"Target": "a", "Replacement": "import sqlite3\n"}], "deny"),
+        (
+            "import sqlite3\n",
+            [{"Target": "a", "Replacement": "pass\n"}],
+            {"decision": "deny", "reason": _SQLITE_REASON},
+        ),
+        (
+            "pass\n",
+            [{"Target": "a", "Replacement": "import sqlite3\n"}],
+            {"decision": "deny", "reason": _SQLITE_REASON},
+        ),
         # Edits 가 null 이면 단일 편집이다.
-        ("import sqlite3\n", None, "deny"),
-        ("pass\n", None, "allow"),
+        ("import sqlite3\n", None, {"decision": "deny", "reason": _SQLITE_REASON}),
+        ("pass\n", None, {"decision": "allow"}),
     ],
     ids=["bad-replacement", "bad-edits", "null-edits-bad", "null-edits-benign"],
 )
 def test_edit_file_checks_replacement_and_edits_together(replacement, edits, expected):
     args = {"Path": "nuri/x.py", "Target": "t", "Replacement": replacement, "Edits": edits}
-    assert evaluate_hook(_documented("edit_file", args), repo_root=REPO_ROOT)["decision"] == expected
+    assert evaluate_hook(_documented("edit_file", args), repo_root=REPO_ROOT) == expected
 
 
 @pytest.mark.parametrize(
@@ -422,6 +430,20 @@ def test_edit_file_checks_replacement_and_edits_together(replacement, edits, exp
 def test_edit_file_denies_malformed_edits(edits):
     res = evaluate_hook(_documented("edit_file", {"Path": "nuri/x.py", "Edits": edits}), repo_root=REPO_ROOT)
     assert res == {"decision": "deny", "reason": "Malformed edit_file Edits; tool call blocked."}
+
+
+@pytest.mark.parametrize(
+    "path", ["", ".env.new", str(REPO_ROOT.parent / "outside.py")], ids=["empty", "staged", "outside"]
+)
+@pytest.mark.parametrize("edits", ["bad", {}, [123]], ids=["str", "empty-dict", "int-entry"])
+def test_edit_file_denies_malformed_edits_before_path_allows(edits, path):
+    def decide(value: object) -> dict:
+        return evaluate_hook(_documented("edit_file", {"Path": path, "Edits": value}), repo_root=REPO_ROOT)
+
+    assert decide(edits) == {"decision": "deny", "reason": "Malformed edit_file Edits; tool call blocked."}
+    # 형식이 맞거나 null 이면 이 경로들은 그대로 허용된다.
+    assert decide([{"Target": "a", "Replacement": "pass\n"}]) == {"decision": "allow"}
+    assert decide(None) == {"decision": "allow"}
 
 
 @pytest.mark.parametrize("shell", _SHELLS)
