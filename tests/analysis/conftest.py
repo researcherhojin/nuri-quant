@@ -82,6 +82,11 @@ def price_data(db_path):
 @pytest.fixture
 def price_db(db_path):
     """포트폴리오 + 250일 가격 데이터 (from test_coverage_push.py)."""
+    return _build_price_db(db_path)
+
+
+def _build_price_db(db_path):
+    rng = np.random.default_rng(42)
     with get_db(db_path) as conn:
         for t, q, p, s in [("AAPL", 10, 150, "Technology"), ("MSFT", 5, 300, "Software"),
                             ("GOOGL", 3, 2700, "BigTech")]:
@@ -91,7 +96,7 @@ def price_db(db_path):
 
     dates = pd.bdate_range("2023-06-01", periods=250)
     for ticker, base in [("AAPL", 140), ("MSFT", 280), ("GOOGL", 120), ("SPY", 430)]:
-        close = np.linspace(base, base * 1.15, 250) + np.random.normal(0, 0.5, 250)
+        close = np.linspace(base, base * 1.15, 250) + rng.normal(0, 0.5, 250)
         df = pd.DataFrame({
             "ticker": ticker, "date": [d.strftime("%Y-%m-%d") for d in dates],
             "open": close * 0.99, "high": close * 1.01,
@@ -188,7 +193,13 @@ def rich_db(db_path):
 @pytest.fixture
 def market_db(db_path):
     """시장 데이터 (포트폴리오 + 300일 가격) from test_coverage_extra.py / test_coverage_final.py."""
+    return _build_market_db(db_path)
+
+
+def _build_market_db(db_path):
     from nuri.core.timezone import today_kst
+
+    rng = np.random.default_rng(42)
     today = today_kst()
 
     with get_db(db_path) as conn:
@@ -199,7 +210,7 @@ def market_db(db_path):
 
     dates = pd.date_range(end=today, periods=300)
     for ticker, base in [("SPY", 430), ("AAPL", 140), ("MSFT", 280)]:
-        close = np.linspace(base, base * 1.15, 300) + np.random.normal(0, 0.5, 300)
+        close = np.linspace(base, base * 1.15, 300) + rng.normal(0, 0.5, 300)
         df = pd.DataFrame({
             "ticker": ticker, "date": [d.strftime("%Y-%m-%d") for d in dates],
             "open": close * 0.99, "high": close * 1.01,
@@ -219,14 +230,18 @@ def market_db(db_path):
 @pytest.fixture()
 def _seed_prices_r22(db_path):
     """Insert price data for AAPL, MSFT, VOO (80+ rows each) from test_coverage_round22.py."""
+    return _build_seed_prices_r22(db_path)
+
+
+def _build_seed_prices_r22(db_path):
     dates = pd.bdate_range("2025-01-01", periods=80).strftime("%Y-%m-%d").tolist()
     rows = []
-    np.random.seed(42)
+    rng = np.random.default_rng(42)
     base_aapl = 150.0
     base_msft = 300.0
     for i, d in enumerate(dates):
-        aapl_close = base_aapl + np.random.randn() * 2 + i * 0.1
-        msft_close = base_msft + np.random.randn() * 3 + i * 0.15
+        aapl_close = base_aapl + rng.standard_normal() * 2 + i * 0.1
+        msft_close = base_msft + rng.standard_normal() * 3 + i * 0.15
         rows.append(("AAPL", d, aapl_close - 1, aapl_close + 1, aapl_close - 2, aapl_close, 1000000, aapl_close))
         rows.append(("MSFT", d, msft_close - 1, msft_close + 1, msft_close - 2, msft_close, 800000, msft_close))
         rows.append(("VOO", d, msft_close / 2, msft_close / 2 + 1, msft_close / 2 - 1, msft_close / 2, 500000, msft_close / 2))

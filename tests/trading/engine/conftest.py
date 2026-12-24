@@ -25,7 +25,11 @@ def populated_db(db_path, monkeypatch):
     import nuri.core.db as db_mod
 
     monkeypatch.setattr(db_mod, "DB_PATH", db_path)
+    return _build_populated_db(db_path)
 
+
+def _build_populated_db(db_path):
+    rng = np.random.default_rng(42)
     with get_db(db_path) as conn:
         conn.execute(
             "INSERT INTO portfolio (account, ticker, quantity, avg_price, currency, sector) VALUES (?, ?, ?, ?, ?, ?)",
@@ -33,7 +37,7 @@ def populated_db(db_path, monkeypatch):
         )
 
     dates = pd.bdate_range("2024-01-01", periods=300)
-    close = np.linspace(100, 150, 300) + np.random.normal(0, 1, 300)
+    close = np.linspace(100, 150, 300) + rng.normal(0, 1, 300)
     df = pd.DataFrame(
         {
             "ticker": "SPY",
