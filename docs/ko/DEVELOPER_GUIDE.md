@@ -2,67 +2,34 @@
 
 *English (official) edition: [../DEVELOPER_GUIDE.md](../DEVELOPER_GUIDE.md)*
 
-> 2026-10-23: 일반 push 전에는 `bash scripts/verify/pre_push_check.sh --skip-tests` 와 영향 범위 테스트를 실행한다. 아래 소요 시간은 당시 측정값이며 현재 성능 보장이 아니다.
+이 저장소에서 시간을 가장 많이 잃게 한 실패 패턴과, push 전에 그 패턴을 잡는 검사를 정리한다. 게이트의 정의는 [CONTRIBUTING: Checks](../../CONTRIBUTING.md#checks)에, 모든 script 의 목록은 [스크립트 색인](../../scripts/README.md)에 있다.
 
-세션 중 반복되던 시간 낭비 패턴을 줄이기 위한 4개 script 와 PR template 을 정리한다. 도입 당시 약 120분의 누적 낭비를 기준으로 만든 도구다.
-
-## TL;DR — 매 push 전
+## 매 push 전
 
 ```bash
 bash scripts/verify/pre_push_check.sh --skip-tests
 make spellcheck
 ```
 
-`pre_push_check.sh` 는 drift, lint(ruff · shellcheck), doc count, spellcheck, pyright(변경 라인), 테스트, privacy scan, commit message 형식을 한 번에 검사한다. 아래 4개 패턴 중 앞의 3개를 이 명령이 잡고, atomicity 는 `check_atomic.sh` 를 따로 실행해야 한다.
+변경의 영향을 받는 테스트도 실행한다. pre-push hook 이 첫 명령을 다시 실행하며, `--skip-tests` 없이 실행하면 전체 테스트가 더해진다. 철자 검사는 Git 인덱스를 읽으므로 새 파일을 먼저 stage 한다.
 
-철자 검사는 Git 인덱스를 기준으로 추적 중인 소스, 설정, 테스트 데이터를 확인한다. 생성된 잠금 파일과 테스트 시간 데이터는 각 도구의 검사로 검증한다. [CSpell CLI 문서](https://cspell.org/docs/api/cspell)
+## 실패 패턴과 검사
 
-| 패턴 | Detection | 미감지 시 비용 |
+| 패턴 | 검사 | 할 일 |
 |---|---|---|
-| Drift bug (working tree ≠ committed) | `check_drift.py --strict` | CI roundtrip 1회 ≈ 4–5 min |
-| Lint stale config | `ruff check` (미커밋 `pyproject.toml` 은 drift check 가 감지) | CI roundtrip 1회 ≈ 4–5 min |
-| Test isolation flake | `pytest -n auto` (CI 는 fast shard 에서 `-n 8`, #1414) | CI roundtrip 1+ 회 |
-| Atomicity violation | `check_atomic.sh` (multi-commit, 별도 실행) | reset + re-stage cycle |
+| **Drift**: 커밋하지 않은 파일 덕분에 로컬 검사는 통과하지만 CI 는 커밋된 버전을 실행한다 | 세션을 시작할 때 `.venv/bin/python scripts/verify/check_drift.py` (`--strict` 는 exit 1) | PR 범위 밖 파일을 커밋하거나 치운다. 미커밋 파일이 5개를 넘으면 경고한다 |
+| **낡은 lint 설정** | `ruff check` 와, 미커밋 `pyproject.toml` 을 감지하는 drift 검사 | 설정을 그 설정이 필요한 코드와 함께 커밋한다 |
+| **테스트 격리**: 단독으로는 통과하고 병렬 실행이나 Linux 에서만 실패한다 | `bash scripts/dev/ci_local.sh` (`-n auto` 전체 suite) | 테스트에 전용 fixture 와 `db_path` 를 준다. [ARCHITECTURE: 테스트](ARCHITECTURE.md#테스트) 참조 |
+| **원자적이지 않은 커밋**: commit 2 가 고쳐야 commit 1 이 통과해 bisect 가 깨진다 | `bash scripts/verify/check_atomic.sh` (기본 범위 `origin/main..HEAD`, pre-push 게이트에는 없음) | 커밋마다 단독으로 통과하도록 순서를 바꾸거나 합친다 |
+| **CI 로 디버깅**: push, 대기, 실패, 수정을 반복한다 | `bash scripts/dev/ci_local.sh` | 다시 push 하기 전에 로컬에서 실패를 재현한다 |
+| **스코프 팽창**: "fix X" 가 "fix X + refactor Y" 로 커진다 | [pull request template](../../.github/pull_request_template.md) | issue 하나에 PR 하나, 커밋 최대 3개. 새 발견은 새 issue 로 옮긴다 |
 
-## 4 scripts + 1 PR template
+`ci_local.sh --lint` 는 `ruff` 만, `ci_local.sh --quick` 은 테스트 수집과 핵심 테스트 파일 2개만 실행한다.
 
-| Script | 역할 | Quick mode |
-|---|---|---|
-| `scripts/dev/ci_local.sh` | CI parity (`ruff check` + `pytest -n auto --cov`) | `--quick` (6.4s), `--lint` (0.05s) |
-| `scripts/verify/check_drift.py` | uncommitted 파일과 committed 파일 간 의존성 분석. 0 / 1-5 / 6-20 / >20 severity band. | `--strict` (exit 1), `--silent` |
-| `scripts/verify/pre_push_check.sh` | drift + lint + doc count + tests + privacy + commit format 일괄 | `--quick`, `--skip-tests` |
-| `scripts/verify/check_atomic.sh` | multi-commit branch 의 각 commit 을 독립 검증 (기본 범위 `origin/main..HEAD`) | `HEAD~3..HEAD` 같은 range 인자 |
-| `.github/pull_request_template.md` | PR 생성 시 자동으로 채워지는 체크리스트 (drift · atomicity · scope) | — |
-
-## git hook 설치
+## Git hook
 
 ```bash
-make setup-hooks     # `make setup` 에 포함 — pre-commit + pre-push 심볼릭 링크
+make setup-hooks     # `make setup` 에 포함: pre-commit + pre-push 심볼릭 링크
 ```
 
-`scripts/hooks/*` 를 `.git/hooks/` 에 심볼릭 링크로 설치한다(`scripts/dev/install_hooks.sh`). 훅 본문이 레포에 있으므로 갱신은 `git pull` 로 반영된다. 우회하려면 `git push --no-verify` 를 쓴다.
-
-`.git/hooks/pre-push` 를 손으로 만들지 않는다. 수동 설치는 새 clone 에 따라오지 않는다(#1070).
-
-## Anti-patterns (5)
-
-1. **Working tree drift accumulation**: 여러 세션에 걸쳐 uncommitted 파일이 20개 이상 쌓이면 CI 는 commit 만 보고 실패한다. **Fix**: 세션 시작 시 `python scripts/verify/check_drift.py`.
-2. **Atomic commit violation**: commit 1 만으로는 suite 가 깨지고 commit 2-3 이 빠진 부분을 채우면 bisect 가 깨진다. **Fix**: 최종 push 전 `bash scripts/verify/check_atomic.sh`.
-3. **CI roundtrip debugging**: push → 4–5분 대기 → 실패 → 수정을 반복한다. **Fix**: push 전 `bash scripts/dev/ci_local.sh`.
-4. **Scope creep**: "fix X" 가 "fix X + refactor Y + cleanup Z" 로 커진다. **Fix**: 1 PR = 1 issue, ≤ 3 commits. 새 발견은 새 branch 로.
-5. **Environment-only failures** (Linux CI vs macOS local): **Mitigation**: 로컬에서도 `pytest -n auto`, `tests/conftest.py` 의 `journal_mode=MEMORY` (PR #93), integration test 는 explicit fixture 사용.
-
-## 이전 세션 ~120 min 낭비 매핑
-
-| Category | Wasted | Tool |
-|---|---|---|
-| Drift bugs (2× hits) | ~30 min | `check_drift.py` + `pre_push_check.sh` |
-| Linux-only test pollution | ~25 min | `ci_local.sh` (parallelism parity) |
-| CI roundtrip waiting | ~15 min | `ci_local.sh` (catches locally) |
-| Atomicity reset | ~10 min | `check_atomic.sh` |
-| Scope accumulation | ~40 min | PR template + `check_drift.py` |
-| **Total addressable** | **~120 min** | **4 scripts + 1 PR template** |
-
-## Overview 유지보수
-
-홈 화면 Overview(`/`, 예전 `/dashboard-next`)의 구성, API 계약, 데이터 갱신 방법, 포트폴리오 평가와 반응형 검증은 [Overview 구현 및 운영 안내](OVERVIEW.md)에 정리되어 있다. 새 데이터 갱신 API는 백그라운드 수집·재계산을 수행하며 판정 원장 작업은 실행하지 않는다.
+`scripts/hooks/*` 를 `.git/hooks/` 에 링크하므로 `git pull` 이 hook 도 갱신한다. `.git/hooks/pre-push` 를 손으로 만들지 않는다. 수동 hook 은 새 clone 에 따라오지 않는다(#1070). `git push --no-verify` 는 hook 을 우회하지만 CI 는 자체 검사를 그대로 실행한다.

@@ -87,15 +87,18 @@ The scheduler registers independent jobs. Consensus passes its result to `record
 |----------|----------|
 | [`docs/STRATEGY.md`](docs/STRATEGY.md) | Principles, decisions and investment rules (authoritative) |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Pipeline, schedule, data sources, database, deployment, CI/CD |
-| [`docs/RESEARCH_BRIEFING.md`](docs/RESEARCH_BRIEFING.md) | Local LLM briefing workflow, Strata thesis modes and runtime checks |
+| [`docs/RESEARCH_BRIEFING.md`](docs/RESEARCH_BRIEFING.md) | Public ticker briefings (external model, public data only) and local thesis modes |
 | [`docs/THESIS_DISCORD.md`](docs/THESIS_DISCORD.md) | Reading Discord `/thesis` cards and inspecting saved evidence locally |
+| [`docs/OVERVIEW.md`](docs/OVERVIEW.md) | Dashboard home screen: layout, API contract and data refresh |
+| [`docs/KIS_INTEGRATION.md`](docs/KIS_INTEGRATION.md) | Korea Investment & Securities Open API setup |
 | [`docs/FRESH_CLONE_SETUP.md`](docs/FRESH_CLONE_SETUP.md) | Setup from a fresh clone |
+| [`docs/DEVELOPER_GUIDE.md`](docs/DEVELOPER_GUIDE.md) | Checks to run before a push, by failure pattern |
 | [Dashboard README](frontend/README.md) | Frontend setup, API routing and browser tests |
 | [Scripts index](scripts/README.md) | Development, verification and operations commands |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | Workflow, required checks, pull request rules |
 | [`SECURITY.md`](SECURITY.md) | Security policy and rules governing data sent to large language models (LLMs) |
 
-Find more guides in [`docs/`](docs/), with Korean editions in [`docs/ko/`](docs/ko/).
+Korean editions of the guides in `docs/` are in [`docs/ko/`](docs/ko/).
 
 ## Acknowledgements
 

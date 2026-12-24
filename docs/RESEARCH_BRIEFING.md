@@ -100,6 +100,8 @@ These entry points share neither an output contract nor a scoring purpose:
 | Scheduled pilot | `thesis_pilot` scheduler job | Scored local Ollama on the production host, with the runtime version and model digest pinned in `config/llm_runtime.yaml`; production thesis ledger |
 | Report and retro lessons | `report.py` | A portfolio report tries configured llama.cpp first. Both paths then try Strata where an executable launcher is available on a non-production host, with local Ollama as the fallback. Ollama uses `report.num_ctx` from `config/llm_runtime.yaml` (#1960). |
 
+The market part of the evidence packet holds the fixed macro indicators, fixed-keyword news and the calendar settings in `config/evidence.yaml`. ETF flows were removed in #2288. `thesis_arm.py` still maps the `etf_flows` source to an analyst role so that archived runs replay with `--replay`.
+
 The interactive handler defers immediately and posts the analyst, bull/bear researcher and manager stages in a thread.
 Its subprocess budget is `interactive.timeout_s` in `config/llm_runtime.yaml` (currently 3,600 seconds).
 The final card uses bot credentials rather than the expiring interaction token. Only the validated rating,

@@ -69,9 +69,27 @@ scripts/
 |---|---|---|
 | `migrate.py` | schema migration runner | `make migrate` (`--quiet`, `collect` · `quick-scan` · `full-scan` 이 먼저 부른다, #1828) · `make setup` 내부 |
 | `maintenance.py` | WAL checkpoint + VACUUM; deletes no rows (the tables it once pruned are append-only, #1786) | apscheduler weekly (Sun 03:00) |
-| `backup.sh` | SQLite backup → `data/backups/` | `make backup` |
-| `restore.sh` | restore from backup | `bash scripts/db/restore.sh <snapshot>` |
+| `backup.sh` | SQLite online backup → `data/backups/` (`integrity_check` + `.sha256`, 30일 보관) | `make backup` · 스케줄러 `backup` job (매일 00:00) |
+| `restore.sh` | 검증한 백업으로 DB 복원 ([절차](#db-복원), #2294) | `bash scripts/db/restore.sh [백업 파일명]` |
 | `pull_backup.sh` | 서버 최신 백업 1벌을 개발 머신으로 복사 + sha256 대조 | `bash scripts/db/pull_backup.sh` |
+
+### DB 복원
+
+1. 대상 DB를 쓰는 서비스를 모두 중지한다. DB가 사용 중이거나 잠겨 있으면 스크립트가 복원을 거부한다.
+2. `bash scripts/db/restore.sh [백업 파일명]` 을 실행한다. 파일명을 생략하면 저장소의 `data/backups/` 에서 가장 최근 `portfolio_*.db` 를 쓴다. 대상은 `NURI_DB_PATH`(상대 경로는 저장소 루트 기준)이고 기본값은 `data/portfolio.db` 다.
+3. 출력에서 `✅ 복원 완료` 메시지를 확인하고 서비스를 다시 시작한다. 그 앞의 출력은 복원 전 대상 DB의 상태에 따라 다르다.
+   - 정상 DB를 교체한 경우: `현재 DB 백업:` 뒤에 사전 백업 파일명(`data/backups/` 안의 `pre_restore_*.db`)이 나온다.
+   - 손상된 DB를 교체한 경우: `격리 보관 경로:` 뒤에 DB 옆 `.restore_corrupt_*` 디렉터리 경로(기본 위치면 `data/.restore_corrupt_*`)가 나온다. 사전 백업은 만들지 않는다.
+   - 대상 DB가 없던 경우: 사전 백업 파일명이나 격리 경로 없이 복원 완료 메시지가 나온다.
+
+| 상황 | 동작 |
+|---|---|
+| 백업 검증 | `.sha256` 이 다르거나 `integrity_check` 에 실패하면 중단한다. `.sha256` 파일이 없으면 경고하고 해시 대조만 건너뛴다 |
+| 대상 DB가 정상 | WAL 모드를 해제하고 현재 DB를 `data/backups/pre_restore_YYYYMMDD_HHMMSS_*.db` 로 저장한 뒤 SQLite backup API로 덮어쓴다 |
+| 대상 DB가 손상 | DB와 사이드카(`-wal`·`-shm`·`-journal`)를 DB 옆 `.restore_corrupt_YYYYMMDD_HHMMSS_*/` 로 옮긴 뒤 복원한다 |
+| DB는 없고 사이드카만 있음 | 복원을 거부한다. 사이드카를 보존하고 상태를 먼저 점검한다 |
+
+백업 이후 Discord가 이미 받은 알림이 다시 대기열에 오를 수 있다. 디스패처를 재시작하기 전 확인할 내용은 [발송 이력](../docs/ko/ARCHITECTURE.md#시스템-흐름)에 있다.
 
 ## ops/ — operational + health
 
@@ -85,7 +103,7 @@ scripts/
 | `discord_embed_smoke.py` | Discord embed format smoke test | dev only |
 | `gen_cspell_tickers.py` | `.cspell/tickers.txt` 생성 (universe.yaml 기반) | `make cspell-tickers` |
 | `gen_kr_names.py` | `config/kr_ticker_names.json` KR 종목명 캐시 생성 | `make kr-names` |
-| `reconcile_toss.py` | 브로커 보유 내역 → portfolio diff (dry-run) | `make reconcile-toss` |
+| `reconcile_toss.py` | 브로커 보유 내역 → portfolio diff. 국내 종목은 시장을 조회해 KOSPI `.KS`, KOSDAQ `.KQ` 로 붙인다. 시장을 확정하지 못하면 dry-run은 diff를 보류하고 `--apply` 는 종료 코드 2로 거부한다 (#2298) | `make reconcile-toss` (dry-run) · 반영은 `python scripts/ops/reconcile_toss.py --apply` |
 | `reap_orphan_runs.py` | 완료 보고 없이 남은 `agent_run_ledger` 행 정리 (기본 dry-run) | `python scripts/ops/reap_orphan_runs.py [--apply]` |
 | `backfill_regime_labels.py` | `recommendations.regime` 진단용 라벨 백필 | `python scripts/ops/backfill_regime_labels.py [--dry-run]` |
 | `backfill_decision_regime.py` | `decisions.regime` 백필 (`agent_verdicts` 에서 복사) | `python scripts/ops/backfill_decision_regime.py [--dry-run]` |
@@ -107,7 +125,7 @@ scripts/
 | `start.sh` | API + Dashboard start | `make start` |
 | `demo.sh` | demo workflow run | `bash scripts/dev/demo.sh` |
 | `ci_local.sh` | local CI parity (6.4s smoke / full) | `bash scripts/dev/ci_local.sh [--lint\|--quick]` |
-| `codex_review.sh` | Codex CLI review wrapper | `bash scripts/dev/codex_review.sh` |
+| `codex_review.sh` | Codex CLI 리뷰 실행 + 프롬프트·응답을 `data/llm_consults/codex-only/PR<pr>-round<round>-<timestamp>.md` 에 보관. 프롬프트 초안은 같은 디렉터리의 `prompts/`, 제한 시간은 `CODEX_TIMEOUT`(기본 300초) (#2280) | `bash scripts/dev/codex_review.sh <pr> <round> ["prompt"]` (프롬프트를 생략하면 stdin) |
 | `install_hooks.sh` | git hooks install | `make setup-hooks` |
 | `seed_e2e_db.py` | e2e 용 합성 seed DB 생성 | CI `Frontend E2E` (`--db` 필수) |
 | `llm_consult.py` | codex + local-LLM dual-archive consult (public/synthetic prompts only; private context requires `--local-only`, which refuses a non-loopback URL) | `make llm-consult slug=X prompt=path` |
@@ -177,12 +195,13 @@ Uninstall: `bash scripts/launchd/uninstall_crons.sh [--only X]`
 |---|---|
 | `pre-commit` | 스테이지된 `.py` 에 `ruff check --fix` + `ruff format`, `frontend/` 의 JS/TS 에 `eslint --fix` 후 재스테이징. 비차단 |
 | `pre-push` | `scripts/verify/pre_push_check.sh --skip-tests` 실행. 실패 시 push 차단 |
-| `agy_pre_tool_guard.py` | Antigravity의 `PreToolUse` 훅. 일부 파괴적 Git 명령과 보호 파일 열람·편집을 차단하고, 편집 내용의 코드·개인정보 규칙을 검사. `.agents/hooks.json` 의 명령은 저장소 루트·`python3`·스크립트를 못 찾거나 가드가 실패·무출력이면 exit 0 + deny 를 출력한다 (Antigravity 워크스페이스 훅은 non-zero exit 에서 fail open). timeout(10초)은 여전히 fail open |
+| `agy_pre_tool_guard.py` | Antigravity의 `PreToolUse` 훅. 일부 파괴적 Git 명령과 보호 파일 열람·편집을 차단하고, 편집 내용의 코드·개인정보 규칙을 검사. `edit_file` 은 `Replacement` 와 `Edits` 의 모든 항목을 합쳐 검사하고, 형식이 잘못된 `Edits` 는 차단한다 (#2302). `.agents/hooks.json` 의 명령은 저장소 루트·`python3`·스크립트를 못 찾거나 가드가 실패·무출력이면 exit 0 + deny 를 출력한다 (Antigravity 워크스페이스 훅은 non-zero exit 에서 fail open). timeout(10초)은 여전히 fail open |
 
 Git 훅은 `make setup-hooks`로 설치한다.
 
 ## 추가 가이드
 
+- 하위 디렉터리의 Python 스크립트는 저장소 루트를 `Path(__file__).resolve().parents[2]` 로 구한다. `parents[1]` 은 `scripts/` 를 가리킨다 (#2290 · #2292)
 - `_common.sh` 는 root 유지 (모든 sub-dir 의 .sh 가 `source ../_common.sh` 로 참조)
 - 신규 script 추가 시: 카테고리 결정 → 해당 sub-dir 에 추가 → 본 README table 갱신
 - 일회성 실험은 `episodes/` (다른 PR 후 reuse 안 할 것)

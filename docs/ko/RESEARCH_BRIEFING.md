@@ -100,6 +100,8 @@ v9는 단순 항목 나열을 줄이고 근거에서 실적·비용·현금흐�
 | 정시 파일럿 | `thesis_pilot` scheduler job | 운영 호스트의 로컬 Ollama 채점. 런타임 버전과 모델 digest는 `config/llm_runtime.yaml` 에 고정하며, 결과는 운영 thesis 원장에 기록 |
 | 리포트와 회고 교훈 | `report.py` | 포트폴리오 리포트는 설정된 llama.cpp를 먼저 시도한다. 이후 두 경로 모두 비운영 호스트에 실행 가능한 Strata 실행기가 있으면 Strata를 우선하고, 필요하면 로컬 Ollama를 사용한다. Ollama는 `config/llm_runtime.yaml` 의 `report.num_ctx` 를 사용한다(#1960). |
 
+근거 패킷의 시장 부분은 `config/evidence.yaml` 에 정한 고정 매크로 지표, 고정 키워드 뉴스, 일정으로 이루어진다. ETF 자금 흐름은 #2288 에서 제거했다. 보관된 실행을 `--replay` 로 재생할 수 있도록 `thesis_arm.py` 는 `etf_flows` 소스의 분석가 역할 매핑을 유지한다.
+
 대화형 핸들러는 즉시 defer 하고 분석가·강세/약세 연구자·종합 판정 단계를 스레드에 게시한다.
 subprocess 제한은 `config/llm_runtime.yaml` 의 `interactive.timeout_s`(현재 3,600초)다.
 최종 카드는 만료되는 interaction token 대신 봇 자격으로 전송한다. 검증된 판정·완료/검토 상태·짧은 run hash 만

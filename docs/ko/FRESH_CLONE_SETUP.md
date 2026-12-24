@@ -2,7 +2,7 @@
 
 *English (official) edition: [../FRESH_CLONE_SETUP.md](../FRESH_CLONE_SETUP.md)*
 
-> 범위: 초기화 가능한 개발 환경. 운영 판정 원장에 초기화 명령을 실행하지 않는다. 아래 날짜별 smoke 로그는 당시 증거이며, 새 clone 실행 결과나 현재 서비스 정상 상태를 보장하지 않는다.
+> 범위: 초기화 가능한 개발 환경. 운영 판정 원장에 초기화 명령을 실행하지 않는다. 문서 끝의 날짜별 smoke 기록은 당시 증거이며, 새 clone 실행 결과나 현재 서비스 정상 상태를 보장하지 않는다.
 
 Nuri-Quant 첫 설치, 재설치, 신규 기여자 온보딩에 쓰는 절차다. 로컬 설치에서 실제 시장 데이터 소스를 사용해 동작을 확인한다. GitHub Actions의 브라우저 테스트는 시드 데이터베이스를 사용한다. [CI와 테스트](ARCHITECTURE.md#cicd-pipeline-main-ci-cdyml)
 
@@ -128,7 +128,7 @@ make clean-deep                  # clean-all + frontend node_modules/.next + .ve
 # 이후: make setup && cd frontend && npm ci
 ```
 
-**주의**: `config/portfolio.yaml` 은 gitignored 된 사용자 실데이터다. 삭제 전에 백업한다.
+**주의**: `config/portfolio.yaml` 은 gitignored 된 사용자 실데이터다. 삭제 전에 백업한다. 처음부터 다시 만들지 않고 저장해 둔 DB로 돌아가려면 [복원 절차](../../scripts/README.md#db-복원)를 따른다.
 
 ---
 
@@ -147,99 +147,17 @@ make clean-deep                  # clean-all + frontend node_modules/.next + .ve
 
 ---
 
-## 2026-04-29 re-smoke execution log
+## 2026-04-29 re-smoke 기록
 
-목적: 2026-04-15 (Phase 5 ship) baseline 이후 2주간 머지된 17 PRs (#479-#502) 뒤 coverage 회귀가 없는지 검증한다. Fresh clone 은 수행하지 않았다. Mac mini 가 24/7 scheduler 로 같은 환경을 매일 돌리고 있어 이를 fresh clone 상당 검증(running smoke)으로 보았다. 이 run 은 working repo 에서 collector 상태, negative tests, validators 만 spot-check 했다.
+과거 결과이며 현재 상태 점검이 아니다. 2026-04-15 baseline 이후 머지된 17 PRs (#479-#502) 뒤에 coverage 회귀가 없는지 확인했다. 새 clone 이 아니라 기존 작업 저장소에서 실행했다.
 
-### Negative tests (3 cases — `tests/collectors/test_universe_sync.py::TestPhase5NegativeGuardrails`)
+| 검사 | 결과 |
+|---|---|
+| Negative tests (`TestPhase5NegativeGuardrails`) | 3/3 통과. 오류 메시지가 복구 명령을 알려 준다 |
+| `make validate-universe-cache` (DB 만) | 5/5 통과: prices 99%, fundamentals 99%, analyst_ratings 97%, insider_trades 97%, superinvestors 97% |
+| `make validate-universe` (network fetch 포함) | 7/7 통과: 위 5개와 us_sp500 100%, kr_kospi200 99% |
+| `make universe-sync-us` (dry-run) | 추가 0, 제거 후보 40. 제거에는 `--allow-removal` 이 필요하므로 모두 유지 |
+| `make universe-sync-kr` (dry-run) | 추가 2, 제거 후보 5(유지) |
+| 운영 scheduler 로그 | critical 실패 없음. ARK CSV 다운로드는 404 였다. `strategy_memory` 보존 경고는 없는 컬럼을 가리킨 정책 때문이었고 #1786 에서 그 정책을 제거했다 |
 
-```
-test_missing_universe_yaml_raises_actionable_error      PASSED
-test_malformed_universe_yaml_raises_actionable_error    PASSED
-test_empty_universe_yaml_raises_actionable_error        PASSED
-============================== 3 passed in 0.15s ===============================
-```
-
-복구 명령(`make setup` / `git checkout main -- config/universe.yaml`)이 actionable error 메시지에 포함되는지, 진단 메시지가 한국어인지 확인했다. 3/3 통과했다.
-
-### `make validate-universe-cache` (DB-only, no fetch)
-
-```
-2026-04-29 23:27:57 KST
-─────────────────────────────────────────────────────
-  data.prices                  99%   ≥95%   ✅ PASS
-  data.fundamentals            99%   ≥80%   ✅ PASS
-  data.analyst_ratings         97%   ≥70%   ✅ PASS
-  data.insider_trades          97%   ≥50%   ✅ PASS
-  data.superinvestors          97%   ≥80%   ✅ PASS
-  Result: 5/5 PASS → exit 0
-─────────────────────────────────────────────────────
-real 0.31s
-```
-
-5개 coverage 임계를 모두 통과했고, baseline (2026-04-15) 대비 회귀가 없다.
-
-### `make validate-universe` (with network fetch)
-
-```
-2026-04-29 23:28:01 KST
-─────────────────────────────────────────────────────
-  universe.us_sp500           100%   ≥95%   ✅ PASS
-  universe.kr_kospi200         99%   ≥95%   ✅ PASS
-  data.prices                  99%   ≥95%   ✅ PASS
-  data.fundamentals            99%   ≥80%   ✅ PASS
-  data.analyst_ratings         97%   ≥70%   ✅ PASS
-  data.insider_trades          97%   ≥50%   ✅ PASS
-  data.superinvestors          97%   ≥80%   ✅ PASS
-  Result: 7/7 PASS → exit 0
-─────────────────────────────────────────────────────
-real 1.49s
-```
-
-fetch 를 포함한 7개 check 가 전부 PASS 했다. Wikipedia 와 FDR live API 는 정상이었다.
-
-### `make universe-sync-us` (dry-run)
-
-```
-US S&P 500 (current coverage: 100.0%)
-  + 추가될 종목 (0):
-  - 제거될 종목 (40): ANSS, ARKK, ARM, DKNG, DUOL, HES, HIMS, IONQ, IPG, IWM ... 외 30개
-  ⚠️  manual ETF 보호: removed 40건 무시 (--allow-removal 로 명시적 허용)
-```
-
-40개 removal candidate 는 모두 manual ETF 또는 S&P 500 밖의 universe 항목(보유 종목과 ARK 등 watchlist 포함)이다. 보호 정책이 동작해 실제 적용 시 manual ETF 손실은 없다.
-
-### `make universe-sync-kr` (dry-run)
-
-```
-KR KOSPI 200 (current coverage: 99.0%)
-  + 추가될 종목 (2): 077970.KS, 229640.KS
-  - 제거될 종목 (5): 000080.KS, 003540.KS, 010620.KS, 067160.KS, 073240.KS
-  ⚠️  manual ETF 보호: removed 5건 무시
-  ℹ️  dry-run — 실제 변경 없음 (총 7건)
-```
-
-2 add (KOSPI 200 신규 편입), 5 remove (편출) 이다. KR universe drift 는 정상 범위다.
-
-### Mac mini scheduler heartbeat (running smoke proxy)
-
-```
-$ ls -la data/logs/scheduler.log
-.rw-r--r--@ 40k user 29 Apr 23:11
-
-$ tail -3 data/logs/scheduler.log
-2026-04-29 23:10:59 ark WARNING ARK CSV 다운로드 실패: 404 Client Error
-2026-04-29 23:10:59 ark WARNING 모든 ARK 소스 실패 (CSV + yfinance)
-2026-04-29 23:11:02 db_maintenance WARNING 테이블 strategy_memory 조회 실패 (미존재 가능)
-```
-
-ARK CSV 404 는 반복적으로 발생한다(ark-funds.com 의 endpoint 변경이 잦고 yfinance fallback 이 동작한다). `strategy_memory` 경고는 테이블 미존재가 아니었다. 보존 정책이 없는 컬럼을 가리켜 주간 job 이 한 번도 정리하지 못한 것이다. `strategy_memory` 는 append-only 라 #1786 에서 정책을 걷어냈다. Critical failure 는 없었고, RotatingFileHandler (PR #498) 와 yfinance WARNING (PR #501) 적용 후 log volume 도 정상이다.
-
-### Verdict
-
-- **Negative path**: 3/3 PASS. actionable error 계약을 유지한다.
-- **Coverage**: 7/7 PASS (network) / 5/5 PASS (cache). 2026-04-15 baseline 대비 회귀가 없다.
-- **Live scheduler**: Mac mini 24/7 receiver 는 안정적이다. log 는 정상이고 critical 은 없다.
-- **Drift**: us_sp500 40 removals, kr_kospi200 2 add / 5 remove 를 dry-run 으로 확인했다. 당시 다음 weekly cron 에서 manual ETF 보호가 작동할 예정이었다.
-
-**Phase 5 QA close**: TODO Tier 2 P1 #1 을 충족했다. 다음 점검은 분기별 또는 dependency 변동 시에 한다.
+분기마다, 또는 의존성이 바뀔 때 다시 점검한다.
