@@ -164,7 +164,14 @@ def parse_10k(ticker: str) -> dict | None:
         return None
 
     # 지난 회계연도의 수정 공시가 더 늦게 나올 수 있어 제출일보다 회계기간이 먼저다
-    for filing in sorted(filings, key=lambda f: (f.report_date or "", str(f.filing_date)), reverse=True):
+    latest = max(f.report_date or "" for f in filings)
+    # 회계기간이 빈 공시가 최신 기말 뒤에 제출됐으면 더 새로운 연도일 수 있다 (기말 전 제출이면 지난 연도다)
+    if any(not f.report_date and str(f.filing_date) > latest for f in filings):
+        raise LookupError("회계기간이 없는 10-K 가 있어 최신 회계연도를 확정할 수 없음")
+
+    # 최신 회계연도에서 읽지 못하면 실패다 — 전년도 수치로 대신하지 않는다
+    candidates = [f for f in filings if f.report_date == latest]
+    for filing in sorted(candidates, key=lambda f: str(f.filing_date), reverse=True):
         financials = filing.obj().financials if filing.is_xbrl else None
         if _has_statements(financials):
             return {
@@ -173,8 +180,6 @@ def parse_10k(ticker: str) -> dict | None:
                 "form": "10-K",
                 **_extract_figures(financials, str(filing.period_of_report), ticker),
             }
-        if not filing.form.endswith("/A"):
-            break  # 원본에는 제표가 있어야 한다 — 없는 것이 아니라 읽지 못한 것이라 전년도로 넘어가지 않는다
     raise LookupError("10-K 는 있으나 읽을 수 있는 재무제표 수치가 없음")
 
 

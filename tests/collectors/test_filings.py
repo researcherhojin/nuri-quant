@@ -254,6 +254,34 @@ class TestFilingSelection:
         with pytest.raises(LookupError, match="재무제표"):
             _parse(_amendment(), _amendment(filed="2026-03-02"))
 
+    def test_year_with_only_amendments_does_not_fall_back_to_an_older_year(self):
+        """최신 회계연도에 원본 없이 제표 없는 수정 공시만 있으면 전년도 수치로 대신하지 않고 실패한다."""
+        older = _original(700.0, income_periods=(PRIOR_FY,), period="2024-12-31", filed="2025-02-15")
+        with pytest.raises(LookupError, match="재무제표"):
+            _parse(_amendment(), _amendment(filed="2026-03-02"), older)
+
+    @pytest.mark.parametrize("undated", [None, ""])
+    @pytest.mark.parametrize("make", [_amendment, _original], ids=["amendment_without_statements", "original"])
+    def test_newer_filing_without_report_date_does_not_fall_back_to_an_older_year(self, make, undated):
+        """회계기간이 빈 새 공시는 더 최신 연도일 수 있다. 조용히 건너뛰면 전년도 수치가 최신으로 나간다."""
+        older = _original(700.0, income_periods=(PRIOR_FY,), period="2024-12-31", filed="2025-02-15")
+        with pytest.raises(LookupError, match="회계연도"):
+            _parse(make(period=undated), older)
+
+    @pytest.mark.parametrize("undated", [None, ""])
+    def test_no_report_date_at_all_is_a_failure(self, undated):
+        with pytest.raises(LookupError, match="회계연도"):
+            _parse(_amendment(period=undated), _original(period=undated))
+
+    def test_filing_without_report_date_before_the_latest_year_end_is_ignored(self):
+        undated = _original(700.0, period=None, filed="2025-02-15")
+        assert (_parse(_original(), undated) or {})["revenue"] == 1000.0
+
+    def test_earlier_amendment_of_the_same_year_is_used_before_the_original(self):
+        restated = _amendment(filed="2026-03-02", income=[row("us-gaap_Revenues", 900.0)])
+        result = _parse(_amendment(), restated, _original()) or {}
+        assert (result["filing_date"], result["revenue"]) == ("2026-03-02", 900.0)
+
     def test_batch_reports_failure_apart_from_missing_and_continues(self, caplog):
         from nuri.collectors.filings import collect_filings
 
