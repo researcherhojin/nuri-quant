@@ -67,6 +67,8 @@ When a query fails, the previous records are kept and marked as failed. Past com
 - The list scrolls inside the card and is reachable by keyboard. The number of visible rows depends on the screen height.
 - Korean stocks and ETFs (`.KS`, `.KQ`) use the name from the API first. Without a name they show the ticker; US holdings keep the ticker.
 - The aggregation key is the ticker, so different holdings with the same name are not merged. The detail dialog shows the name and the ticker together.
+- In the by-account view, holdings and cash are grouped by account ID and shown under the account label. Accounts that share a label stay separate.
+- `/portfolio` shows cash as its own line on each account card, in the original currency, and includes accounts that hold only cash. Cash is not a holding: it is left out of the holding count and has no link, edit or delete control. That page has no total or weights, so the `/` total and weights, which include cash, remain the reference.
 - The valuation-basis dialog shows the range of price as-of dates across holdings. It shows the current holdings, not real-time quotes or the target allocation.
 
 ## Data refresh jobs

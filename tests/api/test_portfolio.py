@@ -38,6 +38,46 @@ class TestPortfolio:
         assert "total_cash_usd" in cash
         assert isinstance(cash["accounts"], list)
 
+    def test_holdings_and_cash_share_the_account_id(self, client, tmp_path, monkeypatch):
+        """보유와 예수금이 같은 계좌 ID·라벨을 실어야 화면이 한 계좌로 묶는다.
+
+        예전에는 보유가 ID, 예수금이 라벨만 실어 둘이 다르면 한 계좌가 둘로 갈라졌다.
+        """
+        import nuri.api.routes.dashboard as dash_mod
+
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "portfolio.yaml").write_text(
+            "accounts:\n  sample:\n    label: Brokerage Alpha\n    cash_usd: 500.0\n"
+            "  1:\n    label: Brokerage Beta\n    cash_usd: 100.0\n",
+            encoding="utf-8",
+        )
+        fake_file = tmp_path / "l1" / "l2" / "l3" / "dashboard.py"
+        monkeypatch.setattr(dash_mod, "__file__", str(fake_file))
+        upsert_portfolio(
+            [
+                {
+                    "account": account,
+                    "ticker": "AAPL",
+                    "quantity": 1,
+                    "avg_price": 100.0,
+                    "currency": "USD",
+                    "sector": "Tech",
+                }
+                for account in ("sample", "demo", "1")
+            ]
+        )
+
+        data = client.get("/api/portfolio").json()
+
+        labels = {h["account"]: h["account_label"] for h in data["holdings"]}
+        # 라벨이 없는 계좌는 ID 를 그대로 쓴다
+        assert labels == {"sample": "Brokerage Alpha", "demo": "demo", "1": "Brokerage Beta"}
+        assert [(c["account_id"], c["account"]) for c in data["cash"]["accounts"]] == [
+            ("sample", "Brokerage Alpha"),
+            ("1", "Brokerage Beta"),
+        ]
+
     def test_portfolio_holdings_have_history_fields(self, client):
         """#214: 각 holding에 previous_close + sparkline_30d 필드가 있어야 함."""
         client.post(

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, within } from "@testing-library/react";
 import PortfolioPage from "@/app/portfolio/page";
+import { PORTFOLIO } from "@/lib/strings";
 
 // next/link stub
 vi.mock("next/link", () => ({
@@ -77,6 +78,53 @@ describe("PortfolioPage", () => {
     // 계좌별 그룹핑 확인
     expect(screen.getByText("test")).toBeInTheDocument();
     expect(screen.getByText("sample")).toBeInTheDocument();
+  });
+
+  it("shows cash in the matching account card, and a card for an account with cash only", async () => {
+    global.fetch = mockFetch({ holdings: { holdings: [{ ...mockHoldings[0], account_label: "Brokerage Alpha" }], count: 1, cash: { total_cash_usd: 1600, accounts: [
+      { account_id: "test", account: "Brokerage Alpha", cash_usd: 100.5, cash_krw: 1400000, total_usd: 1100.5 },
+      { account_id: "empty_account", account: "Brokerage Beta", cash_usd: 0, cash_krw: 700000, total_usd: null },
+    ] } } });
+    render(<PortfolioPage />);
+    const held = await screen.findByRole("group", { name: "test" });
+    expect(within(held).getByText("TSLA")).toBeInTheDocument();
+    expect(within(held).getByText("Brokerage Alpha")).toBeInTheDocument();
+    expect(within(held).getByText("$100.50 · ₩1,400,000")).toBeInTheDocument();
+
+    const cashOnly = screen.getByRole("group", { name: "empty_account" });
+    expect(within(cashOnly).getByText("Brokerage Beta")).toBeInTheDocument();
+    expect(within(cashOnly).getByText("₩700,000")).toBeInTheDocument();
+    expect(within(cashOnly).getByText("0 holdings")).toBeInTheDocument();
+    // 예수금은 종목이 아니다 — 종목 표·링크·수정·삭제가 없다
+    expect(within(cashOnly).queryByRole("table")).toBeNull();
+    expect(within(cashOnly).queryByRole("link")).toBeNull();
+    expect(within(cashOnly).queryByRole("button")).toBeNull();
+    expect(screen.getByText(PORTFOLIO.CASH_NOTE)).toBeInTheDocument();
+    expect(screen.queryByText(/Start by adding your portfolio/)).toBeNull();
+  });
+
+  it("matches cash by name when an older API response has no account_id", async () => {
+    global.fetch = mockFetch({ holdings: { holdings: [mockHoldings[0]], count: 1, cash: { total_cash_usd: 100, accounts: [{ account: "test", cash_usd: 100, cash_krw: 0, total_usd: 100 }] } } });
+    render(<PortfolioPage />);
+    const card = await screen.findByRole("group", { name: "test" });
+    expect(within(card).getByText("TSLA")).toBeInTheDocument();
+    expect(within(card).getByText("$100.00")).toBeInTheDocument();
+    expect(screen.getAllByRole("group")).toHaveLength(1);
+  });
+
+  it("keeps holdings visible when the cash part is malformed", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    global.fetch = mockFetch({ holdings: { holdings: [mockHoldings[0]], count: 1, cash: { accounts: [null] } } });
+    render(<PortfolioPage />);
+    expect(await screen.findByText("TSLA")).toBeInTheDocument();
+    expect(screen.queryByText(PORTFOLIO.CASH)).toBeNull();
+    expect(warn).toHaveBeenCalledWith("[portfolio] cash unavailable (schema)");
+  });
+
+  it("shows a cash-only account whose id matches an Object property", async () => {
+    global.fetch = mockFetch({ holdings: { holdings: [], count: 0, cash: { accounts: [{ account_id: "constructor", account: "Brokerage Alpha", cash_usd: 10, cash_krw: 0 }] } } });
+    render(<PortfolioPage />);
+    expect(within(await screen.findByRole("group", { name: "constructor" })).getByText("$10.00")).toBeInTheDocument();
   });
 
   it("shows onboarding guide when no holdings", async () => {

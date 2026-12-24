@@ -25,11 +25,20 @@ export function summarizePortfolio(portfolio: Portfolio, exchangeRate: number | 
 
     // 합산 키는 티커로 유지한다. 이름이 같은 다른 종목을 합치지 않는다.
     if (group === "ticker" && /\.(KS|KQ)$/.test(holding.ticker) && holding.name?.trim()) names.set(holding.ticker, holding.name.trim());
+
+    // 계좌도 ID 로 합산하고 라벨은 표시에만 쓴다. 라벨이 같은 다른 계좌를 합치지 않는다.
+    if (group === "account" && holding.account_label) names.set(holding.account, holding.account_label);
     add(label, value);
   }
 
-  if (group === "account") portfolio.cash.accounts.forEach(item => add(item.account, item.total_usd));
-  else add(COPY.PORTFOLIO.CASH, portfolio.cash.total_cash_usd);
+  if (group === "account") {
+    for (const item of portfolio.cash.accounts) {
+      // account_id 가 없는 예전 응답은 표시 이름으로 묶는다
+      const key = item.account_id ?? item.account;
+      names.set(key, item.account);
+      add(key, item.total_usd);
+    }
+  } else add(COPY.PORTFOLIO.CASH, portfolio.cash.total_cash_usd);
 
   if (portfolio.cash.total_cash_usd == null) incomplete = true;
   const sum = [...values.values()].reduce((a, b) => a + b, 0);

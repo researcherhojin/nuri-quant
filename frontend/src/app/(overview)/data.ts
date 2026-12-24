@@ -83,8 +83,8 @@ export type Actions = z.infer<typeof actionsSchema>;
 export type Dashboard = z.infer<typeof dashboardSchema>;
 
 export const portfolioSchema = z.object({
-  holdings: z.array(z.object({ ticker: z.string(), name: z.string().nullable().optional(), account: z.string(), sector: z.string().nullable(), currency: z.string(), quantity: z.number(), latest_price: number, price_date: z.string().nullable() })),
-  cash: z.object({ total_cash_usd: number, accounts: z.array(z.object({ account: z.string(), total_usd: number })) }),
+  holdings: z.array(z.object({ ticker: z.string(), name: z.string().nullable().optional(), account: z.string(), account_label: z.string().optional(), sector: z.string().nullable(), currency: z.string(), quantity: z.number(), latest_price: number, price_date: z.string().nullable() })),
+  cash: z.object({ total_cash_usd: number, accounts: z.array(z.object({ account_id: z.string().optional(), account: z.string(), total_usd: number })) }),
 });
 
 export type Portfolio = z.infer<typeof portfolioSchema>;

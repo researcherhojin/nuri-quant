@@ -172,6 +172,17 @@ class TestCashBalances:
         assert result["total_cash_usd"] == 2500.0
         assert len(result["accounts"]) == 2
 
+    def test_cash_account_id_is_a_string_for_numeric_yaml_keys(self, tmp_path, monkeypatch):
+        """YAML 의 숫자 계좌 키도 문자열 ID 로 낸다 — DB 의 account 와 화면 스키마가 문자열이다."""
+        import nuri.api.routes.dashboard as dash_mod
+
+        config_dir = tmp_path / "config"
+        config_dir.mkdir()
+        (config_dir / "portfolio.yaml").write_text("accounts:\n  1:\n    cash_usd: 500.0\n", encoding="utf-8")
+        monkeypatch.setattr(dash_mod, "__file__", str(tmp_path / "l1" / "l2" / "l3" / "dashboard.py"))
+
+        assert dash_mod._get_cash_balances(exchange_rate=1400)["accounts"][0]["account_id"] == "1"
+
     def test_get_cash_balances_skips_non_dict_entries(self, tmp_path, monkeypatch):
         """malformed yaml — accounts 아래에 dict가 아닌 값이 있으면 건너뜀 (방어적 guard).
 
@@ -230,8 +241,20 @@ class TestCashBalances:
 
         assert dash_mod._get_cash_balances(exchange_rate=None) == {
             "accounts": [
-                {"account": "Brokerage Alpha", "cash_usd": 0.0, "cash_krw": 140000.0, "total_usd": None},
-                {"account": "Brokerage Beta", "cash_usd": 500.0, "cash_krw": 0.0, "total_usd": 500.0},
+                {
+                    "account_id": "acct_krw",
+                    "account": "Brokerage Alpha",
+                    "cash_usd": 0.0,
+                    "cash_krw": 140000.0,
+                    "total_usd": None,
+                },
+                {
+                    "account_id": "acct_usd",
+                    "account": "Brokerage Beta",
+                    "cash_usd": 500.0,
+                    "cash_krw": 0.0,
+                    "total_usd": 500.0,
+                },
             ],
             "total_cash_usd": None,
         }
