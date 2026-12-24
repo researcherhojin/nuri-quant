@@ -7,7 +7,9 @@
  *  2. 컨테이너 캡 — 본문 콘텐츠 폭은 1600px 을 넘지 않는다 (울트라와이드에서
  *     카드가 ~700px 로 늘어나던 2026-08-25 실측 결함의 재발 방지).
  *
- * CI 게이트에 배선돼 있지 않으므로(#1118) UI PR 마다 수동 실행이 의무다 — PLAN §2.3.
+ * CI 의 `Frontend E2E` job(main-ci-cd.yml `frontend-e2e`, #1234)이 프론트·백엔드 변경 시 실행한다.
+ * 다만 required check 가 아니라 실패해도 머지를 막지 않고 스크린샷 검토도 자동화돼 있지 않으므로,
+ * UI PR 마다 4-뷰포트 스윕 실행 + 스크린샷 확인이 의무다 — PLAN §2.3.
  */
 import { test, expect } from "@playwright/test";
 
