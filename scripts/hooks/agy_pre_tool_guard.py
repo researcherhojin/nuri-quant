@@ -109,6 +109,17 @@ def evaluate_hook(payload: dict[str, Any], repo_root: Path = _REPO_ROOT) -> dict
     if name in _FILE_TOOLS:
         path_key, content_key = _FILE_TOOLS[name]
         is_read = name in _READ_TOOLS
+        # 여러 곳을 한 번에 고칠 때는 Replacement 대신 Edits: [{Target, Replacement}, ...] 로 온다 (#2301).
+        # null 은 없는 것과 같다. 형식 오류는 경로와 무관하게 막으므로 아래의 어떤 allow 보다 먼저 본다.
+        # 훅은 시스템 python3 (3.9 일 수 있다) 로 돈다 — isinstance 에 `str | None` 을 쓰면 TypeError 다.
+        edits = args.get("Edits") if name == "edit_file" else None
+        if edits is not None and (
+            not isinstance(edits, list)
+            or not all(
+                isinstance(edit, dict) and isinstance(edit.get("Replacement"), (str, type(None))) for edit in edits
+            )
+        ):
+            return _deny("Malformed edit_file Edits; tool call blocked.")
         raw_path = str(args.get(path_key) or "")
         if not raw_path:
             return _allow()
@@ -117,11 +128,7 @@ def evaluate_hook(payload: dict[str, Any], repo_root: Path = _REPO_ROOT) -> dict
         target = repo_root / raw_path
         requested = Path(os.path.abspath(target))
         resolved = target.resolve()
-        if (
-            not is_read
-            and requested == resolved == repo_root / ".env.new"
-            and _is_gitignored(resolved, repo_root)
-        ):
+        if not is_read and requested == resolved == repo_root / ".env.new" and _is_gitignored(resolved, repo_root):
             return _allow()
 
         for path in (requested, resolved):
@@ -135,6 +142,8 @@ def evaluate_hook(payload: dict[str, Any], repo_root: Path = _REPO_ROOT) -> dict
 
         if name == "multi_replace_file_content":
             content = "\n".join(chunk.get("ReplacementContent", "") for chunk in args.get("ReplacementChunks", []))
+        elif edits is not None:
+            content = "\n".join([str(args.get(content_key) or ""), *(edit.get("Replacement") or "" for edit in edits)])
         else:
             content = str(args.get(content_key) or "")
         if not content:
