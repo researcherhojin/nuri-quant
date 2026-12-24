@@ -455,6 +455,40 @@ class TestFrozenUniverse:
     def test_build_panel_empty_db(self, db_path):
         assert _build_us_panel(db_path=db_path).empty
 
+    def test_build_panel_excludes_kr_only_dates(self, db_path):
+        from nuri.core.db import get_db
+
+        with get_db(db_path) as conn:
+            conn.executemany(
+                "INSERT INTO prices (ticker, date, close) VALUES (?, ?, ?)",
+                [
+                    (ticker, date, 100.0)
+                    for date, tickers in (
+                        ("2024-01-02", ("AAA",)),
+                        ("2024-01-03", ("000001.KS", "000002.KQ")),
+                        ("2024-01-04", ("000001.KS", "000002.KQ", "KOSPI", "KOSDAQ")),
+                        ("2024-01-05", ("KOSPI", "KOSDAQ")),
+                        ("2024-01-08", ("AAA", "KOSPI")),
+                    )
+                    for ticker in tickers
+                ],
+            )
+
+        panel = _build_us_panel(db_path=db_path)
+        assert panel.index.tolist() == [pd.Timestamp("2024-01-02"), pd.Timestamp("2024-01-08")]
+
+    def test_build_panel_excludes_configured_tickers(self, db_path):
+        from nuri.core.db import get_db
+
+        with get_db(db_path) as conn:
+            conn.executemany(
+                "INSERT INTO prices (ticker, date, close) VALUES (?, ?, ?)",
+                [(ticker, "2024-01-02", 100.0) for ticker in ("AAA", "KOSPI", "KOSDAQ", "GC=F", "TESTAA")],
+            )
+
+        panel = _build_us_panel(db_path=db_path)
+        assert panel.columns.tolist() == ["AAA"]
+
 
 # ── persist + CLI (단일 검증 경로 — #702 엔진 폐기 대체) ────────
 
