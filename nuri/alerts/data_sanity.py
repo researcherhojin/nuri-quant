@@ -10,8 +10,11 @@
 
 검사는 둘뿐이고, 둘 다 "진짜 폭락"과 "깨진 피드"를 혼동하지 않는 것만 고른다:
 
-1. **물리적으로 불가능한 OHLC** — close 가 [low, high] 밖, low > high, 음수 가격.
+1. **물리적으로 불가능한 OHLC** — close 가 [low, high] 밖, low > high, 음수·무한대 가격.
    시장이 아무리 험해도 이런 행은 나오지 않는다. 오탐이 원리적으로 없다.
+   판단을 좌우하는 시리즈(`scoped_tickers`)는 최근 봉을 이 조건 전부로 보고, `prices`
+   전 종목·전체 이력은 `upsert_prices` 가 거부하는 조건(close ≤ 0, O/H/L 음수,
+   high < low, 무한대)만 본다 — O/H/L 0 과 반올림 수준의 close 이탈은 정상 공급자도 준다.
 2. **짝 프록시 대비 괴리** — 같은 시장을 다른 경로로 재는 시리즈와 같은 날 수익률이
    임계 이상 벌어지면 경고. 진짜 폭락이면 프록시도 같이 빠지므로 조용하다.
 
@@ -27,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 from datetime import date as dt_date
 from pathlib import Path
 from typing import Any, Optional
@@ -79,13 +83,48 @@ def check_impossible_ohlc(ticker: str, bars: int, db_path: Optional[Path] = None
     bad: list[str] = []
     for r in rows:
         o, h, low, c = r["open"], r["high"], r["low"], r["close"]
-        if any(v is not None and v <= 0 for v in (o, h, low, c)):
+        if any(v is not None and math.isinf(v) for v in (o, h, low, c)):
+            bad.append(f"{r['date']} 무한대 가격")
+        elif c is not None and c > 0 and not (o or h or low):
+            continue  # 종가만 있는 행(KIS 해외 현재가) — O/H/L 0 은 값 없음이다
+        elif any(v is not None and v <= 0 for v in (o, h, low, c)):
             bad.append(f"{r['date']} 0 이하 가격")
         elif h is not None and low is not None and h < low:
             bad.append(f"{r['date']} high < low")
         elif c is not None and h is not None and low is not None and not (low <= c <= h):
             bad.append(f"{r['date']} close 가 [low, high] 밖")
     return bad
+
+
+def check_impossible_history(db_path: Optional[Path] = None) -> dict[str, str]:
+    """전 종목·전체 이력에서 불가능한 행이 있는 종목 → 요약 문구 (종목당 1건).
+
+    조건은 `core/db/market_data.py::_impossible_price_mask` 와 같다. 큰 일간 변동은 보지 않는다.
+    """
+    rows = query(
+        """SELECT ticker, COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last,
+                  SUM(close <= 0) AS bad_close,
+                  SUM(open < 0 OR high < 0 OR low < 0) AS bad_ohl,
+                  SUM(high >= 0 AND high < low) AS inverted,
+                  SUM(ABS(open) = 9e999 OR ABS(high) = 9e999 OR ABS(low) = 9e999
+                      OR ABS(close) = 9e999) AS infinite  -- 9e999 는 REAL 범위를 넘어 Inf 로 읽힌다
+             FROM prices
+            WHERE close <= 0 OR open < 0 OR high < 0 OR low < 0 OR high < low
+               OR ABS(open) = 9e999 OR ABS(high) = 9e999 OR ABS(low) = 9e999 OR ABS(close) = 9e999
+            GROUP BY ticker ORDER BY ticker""",
+        db_path=db_path,
+    )
+    out: dict[str, str] = {}
+    for r in rows:
+        labels = (
+            ("bad_close", "close 0 이하"),
+            ("bad_ohl", "O/H/L 음수"),
+            ("inverted", "high < low"),
+            ("infinite", "무한대"),
+        )
+        reasons = ", ".join(f"{label} {r[key]}행" for key, label in labels if r[key])
+        out[str(r["ticker"])] = f"전체 이력 {r['n']}행 ({r['first']}~{r['last']}): {reasons}"
+    return out
 
 
 def check_proxy_divergence(
@@ -148,7 +187,7 @@ def check_proxy_divergence(
 
 
 def scan(db_path: Optional[Path] = None) -> list[dict[str, Any]]:
-    """대상 시리즈 전수 점검 → 발견 목록."""
+    """대상 시리즈 점검 + 전 종목 이력의 불가능한 행 → 발견 목록."""
     cfg = _config()
     if not cfg.get("enabled", True):
         return []
@@ -165,6 +204,12 @@ def scan(db_path: Optional[Path] = None) -> list[dict[str, Any]]:
             if msg:
                 kind = "proxy_unavailable" if "불가" in msg else "proxy_divergence"
                 findings.append({"ticker": ticker, "kind": kind, "detail": msg})
+
+    # 최근 봉에서 이미 잡힌 종목은 건너뛴다 — dedupe_key 가 같아 카드가 겹친다
+    reported = {f["ticker"] for f in findings if f["kind"] == "impossible_ohlc"}
+    for ticker, msg in check_impossible_history(db_path=db_path).items():
+        if ticker not in reported:
+            findings.append({"ticker": ticker, "kind": "impossible_ohlc", "detail": msg})
     return findings
 
 
@@ -234,7 +279,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
 
     findings = scan()
-    print(f"검사 대상: {', '.join(scoped_tickers())}")
+    print(f"검사 대상: {', '.join(scoped_tickers())} + 전 종목 이력의 불가능한 행")
     if not findings:
         print("이상 없음")
         return 0

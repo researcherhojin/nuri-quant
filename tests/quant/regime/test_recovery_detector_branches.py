@@ -9,7 +9,7 @@ from __future__ import annotations
 import pandas as pd
 import pytest
 
-from nuri.core.db import init_db, upsert_macro, upsert_prices
+from nuri.core.db import get_db, init_db, upsert_macro
 from nuri.quant.regime.recovery_detector import (
     REPAIR_PERSIST_DAYS,
     detect_prior_stress,
@@ -42,7 +42,9 @@ def _seed_spy(db_path, dates: list[str], closes: list[float]) -> None:
             "adj_close": closes,
         }
     )
-    upsert_prices(df, db_path)
+    # 0 원 종가는 upsert_prices 가 거부한다 — 이미 저장된 손상 행을 재현하려고 SQL 로 직접 넣는다
+    with get_db(db_path) as conn:
+        df.to_sql("prices", conn, if_exists="append", index=False)
 
 
 def _seed_spy_null_closes(db_path, dates: list[str]) -> None:
@@ -52,8 +54,6 @@ def _seed_spy_null_closes(db_path, dates: list[str]) -> None:
     넘기면 행이 아예 안 생겨 `len(spy_df) >= N` 바깥 분기에서 끝나고, 아래 두 테스트가 이름과 다른
     분기를 밟으며 초록이었다 (Codecov 가 115→123 · 159→163 을 미커버로 보고한 이유).
     """
-    from nuri.core.db import get_db
-
     with get_db(db_path) as conn:
         conn.executemany(
             "INSERT INTO prices (ticker, date, open, high, low, close, volume, adj_close) "

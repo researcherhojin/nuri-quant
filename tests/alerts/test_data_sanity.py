@@ -13,8 +13,9 @@ import pandas as pd
 import pytest
 
 from nuri.alerts import data_sanity as ds
-from nuri.core.db import init_db, upsert_prices
+from nuri.core.db import get_db, init_db, upsert_prices
 
+INF = float("inf")
 CFG = {"lookback_bars": 20, "divergence_1d_pp": 8.0, "divergence_3d_pp": 12.0, "proxy_max_lag_days": 5}
 
 
@@ -26,21 +27,16 @@ def db_path(tmp_path):
 
 
 def _seed(path, ticker, bars):
-    """bars = [(date, open, high, low, close), ...]"""
-    rows = [
-        {
-            "ticker": ticker,
-            "date": d,
-            "open": o,
-            "high": h,
-            "low": lo,
-            "close": c,
-            "volume": 1_000_000,
-            "adj_close": c,
-        }
-        for d, o, h, lo, c in bars
-    ]
-    upsert_prices(pd.DataFrame(rows), path)
+    """bars = [(date, open, high, low, close), ...]
+
+    SQL 로 직접 넣는다 — `upsert_prices` 는 불가능한 행을 거부하므로 이미 저장된 손상을 재현할 수 없다.
+    """
+    with get_db(path) as conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO prices (ticker, date, open, high, low, close, volume, adj_close)"
+            " VALUES (?, ?, ?, ?, ?, ?, 1000000, ?)",
+            [(ticker, d, o, h, lo, c, c) for d, o, h, lo, c in bars],
+        )
 
 
 def _series(ticker, closes, start_day=1):
@@ -68,6 +64,30 @@ def test_zero_price_is_flagged(db_path):
     _seed(db_path, "TST_ZERO", [("2026-07-31", 0, 0, 0, 0)])
 
     assert ds.check_impossible_ohlc("TST_ZERO", 20, db_path=db_path) == ["2026-07-31 0 이하 가격"]
+
+
+def test_quote_without_ohl_is_not_flagged(db_path):
+    """KIS 해외 현재가는 종가만 준다 — O/H/L 이 모두 0 이고 종가가 양수면 값 없음이지 손상이 아니다."""
+    _seed(db_path, "TST_KIS", [("2026-07-31", 0, 0, 0, 100)])
+
+    assert ds.check_impossible_ohlc("TST_KIS", 20, db_path=db_path) == []
+
+
+@pytest.mark.parametrize(
+    ("bar", "reason"),
+    [
+        ((0, 0, 0, -1), "0 이하 가격"),
+        ((100, 0, 95, 100), "0 이하 가격"),
+        ((0, 105, 95, 100), "0 이하 가격"),
+        ((100, INF, 95, 100), "무한대 가격"),
+        ((100, 105, 95, INF), "무한대 가격"),
+        ((100, 105, 95, -INF), "무한대 가격"),
+    ],
+)
+def test_partial_zero_and_infinite_bars_are_flagged(db_path, bar, reason):
+    _seed(db_path, "TST_BAD", [("2026-07-31", *bar)])
+
+    assert ds.check_impossible_ohlc("TST_BAD", 20, db_path=db_path) == [f"2026-07-31 {reason}"]
 
 
 def test_healthy_bars_are_silent(db_path):
@@ -112,6 +132,76 @@ def test_null_ohlc_does_not_crash(db_path):
     )
 
     assert ds.check_impossible_ohlc("TST_NULL", 20, db_path=db_path) == []
+
+
+# ── 전 종목·전체 이력 ───────────────────────────────────────────────────
+
+
+@pytest.fixture
+def one_scoped(monkeypatch):
+    monkeypatch.setattr(ds, "scoped_tickers", lambda: ["TST_CORE"])
+    monkeypatch.setattr(ds, "_config", lambda: {"enabled": True, "lookback_bars": 2, "proxies": {}})
+
+
+@pytest.mark.parametrize(
+    ("bar", "reason"),
+    [
+        ((10, 11, 9, -1), "close 0 이하 1행"),
+        ((0, 0, 0, 0), "close 0 이하 1행"),
+        ((-1, 11, 9, 10), "O/H/L 음수 1행"),
+        ((10, -1, 9, 10), "O/H/L 음수 1행"),
+        ((10, 11, -1, 10), "O/H/L 음수 1행"),
+        ((10, 9, 11, 10), "high < low 1행"),
+        ((10, 0, 9, 10), "high < low 1행"),
+        ((INF, 11, 9, 10), "무한대 1행"),
+        ((10, INF, 9, 10), "무한대 1행"),
+        ((10, 11, 9, INF), "무한대 1행"),
+        ((10, 11, -INF, 10), "O/H/L 음수 1행, 무한대 1행"),
+    ],
+)
+def test_old_corruption_outside_the_scope_is_found(db_path, one_scoped, bar, reason):
+    """벤치마크가 아닌 종목의, 최근 봉 창보다 오래된 손상도 잡는다."""
+    _seed(db_path, "TST_OTHER", [("2020-01-02", *bar), *_series("TST_OTHER", [10, 10, 10])])
+
+    (finding,) = ds.scan(db_path=db_path)
+
+    assert (finding["ticker"], finding["kind"]) == ("TST_OTHER", "impossible_ohlc")
+    assert finding["detail"] == f"전체 이력 1행 (2020-01-02~2020-01-02): {reason}"
+
+
+def test_history_scan_ignores_incomplete_bars_and_large_moves(db_path, one_scoped):
+    """O/H/L 0(KIS 현재가)·NULL·반올림 이탈·급등은 손상이 아니다."""
+    _seed(
+        db_path,
+        "TST_OTHER",
+        [
+            ("2020-01-02", 0, 0, 0, 10),
+            ("2020-01-03", 0, 11, 9, 10),
+            ("2020-01-06", None, None, None, 10),
+            ("2020-01-07", 10, 9.98, 9, 10),
+            ("2020-01-08", 30, 30, 30, 30),
+        ],
+    )
+
+    assert ds.scan(db_path=db_path) == []
+
+
+def test_history_scan_reports_each_ticker_once(db_path, one_scoped):
+    """여러 행이어도 종목당 1건이고, 최근 봉에서 이미 잡힌 종목은 다시 세지 않는다."""
+    _seed(db_path, "TST_CORE", [("2020-01-02", 1, 1, 1, -1), *_series("TST_CORE", [10]), ("2026-07-31", 10, 9, 11, 10)])
+    _seed(db_path, "TST_OTHER", [("2020-01-02", 1, 1, 1, -1), ("2020-01-03", -1, -1, -2, -1)])
+
+    findings = ds.scan(db_path=db_path)
+
+    assert [f["ticker"] for f in findings] == ["TST_CORE", "TST_OTHER"]
+    assert findings[0]["detail"] == "2026-07-31 high < low"
+    assert findings[1]["detail"] == "전체 이력 2행 (2020-01-02~2020-01-03): close 0 이하 2행, O/H/L 음수 1행"
+
+
+def test_history_scan_reaches_scoped_tickers_older_than_the_window(db_path, one_scoped):
+    _seed(db_path, "TST_CORE", [("2020-01-02", 1, 1, 1, -1), *_series("TST_CORE", [10, 10, 10])])
+
+    assert [f["ticker"] for f in ds.scan(db_path=db_path)] == ["TST_CORE"]
 
 
 # ── 프록시 괴리 ─────────────────────────────────────────────────────────

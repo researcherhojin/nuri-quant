@@ -236,6 +236,23 @@ class TestPanelFilter:
         assert "NOVOL" not in close.columns
         assert {"FULL", "FULL2"} <= set(close.columns)
 
+    @pytest.mark.parametrize("bad", [-3.0, 0.0, np.inf])
+    def test_non_positive_close_is_refused(self, db_path, bad):
+        dates = pd.date_range("2024-01-01", periods=10, freq="B")
+        rows = [(t, d.strftime("%Y-%m-%d"), 100.0 + i, 1e6) for t in ("AAA", "BBB") for i, d in enumerate(dates)]
+        rows[3] = ("AAA", rows[3][1], bad, 1e6)
+        self._seed(db_path, rows)
+        with pytest.raises(ValueError, match=r"non-positive or infinite prices.*AAA \(1 dates\)"):
+            _build_panels(SMALL_CFG, db_path=db_path)
+
+    def test_non_positive_close_in_an_excluded_ticker_is_ignored(self, db_path):
+        dates = pd.date_range("2024-01-01", periods=10, freq="B")
+        rows = [(t, d.strftime("%Y-%m-%d"), 100.0 + i, 1e6) for t in ("AAA", "BBB") for i, d in enumerate(dates)]
+        rows += [("KOSDAQ", d.strftime("%Y-%m-%d"), -1.0, 1e6) for d in dates]
+        self._seed(db_path, rows)
+        close, _ = _build_panels(SMALL_CFG, db_path=db_path)
+        assert list(close.columns) == ["AAA", "BBB"]
+
     def test_all_filtered_returns_empty(self, db_path):
         # min_history 미달만 존재 → 빈 패널
         rows = [("X", "2024-01-02", 100.0, 1e6)]
@@ -276,6 +293,13 @@ class TestRunner:
             run_variant_search(cost_bps=None, fx_series=_flat_fx(p.index), close=p, vol=_vol_panel(p))  # pyright: ignore[reportArgumentType]  # 일부러 None — 거부 경로
         with pytest.raises(ValueError, match="fx_series"):
             run_variant_search(cost_bps=10.0, fx_series=None, close=p, vol=_vol_panel(p))  # pyright: ignore[reportArgumentType]  # 일부러 None — 거부 경로
+
+    @pytest.mark.parametrize("bad", [-3.0, 0.0, np.inf, -np.inf])
+    def test_injected_invalid_close_is_refused(self, bad):
+        p = _panel()
+        p.iloc[[4, 9], 1] = bad
+        with pytest.raises(ValueError, match=r"non-positive or infinite prices.*BBB \(2 dates\)"):
+            run_variant_search(cost_bps=10.0, fx_series=_flat_fx(p.index), close=p, vol=_vol_panel(p), config=SMALL_CFG)
 
     def test_bonferroni_alpha_excludes_baseline(self):
         p = _panel()

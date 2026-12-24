@@ -18,10 +18,12 @@ import pytest
 
 from nuri.agents.actors.walkforward_validator import _sharpe_from_returns
 from nuri.quant.validation.strategy_walkforward import (
+    InsufficientHistoryError,
     _build_us_panel,
     _load_wf_config,
     _max_drawdown,
     _portfolio_usd_returns,
+    _require_valid_prices,
     _strategy_net_returns,
     run_strategy_walkforward,
 )
@@ -54,6 +56,42 @@ def _panel(n: int = 30, tickers=("AAA", "BBB", "CCC", "DDD")) -> pd.DataFrame:
 
 def _flat_fx(idx: pd.Index, rate: float = 1300.0) -> pd.Series:
     return pd.Series(rate, index=idx, dtype=float)
+
+
+class TestNonPositivePricesAreRefused:
+    @pytest.mark.parametrize("bad", [-3.0, 0.0, np.inf, -np.inf])
+    def test_run_names_the_ticker_and_date_count(self, db_path_mp, bad):
+        p = _panel()
+        p.iloc[[4, 9], 1] = bad
+        with pytest.raises(
+            ValueError, match=r"non-positive or infinite prices.*1 ticker\(s\): BBB \(2 dates\)$"
+        ) as exc:
+            run_strategy_walkforward(cost_bps=10.0, fx_series=_flat_fx(p.index), prices=p, config=SMALL_CFG)
+        assert not isinstance(exc.value, InsufficientHistoryError)  # 손상을 표본 부족으로 보고하면 안 된다
+
+    def test_stored_corruption_stops_the_db_path(self, db_path_mp):
+        from nuri.core.db import get_db
+
+        p = _panel()
+        p.iloc[29, 0] = -1.0
+        with get_db(db_path_mp) as conn:
+            conn.executemany(
+                "INSERT INTO prices (ticker, date, close) VALUES (?, ?, ?)",
+                [(t, d, c) for t in p.columns for d, c in zip(p.index.astype(str), p[t].tolist())],
+            )
+        with pytest.raises(ValueError, match=r"AAA \(1 dates\)"):
+            run_strategy_walkforward(cost_bps=10.0, fx_series=_flat_fx(p.index), config=SMALL_CFG)
+
+    def test_message_is_bounded(self):
+        p = _panel(tickers=tuple(f"T{i}" for i in range(7)))
+        with pytest.raises(ValueError, match=r"7 ticker\(s\).*, \+2 more$"):
+            _require_valid_prices(p * -1)
+
+    def test_missing_prices_are_allowed(self):
+        p = _panel()
+        p.iloc[:5, 0] = np.nan  # 상장 전
+        _require_valid_prices(p)
+        _require_valid_prices(p.astype("Float64"))  # nullable 패널의 pd.NA 도 결측이다
 
 
 # ── known-answer ──────────────────────────────────────────────

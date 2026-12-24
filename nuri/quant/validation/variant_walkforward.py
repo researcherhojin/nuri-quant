@@ -42,6 +42,7 @@ from nuri.quant.validation.strategy_walkforward import (
     _max_drawdown,
     _permute_prices,
     _pooled_oos_sharpe,
+    _require_valid_prices,
 )
 
 logger = logging.getLogger(__name__)
@@ -161,6 +162,7 @@ def _build_panels(cfg: dict, db_path: Optional[Path] = None) -> tuple[pd.DataFra
     if ok.empty:
         return pd.DataFrame(), pd.DataFrame()
     close = close.loc[ok.index[0] :]
+    _require_valid_prices(close)
     vol = vol_raw.reindex(index=close.index, columns=close.columns)
     return close.ffill(), vol.ffill()
 
@@ -376,6 +378,8 @@ def run_variant_search(
     cfg = config or _load_variants_config()
     if close is None:
         close, vol = _build_panels(cfg, db_path=db_path)
+    else:
+        _require_valid_prices(close)  # DB 경로는 _build_panels 가 검사한다
     if close.empty or len(close) < 2:
         raise ValueError("insufficient price history after panel quality filter")
 

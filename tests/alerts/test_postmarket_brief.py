@@ -24,7 +24,7 @@ import pandas as pd
 import pytest
 import yaml
 
-from nuri.core.db import init_db, upsert_macro, upsert_portfolio, upsert_prices
+from nuri.core.db import get_db, init_db, upsert_macro, upsert_portfolio, upsert_prices
 
 
 @pytest.fixture(autouse=True)
@@ -977,7 +977,9 @@ class TestLoad5dHelpers:
                     "adj_close": close,
                 }
             )
-        upsert_prices(pd.DataFrame(rows), path)
+        # 0 원 종가는 upsert_prices 가 거부한다 — 이미 저장된 손상 행을 재현하려고 SQL 로 직접 넣는다
+        with get_db(path) as conn:
+            pd.DataFrame(rows).to_sql("prices", conn, if_exists="append", index=False)
 
         assert _load_5d_price_delta_pct("ZERO", db_path=path) is None
 
@@ -1366,7 +1368,6 @@ class TestRetroLessons:
 
         import nuri.core.db as db_mod
         from nuri.alerts import postmarket_brief as pmb
-        from nuri.core.db import init_db, upsert_prices
 
         path = tmp_path / "z.db"
         init_db(path)
@@ -1385,7 +1386,9 @@ class TestRetroLessons:
             }
             for d in dates
         ]
-        upsert_prices(pd.DataFrame(rows), path)
+        # 0 원 종가는 upsert_prices 가 거부한다 — 이미 저장된 손상 행을 재현하려고 SQL 로 직접 넣는다
+        with get_db(path) as conn:
+            pd.DataFrame(rows).to_sql("prices", conn, if_exists="append", index=False)
         assert pmb._forward_spy_return("2026-01-02", days=2, db_path=path) is None
 
     def test_write_brief_survives_retro_failure(self, seeded_db, portfolio_yaml, tmp_path, monkeypatch):

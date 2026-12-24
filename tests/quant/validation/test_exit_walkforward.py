@@ -237,6 +237,13 @@ class TestRunner:
         with pytest.raises(ValueError, match="fx_series"):
             run_exit_search(cost_bps=10.0, fx_series=None, close=p, config=SMALL_CFG)  # pyright: ignore[reportArgumentType]  # 일부러 None — 거부 경로
 
+    @pytest.mark.parametrize("bad", [-3.0, 0.0, np.inf, -np.inf])
+    def test_injected_invalid_close_is_refused(self, bad):
+        p = _panel()
+        p.iloc[[4, 9], 1] = bad
+        with pytest.raises(ValueError, match=rf"non-positive or infinite prices.*{p.columns[1]} \(2 dates\)"):
+            run_exit_search(cost_bps=10.0, fx_series=_flat_fx(p.index), close=p, config=SMALL_CFG)
+
     def test_warmup_must_cover_trail_ma(self):
         # warmup < trail_ma 면 진입 시 MA 미계산 → 사전등록과 다른 룰 평가 → 거부 (codex R2)
         p = _panel()

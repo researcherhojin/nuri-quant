@@ -72,23 +72,10 @@ def test_a_card_still_pending_from_an_earlier_day_is_not_restaged(db_path, monke
     막는다 — staged 로 세지 않고 행도 겹치지 않는다."""
     monkeypatch.setattr(ds, "scoped_tickers", lambda: ["TST_H"])
     monkeypatch.setattr(ds, "_config", lambda: {"enabled": True, "lookback_bars": 20, "proxies": {}})
-    upsert_prices(
-        pd.DataFrame(
-            [
-                {
-                    "ticker": "TST_H",
-                    "date": "2026-07-31",
-                    "open": 100,
-                    "high": 90,
-                    "low": 110,
-                    "close": 100,
-                    "volume": 1,
-                    "adj_close": 100,
-                }
-            ]
-        ),
-        db_path,
-    )
+    with get_db(db_path) as conn:  # upsert_prices 는 이 행을 거부하므로 SQL 로 직접
+        conn.execute(
+            "INSERT INTO prices (ticker, date, open, high, low, close) VALUES ('TST_H', '2026-07-31', 100, 90, 110, 100)"
+        )
     assert ds.stage_findings(db_path=db_path) == 1
     with get_db(db_path) as conn:
         conn.execute("UPDATE discord_outbox SET created_at = datetime('now', '-2 days')")  # status 는 pending 그대로

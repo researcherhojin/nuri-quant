@@ -93,7 +93,7 @@ us_core:
   - XLC
   - XLRE
 us_sp500_extended:
-  description: 미국 S&P 500 + extras — us_core에 없는 추가 종목 (459개)
+  description: 미국 S&P 500 + extras — us_core에 없는 추가 종목 (458개)
   tickers:
   - A
   - ABT
@@ -415,7 +415,6 @@ us_sp500_extended:
   - OTIS
   - OXY
   - P
-  - PARA
   - PAYX
   - PCAR
   - PCG

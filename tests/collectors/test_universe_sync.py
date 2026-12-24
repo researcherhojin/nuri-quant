@@ -548,3 +548,11 @@ class TestPhase5NegativeGuardrails:
             mod._load_universe()
 
         assert "비어있음" in str(exc.value)
+
+
+def test_reused_symbol_is_not_in_the_universe():
+    """2026-08-07 부터 PARA 는 다른 회사의 심볼이다 — 다시 넣으면 두 회사의 가격이 한 이력에 섞인다."""
+    universe = yaml.safe_load((Path(__file__).parents[2] / "config" / "universe.yaml").read_text(encoding="utf-8"))
+    tickers = {t for section in universe.values() if isinstance(section, dict) for t in section.get("tickers") or []}
+    assert "AAPL" in tickers  # 빈 집합으로 통과하지 않게
+    assert "PARA" not in tickers

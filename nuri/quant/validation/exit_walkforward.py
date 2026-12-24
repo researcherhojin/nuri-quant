@@ -31,7 +31,7 @@ import yaml
 
 from nuri.agents.actors.walkforward_validator import _sharpe_from_returns
 from nuri.core.db import save_backtest
-from nuri.quant.validation.strategy_walkforward import _max_drawdown, _permute_prices
+from nuri.quant.validation.strategy_walkforward import _max_drawdown, _permute_prices, _require_valid_prices
 from nuri.quant.validation.variant_walkforward import _build_panels
 
 logger = logging.getLogger(__name__)
@@ -269,6 +269,8 @@ def run_exit_search(
     cfg = config or _load_exits_config()
     if close is None:
         close, _vol = _build_panels(cfg, db_path=db_path)
+    else:
+        _require_valid_prices(close)  # DB 경로는 _build_panels 가 검사한다
     # #715: growth-한정 표적 검증 — 패널 빌드 후 growth 컬럼만 1회 필터링.
     # 진입 샘플·순열 null 전부 축소 패널에서 도출되므로 paired 비교는 유지된다.
     if cfg["entries"].get("universe") == "growth" and not close.empty:
