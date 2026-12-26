@@ -83,7 +83,9 @@ def check_impossible_ohlc(ticker: str, bars: int, db_path: Optional[Path] = None
     bad: list[str] = []
     for r in rows:
         o, h, low, c = r["open"], r["high"], r["low"], r["close"]
-        if any(v is not None and math.isinf(v) for v in (o, h, low, c)):
+        if any(isinstance(v, (str, bytes)) for v in (o, h, low, c)):
+            bad.append(f"{r['date']} 비수치 가격")
+        elif any(v is not None and math.isinf(v) for v in (o, h, low, c)):
             bad.append(f"{r['date']} 무한대 가격")
         elif c is not None and c > 0 and not (o or h or low):
             continue  # 종가만 있는 행(KIS 해외 현재가) — O/H/L 0 은 값 없음이다
@@ -102,14 +104,19 @@ def check_impossible_history(db_path: Optional[Path] = None) -> dict[str, str]:
     조건은 `core/db/market_data.py::_impossible_price_mask` 와 같다. 큰 일간 변동은 보지 않는다.
     """
     rows = query(
-        """SELECT ticker, COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last,
+        """WITH bars AS (
+               SELECT *, (typeof(open) IN ('text','blob') OR typeof(high) IN ('text','blob')
+                       OR typeof(low) IN ('text','blob') OR typeof(close) IN ('text','blob')) AS malformed
+                 FROM prices
+           )
+           SELECT ticker, SUM(malformed) AS bad_type, COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last,
                   SUM(close <= 0) AS bad_close,
                   SUM(open < 0 OR high < 0 OR low < 0) AS bad_ohl,
-                  SUM(high >= 0 AND high < low) AS inverted,
+                  SUM(NOT malformed AND high >= 0 AND high < low) AS inverted,
                   SUM(ABS(open) = 9e999 OR ABS(high) = 9e999 OR ABS(low) = 9e999
                       OR ABS(close) = 9e999) AS infinite  -- 9e999 는 REAL 범위를 넘어 Inf 로 읽힌다
-             FROM prices
-            WHERE close <= 0 OR open < 0 OR high < 0 OR low < 0 OR high < low
+             FROM bars
+            WHERE malformed OR close <= 0 OR open < 0 OR high < 0 OR low < 0 OR high < low
                OR ABS(open) = 9e999 OR ABS(high) = 9e999 OR ABS(low) = 9e999 OR ABS(close) = 9e999
             GROUP BY ticker ORDER BY ticker""",
         db_path=db_path,
@@ -117,6 +124,7 @@ def check_impossible_history(db_path: Optional[Path] = None) -> dict[str, str]:
     out: dict[str, str] = {}
     for r in rows:
         labels = (
+            ("bad_type", "비수치"),
             ("bad_close", "close 0 이하"),
             ("bad_ohl", "O/H/L 음수"),
             ("inverted", "high < low"),
@@ -145,7 +153,7 @@ def check_proxy_divergence(
             (t, int(cfg.get("lookback_bars", 20)) + 3),
             db_path=db_path,
         )
-        return {str(r["date"]): float(r["close"]) for r in rows if r["close"]}
+        return {str(r["date"]): float(r["close"]) for r in rows if isinstance(r["close"], (int, float)) and r["close"]}
 
     base, ref = _closes(ticker), _closes(proxy)
     if not ref:

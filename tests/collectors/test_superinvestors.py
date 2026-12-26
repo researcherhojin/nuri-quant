@@ -7,6 +7,7 @@ from datetime import date
 from unittest.mock import MagicMock, patch
 
 import pandas as pd
+import pytest
 
 from nuri.core.db import (
     get_db,
@@ -718,3 +719,136 @@ class TestPrintInvestorPortfolioContinueOnEmpty:
         # 헤더만 출력, 각 investor 의 본문은 continue 로 skip
         assert "슈퍼투자자 포트폴리오" in out
         assert "공시일" not in out  # body 부분 미출력
+
+
+@pytest.mark.parametrize("shares", ["bad", None, float("inf")])
+def test_invalid_filing_preserves_existing_rows_and_continues(db_path, shares):
+    from nuri.collectors.superinvestors import SuperinvestorCollector, _upsert_superinvestors
+
+    collector = SuperinvestorCollector()
+    collector.investors = {"Test": "123"}
+    columns = ["Ticker", "Issuer", "Value", "SharesPrnAmount"]
+
+    def filing(day, rows):
+        item = MagicMock(filing_date=day)
+        item.obj.return_value.infotable = pd.DataFrame(rows, columns=columns)
+        return item
+
+    valid = filing("2026-01-01", [("AAA", "A", 10, 2), ("AAA", "A", 20, 3)])
+    broken = filing("2026-01-01", [("AAA", "A", 50, 4), ("BBB", "B", 10, shares)])
+    older = filing("2025-10-01", [("CCC", "C", 10, 1)])
+    with patch("edgar.entity.Company") as company, patch("edgar.settings.set_identity"):
+        filings = company.return_value.get_filings
+        filings.return_value = [valid]
+        assert _upsert_superinvestors(collector.collect(), db_path) == 1
+        filings.return_value = [broken, older]
+        _upsert_superinvestors(collector.collect(), db_path)
+
+    with get_db(db_path) as conn:
+        rows = conn.execute("SELECT ticker, shares, market_value FROM superinvestors ORDER BY ticker")
+        assert list(map(tuple, rows)) == [("AAA", 5, 30), ("CCC", 1, 10)]
+
+
+def test_empty_and_broken_responses_do_not_block_retry(db_path, caplog):
+    from nuri.collectors.superinvestors import SuperinvestorCollector, _upsert_superinvestors
+
+    collector = SuperinvestorCollector()
+    collector.investors = {"Test": "123"}
+    empty = MagicMock(filing_date="2026-04-01")
+    empty.obj.return_value.infotable = pd.DataFrame()
+    broken = MagicMock(filing_date="2026-03-01")
+    broken.obj.return_value.infotable = ["invalid"]
+    valid = MagicMock(filing_date="2026-01-01")
+    valid.obj.return_value.infotable = pd.DataFrame(
+        [{"Ticker": "AAA", "Issuer": "A", "Value": 100, "SharesPrnAmount": 5}]
+    )
+    with patch("edgar.entity.Company") as company, patch("edgar.settings.set_identity"):
+        filings = company.return_value.get_filings
+        filings.return_value = [empty]
+        assert collector.collect() == []
+        assert "보유종목 데이터 없음" in caplog.text and "파싱 실패" not in caplog.text
+        filings.return_value = [broken, valid]
+        for _ in range(2):
+            assert _upsert_superinvestors(collector.collect(), db_path) == 1
+        assert "파싱 실패" in caplog.text
+
+    with get_db(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM superinvestors").fetchone()[0] == 1
+
+
+def test_real_xml_parser_cannot_overwrite_good_filing(db_path):
+    from edgar.thirteenf.parsers import infotable_xml
+
+    from nuri.collectors.superinvestors import SuperinvestorCollector, _upsert_superinvestors
+
+    def filing(day, entries):
+        xml = "".join(
+            f"<infoTable><cusip>{key}</cusip><nameOfIssuer>Test</nameOfIssuer><value>{value}</value>"
+            f"<shrsOrPrnAmt><sshPrnamt>{qty}</sshPrnamt></shrsOrPrnAmt></infoTable>"
+            for key, qty, value in entries
+        )
+        item = MagicMock(filing_date=day)
+        xml = f"<informationTable>{xml}</informationTable>".replace(
+            "<shrsOrPrnAmt><sshPrnamt>None</sshPrnamt></shrsOrPrnAmt>", ""
+        )
+        item.obj.return_value.infotable_xml = xml
+        item.obj.return_value.infotable = infotable_xml.parse_infotable_xml(xml)
+        return item
+
+    collector = SuperinvestorCollector()
+    collector.investors = {"Test": "123"}
+    mapping = pd.DataFrame({"Ticker": ["AAA", "BBB"]}, index=["A", "B"])
+    with (
+        patch.object(infotable_xml, "cusip_ticker_mapping", return_value=mapping),
+        patch("edgar.entity.Company") as company,
+        patch("edgar.settings.set_identity"),
+    ):
+        filings = company.return_value.get_filings
+        day = "2026-01-01"
+        filings.return_value = [filing(day, [("A", 2, 10), ("A", 3, 20)])]
+        _upsert_superinvestors(collector.collect(), db_path)
+        broken = filing(day, [("A", "bad", 30)])
+        assert broken.obj.return_value.infotable.iloc[0]["SharesPrnAmount"] == 0
+        filings.return_value = [broken]
+        _upsert_superinvestors(collector.collect(), db_path)
+        with get_db(db_path) as conn:
+            assert tuple(conn.execute("SELECT shares, market_value FROM superinvestors").fetchone()) == (5, 30)
+        filings.return_value = [
+            broken,
+            filing(day, [("A", 1, "bad"), ("B", 1, 10)]),
+            filing(day, [("A", 1, 15), ("B", None, 10)]),
+            filing(day, [("A", -1, 30)]),
+            filing(day, [("A", 1, -30)]),
+            filing("2025-10-01", [("A", 1, 0), ("B", 2, 10)]),
+        ]
+        _upsert_superinvestors(collector.collect(), db_path)
+    with get_db(db_path) as conn:
+        rows = conn.execute("SELECT ticker,shares,market_value FROM superinvestors ORDER BY filing_date DESC,ticker")
+        assert list(map(tuple, rows)) == [("AAA", 5, 30), ("AAA", 1, 0), ("BBB", 2, 10)]
+
+
+def test_xml_declaration_after_whitespace_is_accepted():
+    from edgar.thirteenf.parsers import infotable_xml
+
+    from nuri.collectors.superinvestors import SuperinvestorCollector
+
+    xml = (
+        ' \n <?xml version="1.0" encoding="UTF-8"?>\n<informationTable><infoTable>'
+        "<cusip>A</cusip><nameOfIssuer>Test</nameOfIssuer><value>30</value>"
+        "<shrsOrPrnAmt><sshPrnamt>5</sshPrnamt></shrsOrPrnAmt></infoTable></informationTable>"
+    )
+    collector = SuperinvestorCollector()
+    collector.investors = {"Test": "123"}
+    item = MagicMock(filing_date="2026-01-01")
+    with (
+        patch.object(
+            infotable_xml, "cusip_ticker_mapping", return_value=pd.DataFrame({"Ticker": ["AAA"]}, index=["A"])
+        ),
+        patch("edgar.entity.Company") as company,
+        patch("edgar.settings.set_identity"),
+    ):
+        item.obj.return_value.infotable_xml = xml
+        item.obj.return_value.infotable = infotable_xml.parse_infotable_xml(xml)
+        assert len(item.obj.return_value.infotable) == 1
+        company.return_value.get_filings.return_value = [item]
+        assert [(r["ticker"], r["shares"]) for r in collector.collect()] == [("AAA", 5)]

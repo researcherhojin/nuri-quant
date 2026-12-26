@@ -266,3 +266,41 @@ def test_scorecard_survives_a_failed_read(client, reports, monkeypatch):
     assert row["win_rate"] == 0.55
     assert row["excess_all_time"] == EMPTY_ALL
     assert row["excess_snapshot_date"] is None
+
+
+def test_rerun_without_recent_trades_clears_previous_period(client, reports):
+    reports("2026-05-04", ["gap_up"])
+    _snapshot(
+        [
+            ("2026-05-04", "gap_up", None, "all_time", 0.01, 100, 50),
+            ("2026-05-04", "gap_up", None, "recent_90d", -0.2, 40, 20),
+            ("2026-05-04", "gap_up", None, "all_time", 0.02, 60, 30),
+        ]
+    )
+    row = client.get("/api/scorecard").json()["scorecard"][0]
+    assert row["excess_all_time"]["baseline_trades"] == 60
+    assert row["excess_recent_90d"] == EMPTY_RECENT
+    assert memory.detect_drift() == []
+
+
+def test_empty_candidates_keep_zero_counts(client, monkeypatch):
+    monkeypatch.setattr(candidates_mod, "get_tickers", lambda **kw: [])
+    monkeypatch.setattr(candidates_mod, "_get_regime_context", lambda *a: None)
+    assert client.get("/api/candidates").json() == {"candidates": [], "count": 0, "buy": 0, "sell": 0}
+
+
+def test_recent_only_day_cannot_hide_last_complete_day(client, reports):
+    reports("2026-05-04", ["gap_up"])
+    _snapshot(
+        [
+            ("2026-05-04", "gap_up", None, "all_time", 0.0, 100, 50),
+            ("2026-05-04", "gap_up", None, "recent_90d", -0.2, 40, 20),
+            ("2026-05-05", "gap_up", None, "recent_90d", 0.1, 40, 20),
+        ]
+    )
+    assert [d.status for d in memory.detect_drift()] == ["critical"]
+    assert candidates_mod._get_drift_map()["gap_up"]["status"] == "critical"
+    assert client.get("/api/scorecard").json()["scorecard"][0]["excess_recent_90d"]["excess_win_rate"] == -0.2
+    _snapshot([("2026-05-06", "gap_up", None, "all_time", 0.1, 60, 30)])
+    assert not memory.detect_drift()
+    assert signals_mod._load_excess_snapshot()[1]["gap_up"].keys() == {"all_time"}

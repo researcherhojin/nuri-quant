@@ -29,6 +29,7 @@ from nuri.quant.regime.classifier import (
     compute_dynamic_thresholds,
 )
 from nuri.quant.regime.macro_score import MacroScore, compute_macro_score
+from nuri.quant.validation.scorecard import read_signal_csv
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +111,7 @@ def analyze_signal_by_regime(db_path=None, results_csv: Path | None = None) -> p
     if results_csv is None:
         return pd.DataFrame()
 
-    trades = pd.read_csv(results_csv)
+    trades = read_signal_csv(results_csv)
     if trades.empty:
         return pd.DataFrame()
 

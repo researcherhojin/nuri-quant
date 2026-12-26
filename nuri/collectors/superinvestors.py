@@ -12,6 +12,8 @@ API 키 불필요. 분기별 갱신.
 """
 
 import logging
+import math
+import xml.etree.ElementTree as ET
 from typing import Any, Optional
 
 import pandas as pd
@@ -42,6 +44,17 @@ DEALER = "dealer"
 
 # edgartools User-Agent (SEC 정책 준수)
 EDGAR_IDENTITY = "Nuri-Quant research@nuri-quant.dev"
+
+
+def _check_xml_rows(xml: str, parsed_count: int) -> None:
+    """edgartools 6.7은 수량 블록 누락 행을 건너뛰고 손상된 금액을 0으로 바꾼다."""
+    rows = ET.fromstring(xml.strip()).findall(".//{*}infoTable")
+    if len(rows) != parsed_count:
+        raise ValueError("incomplete 13F table")
+    for row in rows:
+        value = float(row.findtext("{*}value", default=""))
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("invalid 13F value")
 
 
 class SuperinvestorCollector(BaseCollector):
@@ -90,60 +103,24 @@ class SuperinvestorCollector(BaseCollector):
 
                 count = 0
                 for filing in filings[:num_quarters]:
-                    filing_date = str(filing.filing_date)
+                    filing_date = "?"
                     try:
-                        filing_obj = filing.obj()
-                        infotable = filing_obj.infotable
+                        filing_date = str(filing.filing_date)
+                        report = filing.obj()
+                        table = report.infotable
+                        xml = getattr(report, "infotable_xml", None)
+                        if isinstance(xml, str) and xml:
+                            _check_xml_rows(xml, 0 if table is None else len(table))
+                        if table is None or table.empty:
+                            self.logger.warning(f"{investor_name} {filing_date}: 보유종목 데이터 없음")
+                            continue
+                        batch = self._filing_records(table, investor_name, filing_date)
                     except Exception as e:
                         self.logger.warning(f"{investor_name} {filing_date}: 파싱 실패 — {e}")
                         continue
-
-                    if infotable is None or infotable.empty:
-                        self.logger.warning(f"{investor_name} {filing_date}: 보유종목 데이터 없음")
-                        continue
-
-                    # 티커별 합산 (같은 종목이 여러 줄로 나옴)
-                    grouped = (
-                        infotable.groupby("Ticker")
-                        .agg(
-                            {
-                                "Value": "sum",
-                                "SharesPrnAmount": "sum",
-                                "Issuer": "first",
-                            }
-                        )
-                        .reset_index()
-                    )
-
-                    total_value = grouped["Value"].sum()
-                    if total_value == 0:
-                        continue
-
-                    kept = 0
-                    for _, row in grouped.iterrows():
-                        ticker = row["Ticker"]
-                        if not ticker or pd.isna(ticker):
-                            continue
-                        pct = row["Value"] / total_value * 100
-
-                        results.append(
-                            {
-                                "investor": investor_name,
-                                "filing_date": filing_date,
-                                "ticker": ticker,
-                                "shares": float(row["SharesPrnAmount"]),
-                                "market_value": float(row["Value"]),
-                                "portfolio_pct": round(pct, 4),
-                                "issuer_name": row["Issuer"],
-                                "investor_class": self.investor_class,
-                            }
-                        )
-                        kept += 1
-
+                    results.extend(batch)
                     count += 1
-                    self.logger.info(
-                        f"  {investor_name} {filing_date}: {len(grouped)}종목 중 {kept}건 저장, 총 ${total_value:,.0f}"
-                    )
+                    self.logger.info(f"  {investor_name} {filing_date}: {len(batch)}건 수집")
 
                 self.logger.debug(f"{investor_name}: {count}분기 수집 완료")
                 succeeded.append(investor_name)
@@ -164,6 +141,35 @@ class SuperinvestorCollector(BaseCollector):
             )
 
         return results
+
+    def _filing_records(self, table: pd.DataFrame, investor: str, filing_date: str) -> list[dict]:
+        """공시 전체를 변환한 뒤 반환해 일부 행만 기존 분기를 덮지 않게 한다."""
+        table = table[["Ticker", "Value", "SharesPrnAmount", "Issuer"]].copy()
+        for field in ("Value", "SharesPrnAmount"):
+            table[field] = pd.to_numeric(table[field])
+            if table[field].isna().any() or not table[field].map(math.isfinite).all():
+                raise ValueError(f"invalid {field}")
+        # edgartools 는 파싱하지 못한 수량도 0으로 반환한다. 반올림된 금액 0은 허용한다.
+        if (table["SharesPrnAmount"] <= 0).any() or (table["Value"] < 0).any():
+            raise ValueError("invalid 13F position")
+        grouped = table.groupby("Ticker").agg({"Value": "sum", "SharesPrnAmount": "sum", "Issuer": "first"})
+        total = grouped["Value"].sum()
+        if total == 0:
+            return []
+        return [
+            {
+                "investor": investor,
+                "filing_date": filing_date,
+                "ticker": ticker,
+                "shares": float(row["SharesPrnAmount"]),
+                "market_value": float(row["Value"]),
+                "portfolio_pct": round(row["Value"] / total * 100, 4),
+                "issuer_name": row["Issuer"],
+                "investor_class": self.investor_class,
+            }
+            for ticker, row in grouped.iterrows()
+            if ticker
+        ]
 
     def save(self, data: Any) -> int:
         """슈퍼투자자 데이터 DB 저장."""

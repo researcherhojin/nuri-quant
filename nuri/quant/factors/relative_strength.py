@@ -57,15 +57,16 @@ def compute_leadership(
     enough = [t for t in close.columns if close[t].notna().sum() >= lookback]
     if not enough:
         return _EMPTY.copy()
-    close = close[enough].ffill()
-    vol = vol[enough].ffill()
+    close = close[enough]
+    # 거래량이 전부 결측인 종목은 pivot 에서 사라진다. 기존 surge 중립값을 적용한다.
+    dollar_vol = close * vol.reindex(index=close.index, columns=enough)
+    close = close.ffill()
 
     # RS: trailing-lookback 수익률의 cross-sectional percentile (통화-무관)
     trailing_ret = close.iloc[-1] / close.iloc[-lookback] - 1.0
     rs_pct = trailing_ret.rank(pct=True) * 100.0
 
     # 거래대금 surge: 최근 surge_window 평균 / lookback 평균 (비율 → 통화-무관)
-    dollar_vol = close * vol
     dv_recent = dollar_vol.iloc[-surge_window:].mean()
     dv_base = dollar_vol.iloc[-lookback:].mean()
     surge = (dv_recent / dv_base).replace([np.inf, -np.inf], np.nan).fillna(1.0)

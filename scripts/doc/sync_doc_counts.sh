@@ -63,19 +63,7 @@ print(sqlite3.connect(_p).execute(\"SELECT COUNT(*) FROM sqlite_master WHERE typ
 live_migrations()     { grep -cE '^        [0-9]+,$' nuri/core/db_migrations.py || true; }
 live_scheduler_jobs() { grep -cE '"cron":' nuri/scheduler.py || true; }
 
-# pytest 는 수집 요약을 두 형식으로 낸다:
-#   "7371/7380 tests collected (9 deselected)"  ← **deselect 가 있을 때만**
-#   "7380 tests collected"                       ← deselect 가 0 이면 이 형식
-# 예전엔 앞 형식만 봤다. 그래서 deselect 가 0 이 되는 순간 이 함수가 빈 값을 돌려주고,
-# 호출부의 `if [ -n "$TESTS_BE" ]` 가 테스트-수 동기화 3건을 **통째로 건너뛴다**.
-# `verify_doc_counts.sh` 는 파일 수만 검사하고 테스트 수는 안 보므로 그 침묵을 잡을
-# 게이트도 없다 — fixer 가 아무것도 안 하면서 성공으로 끝나는 형태다 (#1084).
-# `[0-9]+ tests collected` 하나로 두 형식을 다 집는다 (앞 형식에서는 총계 쪽에 매치).
-live_tests_be() {
-    $PYTHON -m pytest tests/ --collect-only -q 2>/dev/null \
-        | grep -oE '[0-9]+ tests collected' \
-        | head -1 | awk '{print $1}'
-}
+source "$(dirname "$0")/pytest_counts.sh"
 
 CHANGED=0
 FAILED=0
@@ -126,6 +114,18 @@ update_claim() {
 
 banner "Doc Count Sync"
 
+# 첫 문서 수정 전에 전체 수집과 구간별 합계를 확인한다.
+COUNTS=$(live_tests_be)
+if [[ ! "$COUNTS" =~ ^[0-9]+[[:blank:]][0-9]{1,3}(,[0-9]{3})*[[:blank:]][0-9]+[[:blank:]][0-9]+$ ]]; then
+    fail "Incomplete pytest counts"
+    exit 1
+fi
+read -r TESTS_BE FAST SLOW INTEGRATION <<< "$COUNTS"
+if (( TESTS_BE == 0 || TESTS_BE != ${FAST//,/} + SLOW + INTEGRATION )); then
+    fail "Inconsistent pytest counts"
+    exit 1
+fi
+
 update_claim live_collectors     docs/ARCHITECTURE.md          '[0-9]+ data collectors'
 update_claim live_collectors     docs/ko/ARCHITECTURE.md       '데이터 수집기 [0-9]+개'
 
@@ -165,8 +165,7 @@ update_claim live_migrations     docs/ko/ARCHITECTURE.md       '\([0-9]+ migrati
 update_claim live_scheduler_jobs docs/ARCHITECTURE.md          '[0-9]+ cron jobs in'
 update_claim live_scheduler_jobs docs/ko/ARCHITECTURE.md       '[0-9]+ cron jobs in'
 
-# Pytest collect count — runs pytest which is slow; do last so failures above
-# don't waste the call. Updates any "[0-9,]+ backend tests" / "[0-9,]+ tests,"
+# Updates any "[0-9,]+ backend tests" / "[0-9,]+ tests,"
 # phrase where the number has a thousands-comma format.
 #
 # NOTE (codex P3, 2026-04-17): only the backend TEST count is synced here. The
@@ -175,8 +174,7 @@ update_claim live_scheduler_jobs docs/ko/ARCHITECTURE.md       '[0-9]+ cron jobs
 # `npx vitest run`, the Playwright figure from `npx playwright test --list`.
 # Both need a full npm install and are slow, so they stay manual (#2036).
 # Their FILE counts are synced above.
-TESTS_BE=$(live_tests_be || echo "")
-if [ -n "$TESTS_BE" ]; then
+if [ -n "$COUNTS" ]; then
     # Portable thousands separator — `printf "%'d"` depends on LC_NUMERIC
     # which is often unset on Ubuntu CI (→ would yield "2993" and produce
     # spurious Mac↔Linux diffs). Use sed-based grouping (BSD/GNU compatible).
@@ -187,14 +185,14 @@ if [ -n "$TESTS_BE" ]; then
         | sed -E -e ':a' -e 's/([0-9])([0-9]{3})(,|$)/\1,\2\3/' -e 'ta')
 
     update_comma_number() {
-        local file="$1" pattern="$2"
+        local file="$1" pattern="$2" display="${3:-$TESTS_DISPLAY}"
         [ ! -f "$file" ] && return
         local current new
         current=$(grep -oE "$pattern" "$file" | head -1 || true)   # set -e 가드 (#916)
         [ -z "$current" ] && return
-        new=$(echo "$current" | sed -E "s/[0-9,]+/$TESTS_DISPLAY/")
+        new=$(echo "$current" | sed -E "s/[0-9,]+/$display/")
         if [ "$current" = "$new" ]; then
-            info "$file: tests count already $TESTS_DISPLAY"
+            info "$file: tests count already $display"
             return
         fi
         local esc_old esc_new
@@ -213,6 +211,12 @@ if [ -n "$TESTS_BE" ]; then
     #   · 'Backend tests.*[0-9,]+ tests' 로 넓히면 (a)는 되나 (b) 실패:
     #     첫 숫자 런이 같은 행의 "Codecov 1%" 라 1% 가 파괴된다.
     # 뒤따르는 '(statement' 로 Backend 행을 식별하면 둘 다 만족한다 (Frontend 행에는 없음).
+    update_comma_number docs/ARCHITECTURE.md "[0-9,]+ fast," "$FAST"
+    update_comma_number docs/ko/ARCHITECTURE.md "fast [0-9,]+개" "$FAST"
+    update_comma_number docs/ARCHITECTURE.md "[0-9]+ \`slow\`" "$SLOW"
+    update_comma_number docs/ko/ARCHITECTURE.md "\`slow\` [0-9]+개" "$SLOW"
+    update_comma_number docs/ARCHITECTURE.md "[0-9]+ \`integration\` tests" "$INTEGRATION"
+    update_comma_number docs/ko/ARCHITECTURE.md "\`integration\` [0-9]+개" "$INTEGRATION"
     update_comma_number docs/ARCHITECTURE.md '[0-9,]+ backend tests across'
     update_comma_number docs/ko/ARCHITECTURE.md '[0-9,]+ backend tests across'
     update_comma_number docs/STRATEGY.md     '[0-9,]+ tests, [0-9]+ files \(statement'

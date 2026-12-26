@@ -18,6 +18,7 @@ import pandas as pd
 
 from nuri.core.db import query_df
 from nuri.core.timezone import today_kst
+from nuri.quant.validation.scorecard import read_signal_csv
 
 logger = logging.getLogger(__name__)
 
@@ -117,7 +118,7 @@ def load_latest_scorecard() -> pd.DataFrame | None:
     for d in sorted(dated, key=lambda p: p.name, reverse=True):
         csv_path = d / "signal_scorecard.csv"
         if csv_path.exists():
-            return pd.read_csv(csv_path)
+            return read_signal_csv(csv_path)
     return None
 
 

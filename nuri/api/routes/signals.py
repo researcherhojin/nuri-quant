@@ -41,7 +41,7 @@ def _load_excess_snapshot() -> tuple[str | None, dict[str, dict[str, dict]]]:
         rows = query(
             "SELECT snapshot_date, signal_id, period, excess_win_rate, baseline_trades, entry_dates "
             "FROM strategy_memory WHERE regime IS NULL AND period IN ('all_time', 'recent_90d') "
-            "AND snapshot_date = (SELECT MAX(snapshot_date) FROM strategy_memory "
+            "AND snapshot_date = (SELECT COALESCE(MAX(CASE WHEN period = 'all_time' THEN snapshot_date END), MAX(snapshot_date)) FROM strategy_memory "
             "WHERE regime IS NULL AND period IN ('all_time', 'recent_90d')) ORDER BY id"
         )
     except DatabaseError:
@@ -50,6 +50,8 @@ def _load_excess_snapshot() -> tuple[str | None, dict[str, dict[str, dict]]]:
 
     signals: dict[str, dict[str, dict]] = {}
     for r in rows:
+        if r["period"] == "all_time":
+            signals.pop(r["signal_id"], None)  # 재실행 전 recent_90d 와 섞지 않는다
         trades, days = r["baseline_trades"], r["entry_dates"]
         if trades is None or days is None:
             # 기준선을 계산하지 않은 스냅샷(migration 81 전, 계산 실패) — 같은 날 앞선 실행의 값도 남기지 않는다
@@ -94,7 +96,7 @@ def get_scorecard():
     """시그널 스코어카드 (최신 CSV)."""
     from pathlib import Path
 
-    import pandas as pd
+    from nuri.quant.validation.scorecard import read_signal_csv
 
     report_dir = Path(__file__).parent.parent.parent.parent / "data" / "reports"
     if not report_dir.exists():
@@ -105,7 +107,7 @@ def get_scorecard():
     for d in sorted(dated, key=lambda p: p.name, reverse=True):
         csv = d / "signal_scorecard.csv"
         if csv.exists():
-            df = pd.read_csv(csv)
+            df = read_signal_csv(csv)
             total = df[df["ticker"].isna()].drop(columns=["ticker"])
             records = _sanitize_records(total)
             snapshot_date, excess = _load_excess_snapshot()

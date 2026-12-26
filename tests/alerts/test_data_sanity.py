@@ -540,3 +540,10 @@ def test_config_block_exists_and_is_read():
     키가 사라지면(dead config 반대 방향) 즉시 FAIL 한다."""
     cfg = ds._config()
     assert set(cfg) >= {"enabled", "lookback_bars", "divergence_1d_pp", "divergence_3d_pp", "proxy_max_lag_days"}
+
+
+def test_text_price_is_reported_without_aborting_scan(db_path):
+    _seed(db_path, "TST_BAD", [("2026-07-31", 100, 105, 95, "bad")])
+    assert "비수치" in ds.check_impossible_history(db_path)["TST_BAD"]
+    assert ds.check_impossible_ohlc("TST_BAD", 20, db_path) == ["2026-07-31 비수치 가격"]
+    assert ds.check_proxy_divergence("TST_BAD", "TST_REF", CFG, db_path=db_path)

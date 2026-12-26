@@ -325,3 +325,33 @@ class TestBriefShadowSection:
         embed = format_brief_embed(ctx)
         names = [f["name"] for f in embed["fields"]]
         assert any("SHADOW" in n for n in names)
+
+
+def test_unpaired_yields_cannot_create_an_inversion(db_path):
+    from nuri.core.db import get_db
+    from nuri.quant.validation.market_signals import detect_yield_curve_inversion
+
+    with get_db(db_path) as conn:
+        conn.executemany(
+            "INSERT INTO macro (indicator, date, value) VALUES (?, ?, ?)",
+            [("us_3m_yield", "2026-04-23", 5.0), ("us_10y_yield", "2026-04-22", 4.0)],
+        )
+    state = detect_yield_curve_inversion(db_path)
+    assert not state.fired and state.level is None
+    with get_db(db_path) as conn:
+        conn.execute("INSERT INTO macro (indicator, date, value) VALUES ('us_3m_yield', '2026-04-22', 3.0)")
+    assert detect_yield_curve_inversion(db_path).level == 100.0
+
+
+def test_invalid_latest_yield_pair_uses_previous_valid_day(db_path):
+    from nuri.core.db import get_db
+    from nuri.quant.validation.market_signals import detect_yield_curve_inversion
+
+    with get_db(db_path) as conn:
+        for i, short in enumerate([3, None, "bad", float("inf")], 1):
+            day = f"2026-04-0{i}"
+            conn.executemany(
+                "INSERT INTO macro (indicator,date,value) VALUES (?,?,?)",
+                [("us_3m_yield", day, short), ("us_10y_yield", day, 4)],
+            )
+    assert detect_yield_curve_inversion(db_path).level == 100

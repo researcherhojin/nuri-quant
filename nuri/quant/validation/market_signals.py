@@ -40,7 +40,7 @@ class MarketSignalState:
 
 
 def detect_yield_curve_inversion(db_path=None) -> MarketSignalState:
-    """3M-10Y 역전 감지. 가장 최근 observed date 에서 `us_3m_yield > us_10y_yield`.
+    """3M-10Y 역전 감지. 두 금리가 모두 관측된 최신 날짜에서 `us_3m_yield > us_10y_yield`.
 
     반환 level = spread (bps, 음수일수록 역전). threshold = 0 (cross-over point).
 
@@ -54,9 +54,12 @@ def detect_yield_curve_inversion(db_path=None) -> MarketSignalState:
     try:
         row = query(
             """
-            SELECT
-                (SELECT value FROM macro WHERE indicator = :short ORDER BY date DESC LIMIT 1) AS short_v,
-                (SELECT value FROM macro WHERE indicator = :long ORDER BY date DESC LIMIT 1) AS long_v
+            SELECT s.value AS short_v, l.value AS long_v
+              FROM macro s JOIN macro l ON l.date = s.date
+             WHERE s.indicator = :short AND l.indicator = :long
+               AND typeof(s.value) IN ('integer', 'real') AND abs(s.value) < 9e999
+               AND typeof(l.value) IN ('integer', 'real') AND abs(l.value) < 9e999
+             ORDER BY s.date DESC LIMIT 1
             """,
             {"short": short_indicator, "long": long_indicator},  # type: ignore[arg-type]
             db_path=db_path,

@@ -99,3 +99,21 @@ class TestLeadershipSnapshot:
 
     def test_snapshot_empty_when_no_data(self, db_path):
         assert leadership_snapshot(lookback=10, db_path=db_path) == {}
+
+
+def test_missing_volume_column_does_not_hide_other_tickers(db_path):
+    _seed(db_path, _series("GOOD", [10, 11, 12], [10, 10, 10]))
+    _seed(db_path, [("NOVOL", day, 10, None) for _, day, _, _ in _series("NOVOL", [10] * 3, [1] * 3)])
+    snapshot = leadership_snapshot(lookback=3, surge_window=1, db_path=db_path)
+    assert snapshot["GOOD"] == (100.0, 1.091)
+    assert snapshot["NOVOL"] == (50.0, 1.0)
+
+
+def test_missing_volume_day_is_not_repeated(db_path):
+    rows = _series("AAA", [10] * 4, [10, 10, 100, 1])
+    _seed(db_path, rows[:-1] + [("AAA", rows[-1][1], 10, None)])
+    assert leadership_snapshot(4, 1, db_path)["AAA"][1] == 1.0
+    _seed(db_path, _series("BBB", [10] * 4, [10] * 4))
+    snapshot = leadership_snapshot(4, 1, db_path)
+    assert snapshot["AAA"][1] == 1.0
+    assert snapshot["BBB"][1] == 1.0

@@ -675,3 +675,15 @@ class TestBaselineWinProb:
             db_path=db_path,
         )
         assert row["baseline_trades"] == 1
+
+
+def test_newer_regime_only_rows_do_not_hide_drift(db_path):
+    from nuri.trading.engine.memory import detect_drift
+
+    with get_db(db_path) as conn:
+        _insert_excess_pair(conn, "2026-12-20", "gap_up", 0, -30, 40, 20)
+        conn.execute(
+            "INSERT INTO strategy_memory (snapshot_date, signal_id, regime, period, trades, win_rate) "
+            "VALUES ('2026-12-21', 'agent_accuracy', 'all', 'all_time', 100, 0.5)"
+        )
+    assert [d.status for d in detect_drift(db_path)] == ["critical"]
