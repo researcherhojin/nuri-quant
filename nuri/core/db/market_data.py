@@ -31,12 +31,14 @@ def _impossible_price_mask(df: pd.DataFrame) -> np.ndarray:
     close 가 [low, high] 밖인 행은 공급자 반올림으로도 생겨 여기서 막지 않는다.
     """
     # numpy 로 내려서 비교한다 — nullable dtype 은 비교 결과가 pd.NA 라 bool 마스크로 못 쓴다
-    ohlc = [
-        pd.to_numeric(df[k], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-        for k in ("open", "high", "low", "close")
-    ]
+    fields = ("open", "high", "low", "close")
+    ohlc = [pd.to_numeric(df[k], errors="coerce").to_numpy(dtype=float, na_value=np.nan) for k in fields]
     o, h, low, c = ohlc
-    return (c <= 0) | (o < 0) | (h < 0) | (low < 0) | (h < low) | np.isinf(ohlc).any(axis=0)
+    invalid = np.isnan(ohlc) & df[list(fields)].notna().to_numpy().T
+    for i, field in enumerate(fields):
+        if not pd.api.types.is_numeric_dtype(df[field]):
+            invalid[i] |= df[field].map(lambda v: isinstance(v, (bytes, bytearray, memoryview))).to_numpy(dtype=bool)
+    return invalid.any(axis=0) | (c <= 0) | (o < 0) | (h < 0) | (low < 0) | (h < low) | np.isinf(ohlc).any(axis=0)
 
 
 def _report_rejected_prices(bad: pd.DataFrame, source: Optional[str], db_path: Optional[Path]) -> None:

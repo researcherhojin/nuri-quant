@@ -12,6 +12,7 @@ Append-Only Learning Memory — SIEGE 패턴 적용.
 import argparse
 import logging
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
@@ -21,6 +22,7 @@ import pandas as pd
 
 from nuri.core.db import get_db, query, query_df
 from nuri.core.timezone import kst_now, today_kst
+from nuri.quant.validation.scorecard import read_signal_csv
 
 logger = logging.getLogger(__name__)
 
@@ -56,8 +58,8 @@ class PerformanceDrift:
     recent_entry_dates: int = 0
 
 
-def save_snapshot(db_path=None, results_csv: Path | None = None) -> int:
-    """현재 시그널 성과를 strategy_memory에 스냅샷 저장 (append-only).
+def save_snapshot(db_path=None, results_csv: Path | None = None, *, connection=None, replace_day=False) -> int:
+    """현재 시그널 성과를 strategy_memory에 스냅샷 저장. 전체 재검증만 당일 신호 통계를 교체한다.
 
     `results_csv` 를 주면 그 파일만 쓴다 — 재검증이 방금 만든 결과를 넘겨, 다른 날짜의 파일이
     오늘 스냅샷으로 저장되지 않게 한다 (#2211). 없으면 가장 최근 파일을 찾는다.
@@ -70,10 +72,33 @@ def save_snapshot(db_path=None, results_csv: Path | None = None) -> int:
         logger.warning("signal_results.csv 없음. make validate 먼저 실행.")
         return 0
 
-    # 숫자만으로 된 종목 코드가 정수로 읽혀 앞자리 0 을 잃지 않게 한다
-    trades = pd.read_csv(results_csv, dtype={"ticker": str})
+    trades = read_signal_csv(results_csv)
     if trades.empty:
         return 0
+
+    required = ["signal_id", "entry_date", "return_pct"]
+    if replace_day or "ticker" in trades:
+        required.append("ticker")
+    if not set(required).issubset(trades) or trades[required].isna().any().any():
+        raise ValueError("거래 필수값 누락")
+    for field in ("signal_id", "ticker"):
+        if field in trades and trades[field].astype(str).str.strip().eq("").any():
+            raise ValueError(f"빈 {field}")
+    trades["return_pct"] = pd.to_numeric(trades["return_pct"])
+    if not np.isfinite(trades["return_pct"]).all():
+        raise ValueError("비정상 수익률")
+    for field in ("entry_date", "exit_date"):
+        if field not in trades:
+            continue
+        dates = pd.to_datetime(trades[field], format="%Y-%m-%d", errors="coerce")
+        if (
+            dates.isna().any()
+            or not dates.dt.strftime("%Y-%m-%d").eq(trades[field]).all()
+            or (trades[field] > today).any()
+        ):
+            raise ValueError(f"잘못된 거래일: {field}")
+    if "exit_date" in trades and (trades["exit_date"] < trades["entry_date"]).any():
+        raise ValueError("진입일 이전 청산")
 
     started = time.monotonic()
     try:
@@ -163,7 +188,13 @@ def save_snapshot(db_path=None, results_csv: Path | None = None) -> int:
     if not records:  # pragma: no cover  # invariant: trades non-empty 일 때 all_time groupby 가 반드시 1+ record 생성 — 도달 X (line 50 trades.empty check 가 선행)
         return 0
 
-    with get_db(db_path) as conn:
+    with get_db(db_path) if connection is None else nullcontext(connection) as conn:
+        if replace_day:
+            conn.execute(
+                "DELETE FROM strategy_memory WHERE snapshot_date = ? AND regime IS NULL "
+                "AND period IN ('all_time', 'recent_90d', 'recent_30d')",
+                (today,),
+            )
         conn.executemany(
             """INSERT OR REPLACE INTO strategy_memory
                (snapshot_date, signal_id, regime, period, trades, win_rate, profit_factor, avg_return,
@@ -177,27 +208,23 @@ def save_snapshot(db_path=None, results_csv: Path | None = None) -> int:
 
 def detect_drift(db_path=None) -> list[PerformanceDrift]:
     """전체 기간 대비 최근 성과 변화를 감지."""
-    # 최신 스냅샷에서 all_time vs recent_90d 비교
-    latest = query(
-        "SELECT MAX(snapshot_date) as d FROM strategy_memory",
-        db_path=db_path,
-    )
-    if not latest or not latest[0]["d"]:
-        return []
-
-    snap_date = latest[0]["d"]
-
-    # 한 쿼리로 읽어 두 기간이 같은 시점의 행이 되게 하고, 같은 날 재실행으로 쌓인 행은
-    # id 순서상 마지막(가장 새 것)이 이긴다 — regime 이 NULL 이면 UNIQUE 가 중복을 막지 못한다.
     rows = query(
         "SELECT signal_id, period, win_rate, trades, excess_win_rate, baseline_trades, entry_dates "
-        "FROM strategy_memory WHERE snapshot_date = ? AND period IN ('all_time', 'recent_90d') "
-        "AND regime IS NULL ORDER BY id",
-        (snap_date,),
+        "FROM strategy_memory WHERE regime IS NULL AND period IN ('all_time', 'recent_90d') "
+        "AND snapshot_date = (SELECT COALESCE(MAX(CASE WHEN period = 'all_time' THEN snapshot_date END), MAX(snapshot_date)) FROM strategy_memory "
+        "WHERE regime IS NULL AND period IN ('all_time', 'recent_90d')) ORDER BY id",
         db_path=db_path,
     )
-    all_map = {r["signal_id"]: r for r in rows if r["period"] == "all_time"}
-    recent_map = {r["signal_id"]: r for r in rows if r["period"] == "recent_90d"}
+    all_map = {}
+    recent_map = {}
+    for row in rows:
+        signal = row["signal_id"]
+        if row["period"] == "all_time":
+            all_map[signal] = row
+            # save_snapshot 은 전체 행부터 쓴다. 재실행에 최근 거래가 없으면 이전 값을 버린다.
+            recent_map.pop(signal, None)
+        else:
+            recent_map[signal] = row
 
     drifts = []
     for sig_id, at in all_map.items():

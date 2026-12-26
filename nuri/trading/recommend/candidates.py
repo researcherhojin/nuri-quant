@@ -20,6 +20,7 @@ import pandas as pd
 from nuri.core.db import get_tickers, query_df
 from nuri.core.fx import format_quote_price
 from nuri.core.timezone import kst_now
+from nuri.quant.validation.scorecard import read_signal_csv
 from nuri.quant.validation.signal_backtest import (
     BUY_SIGNALS,
     SIGNAL_DEFINITIONS,
@@ -103,7 +104,7 @@ def _load_scorecard() -> tuple[dict[str, dict], int | None]:
                 if age_days > 7:
                     logger.warning("스코어카드 %d일 경과 (디렉토리: %s). 재검증 필요: make validate", age_days, d.name)
 
-                df = pd.read_csv(csv)
+                df = read_signal_csv(csv)
                 total = df[df["ticker"].isna()]
                 data = {
                     row["signal_id"]: {

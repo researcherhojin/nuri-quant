@@ -303,3 +303,222 @@ class TestCli:
         makefile = (Path(__file__).resolve().parents[3] / "Makefile").read_text()
         recipe = makefile.split("\nvalidate:", 1)[1].split("\n\n", 1)[0].splitlines()[1:]
         assert [line.strip() for line in recipe] == ["$(PYTHON) -m nuri.trading.engine.validation_run"]
+
+
+@pytest.mark.parametrize("filename", ["signal_results.csv", "signal_scorecard.csv"])
+def test_header_only_output_keeps_previous_run(reports, backtests, monkeypatch, filename):
+    from nuri.trading.engine import validation_run
+
+    real = signal_backtest.main
+
+    def header_only(args):
+        from pathlib import Path
+
+        real(args)
+        path = Path(args[-1]) / filename
+        path.write_text(path.read_text().splitlines()[0] + "\n")
+
+    before = _tree(reports)
+    monkeypatch.setattr(signal_backtest, "main", header_only)
+    with pytest.raises(validation_run.ValidationError):
+        validation_run.run_validation()
+    assert _tree(reports) == before
+    assert not query("SELECT id FROM strategy_memory")
+
+
+@pytest.mark.parametrize("error", ["빈 스코어카드", "검증 보고서 생성 실패"])
+def test_report_failure_preserves_previous_snapshot(reports, backtests, monkeypatch, error):
+    from pathlib import Path
+
+    from nuri.trading.engine import validation_run
+
+    validation_run.run_validation()
+    before = _tree(reports)
+    snapshots = query("SELECT * FROM strategy_memory")
+    monkeypatch.setattr(signal_backtest, "backtest_signals", lambda **kw: [_trade(1, 8)])
+    if error == "빈 스코어카드":
+        real = signal_backtest.main
+
+        def empty_card(args):
+            real(args)
+            (Path(args[-1]) / "signal_scorecard.csv").write_bytes(b"")
+
+        monkeypatch.setattr(signal_backtest, "main", empty_card)
+    else:
+        monkeypatch.setattr(scorecard, "generate_validation_report", lambda staged: None)
+
+    with pytest.raises(validation_run.ValidationError, match=error):
+        validation_run.run_validation()
+    assert _tree(reports) == before
+    assert query("SELECT * FROM strategy_memory") == snapshots
+
+
+def test_failed_republication_rolls_back_and_can_retry(reports, backtests, monkeypatch):
+    from nuri.api.routes import signals
+    from nuri.trading.engine import validation_run
+    from nuri.trading.recommend import candidates
+
+    monkeypatch.setattr(signals, "__file__", str(reports.parent.parent / "nuri/api/routes/signals.py"))
+    monkeypatch.setattr(candidates, "REPORT_DIR", reports)
+    validation_run.run_validation()
+    previous = candidates._load_scorecard()
+    api = signals.get_scorecard()
+    before = _tree(reports)
+    snapshots = query("SELECT * FROM strategy_memory")
+    monkeypatch.setattr(signal_backtest, "backtest_signals", lambda **kw: [_trade(1, 8)])
+    replace = validation_run.os.replace
+
+    def fail_scorecard(src, dst):
+        if src.name == "signal_scorecard.csv":
+            raise OSError("publish failed")
+        replace(src, dst)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(validation_run.os, "replace", fail_scorecard)
+        with pytest.raises(OSError, match="publish failed"):
+            validation_run.run_validation()
+    assert _tree(reports) == before
+    assert query("SELECT * FROM strategy_memory") == snapshots
+    assert candidates._load_scorecard() == previous
+    assert signals.get_scorecard() == api
+    assert validation_run.run_validation() > 0
+    assert _tree(reports) != before
+
+
+def test_first_publication_failure_preserves_readers_and_retry(reports, backtests, monkeypatch):
+    from nuri.api.routes import signals
+    from nuri.trading.engine import validation_run
+    from nuri.trading.recommend import candidates
+
+    root = reports.parent.parent
+    monkeypatch.setattr(signals, "__file__", str(root / "nuri/api/routes/signals.py"))
+    monkeypatch.setattr(candidates, "REPORT_DIR", reports)
+    before = _tree(reports)
+    previous = candidates._load_scorecard()
+    assert signals.get_scorecard()["date"] == OLD_DAY
+
+    def fail_publish(src, dst):
+        raise OSError("publish failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(validation_run.os, "replace", fail_publish)
+        with pytest.raises(OSError, match="publish failed"):
+            validation_run.run_validation()
+
+    assert _tree(reports) == before
+    assert not (reports / today_kst()).exists()
+    assert memory._find_latest_csv("signal_results.csv") == reports / OLD_DAY / "signal_results.csv"
+    assert candidates._load_scorecard() == previous
+    assert signals.get_scorecard()["date"] == OLD_DAY
+    assert not query("SELECT id FROM strategy_memory")
+    assert validation_run.run_validation() > 0
+    assert signals.get_scorecard()["date"] == today_kst()
+    assert candidates._load_scorecard()[0]["gap_up"]["total_trades"] == 3
+
+
+def test_commit_failure_restores_existing_directory(reports, backtests, monkeypatch):
+    from contextlib import contextmanager
+
+    from nuri.trading.engine import validation_run
+
+    target = reports / today_kst()
+    target.mkdir()
+    (target / "chart.html").write_text("chart")
+    before = _tree(reports)
+
+    @contextmanager
+    def fail_commit():
+        with get_db() as conn:
+            yield conn
+            raise OSError("commit failed")
+
+    monkeypatch.setattr(validation_run, "get_db", fail_commit)
+    with pytest.raises(OSError, match="commit failed"):
+        validation_run.run_validation()
+    assert _tree(reports) == before
+    assert not query("SELECT id FROM strategy_memory")
+
+
+def test_full_refresh_replaces_only_today_signal_periods(reports, backtests, monkeypatch):
+    from dataclasses import replace
+
+    from nuri.api.routes.signals import _load_excess_snapshot
+    from nuri.trading.engine import validation_run
+
+    trades = [_trade(1, 2), replace(_trade(2, 1), signal_id="other")]
+    monkeypatch.setattr(signal_backtest, "backtest_signals", lambda **kw: trades)
+    validation_run.run_validation()
+    with get_db() as conn:
+        conn.executemany(
+            "INSERT INTO strategy_memory (snapshot_date,signal_id,regime,period,trades,win_rate) "
+            "VALUES (?, 'gap_up', ?, 'all_time', 1, 1)",
+            [(OLD_DAY, None), (today_kst(), "bull")],
+        )
+    trades.pop(0)
+    validation_run.run_validation()
+    assert set(_load_excess_snapshot()[1]) == {"other"}
+    assert [d.signal_id for d in memory.detect_drift()] == ["other"]
+    assert len(query("SELECT id FROM strategy_memory WHERE signal_id='gap_up'")) == 2
+    memory.save_snapshot(results_csv=reports / OLD_DAY / "signal_results.csv")
+    assert set(_load_excess_snapshot()[1]) == {"other", "gap_up"}
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("signal_id", None),
+        ("signal_id", " "),
+        ("entry_date", "bad"),
+        ("entry_date", None),
+        ("entry_date", (kst_now().date() + timedelta(days=10)).isoformat()),
+        ("exit_date", "2000-01-01"),
+        ("return_pct", None),
+        ("return_pct", float("inf")),
+        ("ticker", None),
+    ],
+)
+def test_invalid_trade_aborts_whole_refresh(reports, backtests, monkeypatch, field, value):
+    from nuri.trading.engine import validation_run
+
+    validation_run.run_validation()
+    before = _tree(reports)
+    snapshots = query("SELECT * FROM strategy_memory")
+    real = signal_backtest.main
+
+    def corrupt(args):
+        from pathlib import Path
+
+        real(args)
+        path = Path(args[-1]) / "signal_results.csv"
+        frame = pd.read_csv(path).iloc[:2].copy()
+        frame.loc[1, field] = value
+        frame.to_csv(path, index=False)
+
+    monkeypatch.setattr(signal_backtest, "main", corrupt)
+    with pytest.raises(ValueError):
+        validation_run.run_validation()
+    assert _tree(reports) == before
+    assert query("SELECT * FROM strategy_memory") == snapshots
+
+
+def test_literal_na_ticker_survives_refresh_and_scorecard_readers(reports, backtests, monkeypatch):
+    from dataclasses import replace
+
+    from nuri.analysis import evidence_data
+    from nuri.api.routes import signals
+    from nuri.trading.engine import validation_run
+    from nuri.trading.recommend import candidates
+
+    trades = [replace(_trade(1, 2), ticker="NA"), replace(_trade(2, -1), ticker="0001")]
+    monkeypatch.setattr(signal_backtest, "backtest_signals", lambda **kw: trades)
+    monkeypatch.setattr(signals, "__file__", str(reports.parent.parent / "nuri/api/routes/signals.py"))
+    for mod in (candidates, evidence_data):
+        monkeypatch.setattr(mod, "REPORT_DIR", reports)
+    assert validation_run.run_validation() > 0
+    assert query("SELECT trades FROM strategy_memory WHERE regime IS NULL AND period='all_time'") == [{"trades": 2}]
+    card = evidence_data.load_latest_scorecard()
+    assert card is not None and card["ticker"].dropna().tolist() == ["NA", "0001"]
+    rows = signals.get_scorecard()["scorecard"]
+    assert isinstance(rows, list)
+    assert [r["total_trades"] for r in rows] == [2]
+    assert candidates._load_scorecard()[0]["gap_up"]["total_trades"] == 2

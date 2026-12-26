@@ -63,11 +63,7 @@ live_scheduler_jobs() { grep -cE '"cron":' nuri/scheduler.py || true; }
 # 초록으로 통과했다. collect-only 는 venv 가 필요하므로 regimes/db_tables 와 같은
 # 계약: CI(venv 부재)에서는 skip, 로컬 make verify-doc-counts / pre-push 가 잡는다.
 # 실측 ~2.5s (7,460 tests) — pre-push 총합에 반영, enforcement.md 수치 갱신됨.
-live_tests_be() {
-    [ -x .venv/bin/python ] || { echo ""; return; }
-    .venv/bin/python -m pytest tests/ --collect-only -q 2>/dev/null \
-        | grep -oE '[0-9]+ tests collected' | head -1 | awk '{print $1}' || echo ""
-}
+source "$(dirname "$0")/../doc/pytest_counts.sh"
 
 # Extract the target integer from EVERY occurrence of a claim in a file.
 # Strategy: match the claim's context substring, then take the LAST [0-9]+ in
@@ -191,8 +187,15 @@ check_claim "migrations"       "$MIG"   "docs/ARCHITECTURE.md" '\([0-9]+ migrati
 check_claim "migrations"       "$MIG"   "docs/ko/ARCHITECTURE.md" '\([0-9]+ migrations as of' || true
 check_claim "scheduler_jobs"   "$JOBS"  "docs/ARCHITECTURE.md" '[0-9]+ cron jobs in' || true
 check_claim "scheduler_jobs"   "$JOBS"  "docs/ko/ARCHITECTURE.md" '[0-9]+ cron jobs in' || true
-TESTS_BE=$(live_tests_be)
-if [ -n "$TESTS_BE" ]; then
+COUNTS=$(live_tests_be)
+if [ -n "$COUNTS" ]; then
+    read -r TESTS_BE FAST SLOW INTEGRATION <<< "$COUNTS"
+    check_comma_claim fast "${FAST//,/}" docs/ARCHITECTURE.md '[0-9,]+ fast,' || true
+    check_comma_claim fast "${FAST//,/}" docs/ko/ARCHITECTURE.md 'fast [0-9,]+개' || true
+    check_comma_claim slow "$SLOW" docs/ARCHITECTURE.md "[0-9]+ \`slow\`" || true
+    check_comma_claim slow "$SLOW" docs/ko/ARCHITECTURE.md "\`slow\` [0-9]+개" || true
+    check_comma_claim integration "$INTEGRATION" docs/ARCHITECTURE.md "[0-9]+ \`integration\` tests" || true
+    check_comma_claim integration "$INTEGRATION" docs/ko/ARCHITECTURE.md "\`integration\` [0-9]+개" || true
     check_comma_claim "tests_be" "$TESTS_BE" "docs/ARCHITECTURE.md" '[0-9,]+ backend tests across' || true
     check_comma_claim "tests_be" "$TESTS_BE" "docs/ko/ARCHITECTURE.md" '[0-9,]+ backend tests across' || true
     check_comma_claim "tests_be" "$TESTS_BE" "docs/STRATEGY.md"     '[0-9,]+ tests, [0-9]+ files \(statement' || true

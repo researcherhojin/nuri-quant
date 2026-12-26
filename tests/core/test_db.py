@@ -161,6 +161,8 @@ class TestUpsertPricesRejectsImpossibleRows:
     @pytest.mark.parametrize(
         "over",
         [
+            {"close": "bad"},
+            {"high": "NaN"},
             {"close": -1.0},
             {"close": 0.0},
             {"open": -0.01},
@@ -836,3 +838,13 @@ class TestUpsertArk:
         }
         assert upsert_ark([row], db_path=db_path) == 1
         assert query("SELECT ticker, direction FROM ark", db_path=db_path) == [{"ticker": "AAA", "direction": "Buy"}]
+
+
+@pytest.mark.parametrize("binary", [b"10.5", bytearray(b"10.5"), memoryview(b"10.5")])
+def test_binary_price_never_reaches_storage(db_path, binary):
+    bar = TestUpsertPricesRejectsImpossibleRows._bar
+    upsert_prices(pd.DataFrame([bar(close=11)]), db_path)
+    batch = pd.DataFrame([bar(close=binary), bar(ticker="TST_OK", close="10.5")])
+    upsert_prices(batch, db_path)
+    rows = query("SELECT close, typeof(close) AS kind FROM prices ORDER BY ticker", db_path=db_path)
+    assert [(r["close"], r["kind"]) for r in rows] == [(11, "real"), (10.5, "real")]

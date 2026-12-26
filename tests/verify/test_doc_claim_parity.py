@@ -300,3 +300,32 @@ class TestRoundTrip:
         # 0 이 되므로 행 전체가 아니라 테스트 수까지만 본다).
         assert frontend_row in after, "Frontend 테스트 수가 덮어써짐"
         assert "777 files" not in after, "손상된 값이 복구되지 않음"
+
+
+@pytest.mark.parametrize("options", ["-k test_seed_1", "-m slow", "-k no_match_here"])
+def test_filters_do_not_change_doc_counts(repo_copy, monkeypatch, options):
+    monkeypatch.delenv("PYTEST_ADDOPTS", raising=False)
+    assert _run(SYNC, repo_copy).returncode == 0
+    original = {p: p.read_bytes() for p in (repo_copy / "docs").rglob("*.md")}
+    assert _run(VERIFY, repo_copy).returncode == 0
+    monkeypatch.setenv("PYTEST_ADDOPTS", options)
+    assert _run(VERIFY, repo_copy).returncode == 0
+    assert _run(SYNC, repo_copy).returncode == 0
+    assert all(p.read_bytes() == data for p, data in original.items())
+    assert os.environ["PYTEST_ADDOPTS"] == options
+
+
+def test_collection_error_leaves_all_doc_claims_untouched(repo_copy):
+    (repo_copy / "tests/test_broken.py").write_text("def broken(")
+    original = {p: p.read_bytes() for p in (repo_copy / "docs").rglob("*.md")}
+    assert _run(SYNC, repo_copy).returncode != 0
+    assert all(p.read_bytes() == data for p, data in original.items())
+
+
+def test_partial_collection_cannot_rewrite_counts(repo_copy):
+    (repo_copy / "tests/conftest.py").write_text(
+        "def pytest_collection_modifyitems(config, items):\n    config.hook.pytest_deselected(items=[items.pop()])\n"
+    )
+    original = {p: p.read_bytes() for p in (repo_copy / "docs").rglob("*.md")}
+    assert _run(SYNC, repo_copy).returncode != 0
+    assert all(p.read_bytes() == data for p, data in original.items())

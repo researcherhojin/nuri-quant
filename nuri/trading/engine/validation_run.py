@@ -17,8 +17,12 @@
 import logging
 import os
 import tempfile
+from contextlib import ExitStack
 from pathlib import Path
 
+import pandas as pd
+
+from nuri.core.db import get_db
 from nuri.core.timezone import today_kst
 
 logger = logging.getLogger(__name__)
@@ -58,14 +62,36 @@ def run_validation() -> int:
         missing = [name for name in REQUIRED_OUTPUTS if not (staged / name).exists()]
         if missing:
             raise ValidationError(f"백테스트 결과 없음: {', '.join(missing)}")
-        scorecard.generate_validation_report(staged)
+        try:
+            card = scorecard.read_signal_csv(staged / "signal_scorecard.csv")
+        except pd.errors.EmptyDataError as exc:
+            raise ValidationError("빈 스코어카드") from exc
+        if not card["ticker"].isna().any():
+            raise ValidationError("스코어카드 합산 행 없음")
+        if not scorecard.generate_validation_report(staged):
+            raise ValidationError("검증 보고서 생성 실패")
 
-        # 스냅샷이 먼저, 공개가 마지막이다 — DB 쓰기가 실패하면 스코어카드도 옛것 그대로 남는다.
-        n = memory.save_snapshot(results_csv=staged / "signal_results.csv")
-
-        target.mkdir(exist_ok=True)
-        for path in sorted(staged.iterdir()):
-            os.replace(path, target / path.name)
+        # DB 커밋까지 실패하면 이미 교체한 파일도 되돌린다.
+        with ExitStack() as rollback:
+            with get_db() as conn:
+                n = memory.save_snapshot(results_csv=staged / "signal_results.csv", connection=conn, replace_day=True)
+                if not n:
+                    raise ValidationError("저장할 스냅샷 없음")
+                if not target.exists():
+                    os.replace(staged, target)
+                    rollback.callback(os.replace, target, staged)
+                else:
+                    for path in sorted(staged.iterdir()):
+                        dest = target / path.name
+                        backup = Path(tmp) / path.name
+                        if dest.exists():
+                            os.link(dest, backup)
+                        os.replace(path, dest)
+                        if backup.exists():
+                            rollback.callback(os.replace, backup, dest)
+                        else:
+                            rollback.callback(os.replace, dest, path)
+            rollback.pop_all()
 
     logger.info("재검증 완료: %s, 스냅샷 %d건", target.name, n)
     return n

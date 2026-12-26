@@ -20,6 +20,15 @@ logger = logging.getLogger(__name__)
 REPORT_DIR = Path(__file__).parent.parent.parent.parent / "data" / "reports"
 
 
+def read_signal_csv(path: Path) -> pd.DataFrame:
+    """식별자 NA와 앞자리 0을 보존한다. 빈 티커는 스코어카드 합산 행이다."""
+
+    def identifier(raw: str) -> str | None:
+        return raw or None
+
+    return pd.read_csv(path, converters={"ticker": identifier, "signal_id": identifier})
+
+
 def generate_validation_report(output_dir: Path | None = None) -> Path | None:
     """C-1/C-2/C-3 결과를 통합 Plotly HTML로 생성."""
     import plotly.graph_objects as go
@@ -65,7 +74,7 @@ def generate_validation_report(output_dir: Path | None = None) -> Path | None:
     )
 
     # ── 섹션 1: 시그널 승률 (PF 기준 정렬) ──
-    sig_df = pd.read_csv(signal_csv)
+    sig_df = read_signal_csv(signal_csv)
     # 전체합산 (ticker가 NaN인 행)만
     sig_total = sig_df[sig_df["ticker"].isna()].copy()
     sig_total = sig_total.sort_values("profit_factor", ascending=True)

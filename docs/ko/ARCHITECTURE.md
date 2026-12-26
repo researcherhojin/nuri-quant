@@ -530,7 +530,7 @@ data/
 
 ## 테스트
 
-10,739 backend tests across 479 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. collection 은 fast 10,696개, `slow` 28개, `integration` 15개로 이루어진다.
+10,783 backend tests across 479 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. collection 은 fast 10,740개, `slow` 28개, `integration` 15개로 이루어진다.
 
 2026-12-24(UTC) [`9b37740e` 의 main CI run](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767) 결과:
 
