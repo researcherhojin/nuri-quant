@@ -168,6 +168,20 @@ describe("TickerPage", () => {
     expect(screen.getByText("Beta")).toBeInTheDocument();
   });
 
+  it("separates report periods and filing dates without a bare percent sign", async () => {
+    const { TickerDetail } = await import("@/app/ticker/[symbol]/page-view");
+    const common = { investor: "Example", filing_date: "2023-08-14" };
+    mockFetchAPI.mockResolvedValueOnce({ ...fullData, superinvestors: [
+      { ...common, report_period: "2023-06-30", portfolio_pct: 0 },
+      { ...common, report_period: "2023-03-31", portfolio_pct: null },
+    ] });
+    render(await TickerDetail({ symbol: "DEMO" }));
+    expect(screen.getByText(/2023-06-30.*2023-08-14/)).toBeInTheDocument();
+    expect(screen.getByText(/2023-03-31.*2023-08-14/)).toBeInTheDocument();
+    expect(screen.getByText("0.0%")).toBeInTheDocument();
+    expect(screen.queryByText("%")).toBeNull();
+  });
+
   it("renders superinvestors", async () => {
     const mod = await import("@/app/ticker/[symbol]/page-view");
     const element = await mod.default({ params: Promise.resolve({ symbol: "AAPL" }) });

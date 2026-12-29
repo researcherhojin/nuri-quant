@@ -83,7 +83,7 @@ export function Research({ data, symbol }: { data: TickerReview; symbol: string 
         {ticker?.insider_trades?.length ? <div className={styles.tableScroll}><table><thead><tr><th>{T.PERSON}</th><th>{T.DATE}</th><th>{T.TRANSACTION}</th><th>{T.SHARES}</th></tr></thead><tbody>{ticker.insider_trades.map((r, i) => <tr key={i}><td>{r.insider_name || "—"}</td><td>{r.date || "—"}</td><td>{r.transaction_type || "—"}</td><td>{formatNum(r.shares, 0)}</td></tr>)}</tbody></table></div> : <p className={styles.empty}>{ticker ? T.NO_DATA : T.UNAVAILABLE}</p>}
       </Panel>
       <Panel title={T.INVESTORS}>
-        {ticker?.superinvestors?.length ? <div className={styles.tableScroll}><table><thead><tr><th>{T.PERSON}</th><th>{T.DATE}</th><th>{T.WEIGHT}</th></tr></thead><tbody>{ticker.superinvestors.map((r, i) => <tr key={i}><td>{r.investor}</td><td>{r.filing_date || "—"}</td><td>{r.portfolio_pct == null ? "—" : `${formatNum(r.portfolio_pct)}%`}</td></tr>)}</tbody></table></div> : <p className={styles.empty}>{ticker ? T.NO_DATA : T.UNAVAILABLE}</p>}
+        {ticker?.superinvestors?.length ? <div className={styles.tableScroll}><table><thead><tr><th>{T.PERSON}</th><th>{T.REPORT_PERIOD}</th><th>{T.FILING_DATE}</th><th>{T.WEIGHT}</th></tr></thead><tbody>{ticker.superinvestors.map((r, i) => <tr key={i}><td>{r.investor}</td><td>{r.report_period || "—"}</td><td>{r.filing_date || "—"}</td><td>{r.portfolio_pct == null ? "—" : `${formatNum(r.portfolio_pct)}%`}</td></tr>)}</tbody></table></div> : <p className={styles.empty}>{ticker ? T.NO_DATA : T.UNAVAILABLE}</p>}
       </Panel>
     </div>
     </>}

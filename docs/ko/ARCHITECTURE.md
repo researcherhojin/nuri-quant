@@ -150,7 +150,7 @@ flowchart TB
         JO["operate<br/>briefs · dispatchers · watchdogs · backup"]
     end
 
-    DB[("SQLite WAL · 72 tables")]
+    DB[("SQLite WAL · 75 tables")]
     RD["record_decisions()<br/>inside the consensus job"]
     OUT["Discord · dashboard · MCP"]
 
@@ -350,6 +350,16 @@ Pipeline 제어 API(`nuri/api/routes/pipeline.py`, `nuri/api/routes/pipeline_ref
 
 ### 종목 리서치 미리보기
 
+종목 상세 API는 확신 보유 비중 상위 5건을 반환하고 동률이면 최신 보고기간을 우선한다.
+13F의 `report_period`는 보고기간 말일이고 `filing_date`는 해당 분기에 반영한 마지막 접수일이다.
+두 날짜로 공개 시각을 추정하지 않는다. 마이그레이션 82는 화면용 빈 표만 추가한다.
+`store_verified_filings`는 검증된 원본부터 모든 개정을 순번대로 적용한다. 접수일이 겹치는 분기는 함께 적재한다.
+[SEC FAQ 58b·58c](https://www.sec.gov/rules-regulations/staff-guidance/frequently-asked-questions-about-form-13f)에 따라
+NEW HOLDINGS는 더하고 RESTATEMENT는 해당 분기를 교체한다. 표지 합계와 매핑, 접수번호, 개정 순서가
+맞지 않으면 갱신하지 않는다. 원문 행과 비중은 [SQLite 트랜잭션](https://www.sqlite.org/lang_transaction.html) 하나로 저장한다.
+정기 수집은 기존 표에 계속 저장하며 대조되지 않은 행의 보고기간은 미상으로 남는다.
+두 화면 모두 비중이 없으면 대시를 표시하고 0은 그대로 표시한다.
+
 `/ticker-next/[symbol]` 은 공개 리서치와 저장된 시스템 판단을 분리한다. 기업·펀드·fallback 보고서는
 `ReportFrame` / `ReportSection` 을 공유한다. 공개 briefing 생성은 중앙 LLM gateway 를 쓰며
 consensus 를 결코 다시 실행하지 않는다. 리서치 route 는 `ticker_research.py` 에, 공개 데이터와
@@ -425,7 +435,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 ## DB 스키마 (SQLite, WAL 모드)
 
-전체 테이블 수는 [런타임 토폴로지](#런타임-토폴로지) 다이어그램에 한 번만 나오며, `make verify-doc-counts` 가 그곳에서 검사한다(81 migrations as of 2026-12-20). 주요 테이블:
+전체 테이블 수는 [런타임 토폴로지](#런타임-토폴로지) 다이어그램에 한 번만 나오며, `make verify-doc-counts` 가 그곳에서 검사한다(82 migrations as of 2026-12-20). 주요 테이블:
 
 | 테이블 | 용도 |
 |-------|---------|
@@ -530,7 +540,7 @@ data/
 
 ## 테스트
 
-10,783 backend tests across 479 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. collection 은 fast 10,740개, `slow` 28개, `integration` 15개로 이루어진다.
+10,790 backend tests across 480 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. collection 은 fast 10,747개, `slow` 28개, `integration` 15개로 이루어진다.
 
 2026-12-24(UTC) [`9b37740e` 의 main CI run](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767) 결과:
 

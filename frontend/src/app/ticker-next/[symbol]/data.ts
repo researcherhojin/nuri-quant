@@ -27,7 +27,7 @@ export const tickerSchema = z.object({
   analyst_ratings: z.array(z.object({ firm: z.string(), date: text, to_grade: text, action: text, target_price: num })).optional(),
   earnings: z.array(z.object({ quarter: text, eps_actual: num, eps_estimate: num, surprise_pct: num })).optional(),
   insider_trades: z.array(z.object({ date: text, insider_name: text, transaction_type: text, shares: num })).optional(),
-  superinvestors: z.array(z.object({ investor: z.string(), portfolio_pct: num, filing_date: text })).optional(),
+  superinvestors: z.array(z.object({ investor: z.string(), portfolio_pct: num, filing_date: text, report_period: text })).optional(),
 });
 
 export const pricesSchema = z.object({ prices: z.array(z.object({

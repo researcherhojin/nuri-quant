@@ -428,7 +428,7 @@ export const TICKER_PREVIEW = {
   VETO_CONFIDENCE_NOTE: "위험 규칙이 최종 판정을 결정했습니다. 확신도 100이 전체 에이전트의 만장일치를 뜻하지 않습니다.",
   RATINGS: "애널리스트 의견", EARNINGS: "분기 실적", INSIDERS: "내부자 거래", INVESTORS: "주요 투자자 공시",
   FIRM: "기관", GRADE: "등급 / 변경", TARGET: "외부 목표가", PERIOD: "결산일", ACTUAL: "실제 EPS", ESTIMATE: "예상 EPS",
-  DATE: "기준일", PERSON: "이름", TRANSACTION: "거래 구분", SHARES: "주식 수", WEIGHT: "공시 비중",
+  DATE: "기준일", PERSON: "이름", TRANSACTION: "거래 구분", SHARES: "주식 수", WEIGHT: "공시 비중", REPORT_PERIOD: "보고기간 말일", FILING_DATE: "접수일",
   HISTORY_NOTE: "최근 12건의 저장된 판정입니다. 현재 합의와 별개이며, 각 행에서 당시 근거를 확인할 수 있습니다.",
   ACTION: "판정", OUTCOME: "추적 결과", RETURN_7D: "7일 수익률", RETURN_30D: "30일 수익률", OPEN: "근거 보기",
   SOURCE_NOTE: "각 자료에 저장된 기준일을 표시합니다. 외부 의견은 시스템 판정과 별개입니다.",
