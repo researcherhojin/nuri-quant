@@ -41,7 +41,9 @@ interface InsiderTrade {
 
 interface SuperInvestor {
   investor: string;
-  portfolio_pct?: number;
+  portfolio_pct?: number | null;
+  report_period?: string | null;
+  filing_date?: string | null;
 }
 
 interface TickerData {
@@ -309,8 +311,13 @@ export async function TickerDetail({ symbol }: { symbol: string }) {
               <div className="space-y-1.5">
                 {supers.map((s: SuperInvestor, i: number) => (
                   <div key={i} className="flex justify-between text-xs bg-muted/50 rounded-sm px-2.5 py-1.5">
-                    <span className="text-foreground/80">{s.investor}</span>
-                    <span className="text-muted-foreground font-medium">{s.portfolio_pct?.toFixed(1)}%</span>
+                    <div>
+                      <span className="text-foreground/80">{s.investor}</span>
+                      <p className="text-muted-foreground">
+                        {TICKER_PREVIEW.REPORT_PERIOD} {s.report_period || "—"} · {TICKER_PREVIEW.FILING_DATE} {s.filing_date || "—"}
+                      </p>
+                    </div>
+                    <span className="text-muted-foreground font-medium">{s.portfolio_pct == null ? "—" : `${s.portfolio_pct.toFixed(1)}%`}</span>
                   </div>
                 ))}
               </div>

@@ -150,7 +150,7 @@ flowchart TB
         JO["operate<br/>briefs · dispatchers · watchdogs · backup"]
     end
 
-    DB[("SQLite WAL · 72 tables")]
+    DB[("SQLite WAL · 75 tables")]
     RD["record_decisions()<br/>inside the consensus job"]
     OUT["Discord · dashboard · MCP"]
 
@@ -350,6 +350,18 @@ The decision detail page (`/decisions/{id}`) displays the recorded benchmark, tr
 
 ### Ticker research preview
 
+The ticker detail API keeps the five largest conviction weights. For equal weights, newer
+report periods come first. Each 13F row separates nullable `report_period` (quarter end)
+from `filing_date` (latest filing included in that quarter). Neither is a publication timestamp.
+Migration 82 adds an empty display projection. Only independently reconciled, complete
+filing chains belong in `store_verified_filings`. Load all quarters sharing a filing date together.
+Apply amendments in sequence. NEW HOLDINGS supplements the quarter and RESTATEMENT replaces it
+([SEC FAQ 58b–58c](https://www.sec.gov/rules-regulations/staff-guidance/frequently-asked-questions-about-form-13f)).
+Reject conflicting accessions, incomplete sequences, mismatched totals or ambiguous mappings.
+Publish lines and weights in one [SQLite transaction](https://www.sqlite.org/lang_transaction.html).
+The scheduled collector still writes the legacy table. Unmatched rows keep an unknown period.
+Both ticker pages show a dash for missing weights and preserve zero.
+
 `/ticker-next/[symbol]` separates public research from stored system judgments. Company, fund and
 fallback reports share `ReportFrame` / `ReportSection`; public briefing generation uses the central
 LLM gateway and never reruns consensus. Research routes live in `ticker_research.py`, public data
@@ -425,7 +437,7 @@ Configured in `.env` (see `.env.example`) unless noted otherwise. Every key is o
 
 ## DB Schema (SQLite, WAL mode)
 
-The total table count appears once, in the [Runtime Topology](#runtime-topology) diagram, where `make verify-doc-counts` checks it (81 migrations as of 2026-12-20). Key tables:
+The total table count appears once, in the [Runtime Topology](#runtime-topology) diagram, where `make verify-doc-counts` checks it (82 migrations as of 2026-12-20). Key tables:
 
 | Table | Purpose |
 |-------|---------|
@@ -530,7 +542,7 @@ data/
 
 ## Testing
 
-10,783 backend tests across 479 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. The collection consists of 10,740 fast, 28 `slow` and 15 `integration` tests.
+10,790 backend tests across 480 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. The collection consists of 10,747 fast, 28 `slow` and 15 `integration` tests.
 
 Results of the [main CI run for `9b37740e`](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767) on 2026-12-24 (UTC):
 

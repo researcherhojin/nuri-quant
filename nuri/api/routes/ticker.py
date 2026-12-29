@@ -275,6 +275,41 @@ def get_latest_prices(tickers: str = Query(..., description="Comma-separated tic
     return {"prices": result}
 
 
+def _superinvestor_rows(ticker: str) -> list[dict]:
+    # A read-only API may start before the scheduler migrates the database.
+    tables = query(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('superinvestor_reports', 'superinvestor_weights', 'superinvestor_lines')"
+    )
+    if len(tables) != 3:
+        return query(
+            "SELECT investor, portfolio_pct, filing_date, NULL AS report_period FROM superinvestors "
+            "WHERE ticker=? AND investor_class='conviction' ORDER BY portfolio_pct DESC, filing_date DESC, investor LIMIT 5",
+            (ticker,),
+        )
+    return query(
+        """
+        SELECT investor, portfolio_pct, filing_date, report_period
+        FROM (
+            SELECT investor, portfolio_pct, filing_date, NULL AS report_period
+            FROM superinvestors AS old
+            WHERE ticker=? AND investor_class='conviction' AND NOT EXISTS (
+                SELECT 1 FROM superinvestor_reports AS src
+                JOIN superinvestor_lines AS verified USING(cik, accession)
+                WHERE src.investor=old.investor AND src.filing_date=old.filing_date AND verified.ticker=old.ticker
+            )
+            UNION ALL
+            SELECT src.investor, w.portfolio_pct, MAX(src.filing_date), w.report_period
+            FROM superinvestor_weights AS w JOIN superinvestor_reports AS src USING(cik, report_period)
+            WHERE w.ticker=?
+            GROUP BY w.cik, w.report_period, src.investor, w.portfolio_pct
+        )
+        ORDER BY portfolio_pct DESC, report_period DESC, filing_date DESC, investor
+        LIMIT 5
+        """,
+        (ticker, ticker),
+    )
+
+
 @router.get("/ticker/{symbol}")
 def get_ticker_detail(symbol: str, stored_only: bool = False):
     """단일 종목의 모든 분석 데이터."""
@@ -333,12 +368,7 @@ def get_ticker_detail(symbol: str, stored_only: bool = False):
     result["estimates"] = dict(est[0]) if est else None
 
     # 8. 슈퍼투자자 보유
-    si = query(
-        "SELECT investor, portfolio_pct, filing_date FROM superinvestors "
-        "WHERE ticker=? AND investor_class = 'conviction' ORDER BY portfolio_pct DESC LIMIT 5",
-        (ticker,),
-    )
-    result["superinvestors"] = [dict(s) for s in si]
+    result["superinvestors"] = [dict(s) for s in _superinvestor_rows(ticker)]
 
     # 9. 최근 시그널 — universe 스캔 결과 5분 캐시에서 필터 (매 GET 재스캔 제거)
     result["signals"] = [] if stored_only else _get_signals(ticker)

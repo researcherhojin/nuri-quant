@@ -141,7 +141,7 @@ describe("Research", () => {
     ]);
     expect(cells(panel(T.EARNINGS))).toEqual([["—", formatNum(1.234, 2), "—"]]);
     expect(cells(panel(T.INSIDERS))).toEqual([["—", "—", "—", formatNum(1_000, 0)]]);
-    expect(cells(panel(T.INVESTORS))).toEqual([["Example Fund LP", "—", "—"], ["Sample Capital", "2025-12-31", `${formatNum(4.5)}%`]]);
+    expect(cells(panel(T.INVESTORS))).toEqual([["Example Fund LP", "—", "—", "—"], ["Sample Capital", "—", "2025-12-31", `${formatNum(4.5)}%`]]);
   });
 });
 
@@ -254,4 +254,16 @@ describe("SourceDates", () => {
     render(<SourceDates data={empty} />);
     expect(screen.queryByText(T.MISSING_SOURCES, { exact: false })).not.toBeInTheDocument();
   });
+});
+
+it("같은 접수일에 보고기간과 결측 비중을 구분한다", () => {
+  const common = { investor: "Example", filing_date: "2023-08-14" };
+  render(<Research symbol="DEMO" data={{ ...empty, ticker: ticker({ superinvestors: [
+    { ...common, report_period: "2023-06-30", portfolio_pct: 0 },
+    { ...common, report_period: "2023-03-31", portfolio_pct: null },
+  ] }) }} />);
+  expect(cells(panel(T.INVESTORS))).toEqual([
+    ["Example", "2023-06-30", "2023-08-14", `${formatNum(0)}%`],
+    ["Example", "2023-03-31", "2023-08-14", "—"],
+  ]);
 });

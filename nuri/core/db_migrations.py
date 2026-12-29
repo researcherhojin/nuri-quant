@@ -2558,4 +2558,46 @@ _MIGRATIONS: list[tuple[int, str, str]] = [
         ALTER TABLE strategy_memory ADD COLUMN entry_dates INTEGER;
         """,
     ),
+    (
+        82,
+        "Verified 13F reporting periods for ticker detail",
+        """
+        CREATE TABLE superinvestor_reports (
+            cik TEXT NOT NULL,
+            accession TEXT NOT NULL,
+            investor TEXT NOT NULL,
+            report_period TEXT NOT NULL,
+            filing_date TEXT NOT NULL,
+            sequence INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            digest TEXT NOT NULL,
+            UNIQUE(cik, report_period, sequence),
+            PRIMARY KEY (cik, accession)
+        );
+        CREATE INDEX idx_report_source ON superinvestor_reports(investor, filing_date);
+        CREATE TABLE superinvestor_lines (
+            cik TEXT NOT NULL,
+            accession TEXT NOT NULL,
+            ordinal INTEGER NOT NULL,
+            cusip TEXT NOT NULL,
+            security_class TEXT NOT NULL,
+            unit TEXT NOT NULL,
+            option_side TEXT NOT NULL,
+            ticker TEXT NOT NULL,
+            quantity INTEGER NOT NULL,
+            amount INTEGER NOT NULL,
+            PRIMARY KEY(cik, accession, ordinal),
+            FOREIGN KEY(cik, accession) REFERENCES superinvestor_reports(cik, accession)
+        );
+        CREATE INDEX idx_source_ticker ON superinvestor_lines(cik, accession, ticker);
+        CREATE TABLE superinvestor_weights (
+            cik TEXT NOT NULL,
+            report_period TEXT NOT NULL,
+            ticker TEXT NOT NULL,
+            portfolio_pct REAL CHECK(portfolio_pct BETWEEN 0 AND 100),
+            PRIMARY KEY (cik, report_period, ticker)
+        );
+        CREATE INDEX idx_report_ticker ON superinvestor_weights(ticker);
+        """,
+    ),
 ]
