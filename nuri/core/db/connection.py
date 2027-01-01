@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -139,3 +139,25 @@ def _apply_migrations(conn: sqlite3.Connection) -> None:
                 (version, desc),
             )
             conn.commit()
+
+
+@contextmanager
+def restore_offline_backup(path: Path) -> Iterator[sqlite3.Connection]:
+    """검증한 오프라인 단일 파일만 메모리로 복원한다."""
+    if any(os.path.lexists(str(path) + suffix) for suffix in ("-wal", "-shm", "-journal")):
+        raise ValueError("Not a standalone backup")
+    with (
+        closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as source,
+        closing(sqlite3.connect(":memory:")) as restored,
+    ):
+        source.execute("PRAGMA query_only=ON")
+        source.backup(restored)
+        restored.execute("PRAGMA trusted_schema=OFF")
+        restored.execute("PRAGMA temp_store=MEMORY")
+        restored.execute("PRAGMA query_only=ON")
+        if (
+            restored.execute("PRAGMA integrity_check").fetchall() != [("ok",)]
+            or restored.execute("PRAGMA foreign_key_check").fetchone()
+        ):
+            raise ValueError("Invalid backup")
+        yield restored
