@@ -11,7 +11,8 @@ from threading import Barrier
 import pytest
 
 from nuri.core.db import get_db, init_db
-from nuri.core.superinvestor_reports import Position, VerifiedFiling, store_verified_filings
+from nuri.core.db.connection import restore_offline_backup
+from nuri.core.superinvestor_reports import Position, VerifiedFiling, store_verified_filings, verify_filings
 from scripts.verify.audit_13f import audit, main
 
 CIK = "0000000001"
@@ -184,6 +185,36 @@ def bundle(folder, raw=RAW):
     data = json.dumps(spec).encode()
     (folder / "manifest.json").write_bytes(data)
     return sha(data)
+
+
+def test_restore_rejects_orphaned_filing_lines(tmp_path):
+    path = tmp_path.resolve() / "test.db"
+    init_db(path)
+    save(path, ORIGINAL)
+    with get_db(path) as c:
+        c.execute("PRAGMA foreign_keys=OFF")
+        c.execute("DELETE FROM superinvestor_reports")
+        assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert c.execute("PRAGMA foreign_key_check").fetchone()[0] == "superinvestor_lines"
+    with pytest.raises(ValueError, match="Invalid backup"), restore_offline_backup(path):
+        pytest.fail("Restored orphaned filing lines")
+
+
+@pytest.mark.parametrize(
+    "extra_quarter, error", [("archive", "Archive coverage mismatch"), ("database", "Unexpected stored rows")]
+)
+def test_verify_requires_same_quarters_in_archive_and_database(tmp_path, extra_quarter, error):
+    path = tmp_path / "test.db"
+    init_db(path)
+    june = replace(ORIGINAL, report_period=date(2025, 6, 30), filing_date=date(2025, 8, 12), accession="june")
+    save(path, ORIGINAL)
+    archive = [ORIGINAL]
+    if extra_quarter == "archive":
+        archive.append(june)
+    else:
+        save(path, june)
+    with get_db(path, readonly=True) as c, pytest.raises(ValueError, match=error):
+        verify_filings(c, "Example", CIK, archive)
 
 
 def test_read_only_restore_and_candidates(tmp_path):

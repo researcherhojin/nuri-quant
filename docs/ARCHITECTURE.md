@@ -542,7 +542,7 @@ data/
 
 ## Testing
 
-10,823 backend tests across 481 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. The collection consists of 10,780 fast, 28 `slow` and 15 `integration` tests.
+10,826 backend tests across 481 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. The collection consists of 10,783 fast, 28 `slow` and 15 `integration` tests.
 
 Results of the [main CI run for `9b37740e`](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767) on 2026-12-24 (UTC):
 
