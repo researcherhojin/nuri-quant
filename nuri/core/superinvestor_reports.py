@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from datetime import date
@@ -30,12 +31,22 @@ class VerifiedFiling:
     positions: tuple[Position, ...]
     entry_count: int
     total_value: int
+    source_sha256: str | None = None
 
 
 def _validate(f: VerifiedFiling) -> None:
     if (f.report_period.month, f.report_period.day) not in {(3, 31), (6, 30), (9, 30), (12, 31)}:
         raise ValueError("Invalid report period")
-    if not f.accession.strip() or f.filing_date < f.report_period or type(f.sequence) is not int:
+    if f.source_sha256 is not None and not re.fullmatch("[0-9a-f]{64}", f.source_sha256):
+        raise ValueError("Invalid source fingerprint")
+    if type(f.entry_count) is not int or type(f.total_value) is not int:
+        raise ValueError("Invalid cover totals")
+    if (
+        not f.accession
+        or f.accession.strip() != f.accession
+        or f.filing_date < f.report_period
+        or type(f.sequence) is not int
+    ):
         raise ValueError("Invalid filing identity")
     if not f.positions or len(f.positions) != f.entry_count or sum(r.amount for r in f.positions) != f.total_value:
         raise ValueError("Incomplete information table")
@@ -77,12 +88,29 @@ def _weights(chain: list[VerifiedFiling]) -> dict[str, float | None]:
     return {t: round(v * 100 / denominator, 4) if denominator else None for t, v in totals.items()}
 
 
-def store_verified_filings(investor: str, cik: str, filings: list[VerifiedFiling]) -> None:
-    """Require original and every amendment for each supplied quarter, in any input order."""
-    if not investor.strip() or not cik.isascii() or not cik.isdigit() or len(cik) != 10 or not filings:
+def _digest(fields, positions, source_sha256: str | None) -> str:
+    # 기존 검증본의 지문 형식은 유지한다. 원문 연결 후에는 본문 변경도 충돌이다.
+    payload = [fields, positions] if source_sha256 is None else [fields, positions, source_sha256]
+    return hashlib.sha256(json.dumps(payload).encode()).hexdigest()
+
+
+def filing_digest(f: VerifiedFiling) -> str:
+    fields = (f.report_period.isoformat(), f.filing_date.isoformat(), f.sequence, f.kind)
+    return _digest(fields, f.positions, f.source_sha256)
+
+
+def _prepare(investor: str, cik: str, filings: list[VerifiedFiling]):
+    if (
+        not investor.strip()
+        or investor.strip() != investor
+        or not cik.isascii()
+        or not cik.isdigit()
+        or len(cik) != 10
+        or not filings
+    ):
         raise ValueError("Missing 13F identity")
     chains = defaultdict(list)
-    sources = {}
+    sources: dict[str, VerifiedFiling] = {}
     for f in filings:
         _validate(f)
         if f.accession in sources:
@@ -91,36 +119,113 @@ def store_verified_filings(investor: str, cik: str, filings: list[VerifiedFiling
             continue
         sources[f.accession] = f
         chains[f.report_period.isoformat()].append(f)
-    weights = {p: _weights(sorted(chain, key=lambda f: f.sequence)) for p, chain in chains.items()}
-    with get_db() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        existing = {}
-        for old_cik, name, acc, period, digest in conn.execute(
-            "SELECT cik, investor, accession, report_period, digest FROM superinvestor_reports WHERE cik=? OR investor=?",
-            (cik, investor),
-        ):
-            if (old_cik, name) != (cik, investor):
-                raise ValueError("Ambiguous investor")
-            if period in weights and acc not in sources:
+    for chain in chains.values():
+        chain.sort(key=lambda f: f.sequence)
+    return sources, {p: _weights(chain) for p, chain in chains.items()}
+
+
+def _stored_lines(conn, cik, acc):
+    lines = conn.execute(
+        "SELECT ordinal,cusip,security_class,unit,option_side,ticker,quantity,amount "
+        "FROM superinvestor_lines WHERE cik=? AND accession=? ORDER BY ordinal",
+        (cik, acc),
+    )
+    return list(map(tuple, lines))
+
+
+def _require_source_fingerprints(conn, cik, sources):
+    if any(f.source_sha256 is None for f in sources.values()):
+        raise ValueError("Missing source fingerprint")
+    # 기관 전체가 대조 대상이다. 입력에서 빠진 분기도 저장된 행으로 구 지문 여부를 판별한다.
+    for acc, period, day, seq, kind, digest in conn.execute(
+        "SELECT accession, report_period, filing_date, sequence, kind, digest FROM superinvestor_reports WHERE cik=?",
+        (cik,),
+    ):
+        if acc in sources:
+            continue
+        positions = [row[1:] for row in _stored_lines(conn, cik, acc)]
+        if _digest((period, day, seq, kind), positions, None) == digest:
+            raise ValueError("Missing source fingerprint")
+
+
+def _check_existing(conn, investor, cik, sources, periods):
+    existing = set()
+    chains = defaultdict(list)
+    for owner, name, acc, period, day, seq, kind, digest in conn.execute(
+        "SELECT cik, investor, accession, report_period, filing_date, sequence, kind, digest FROM superinvestor_reports"
+    ):
+        if (owner == cik) != (name == investor):
+            raise ValueError("Ambiguous investor")
+        if acc not in sources:
+            if owner == cik and period in periods:
                 raise ValueError("Missing prior filing")
-            existing[acc] = digest
+            continue
+        f = sources[acc]
+        if (
+            owner != cik
+            or acc in existing
+            or (period, day, seq, kind, digest)
+            != (f.report_period.isoformat(), f.filing_date.isoformat(), f.sequence, f.kind, filing_digest(f))
+        ):
+            raise ValueError("Conflicting accession")
+        if _stored_lines(conn, cik, acc) != [(i, *r) for i, r in enumerate(f.positions, 1)]:
+            raise ValueError("Stored lines differ")
+        existing.add(acc)
+        chains[period].append(f)
+    for period in periods:
+        actual = conn.execute(
+            "SELECT ticker,portfolio_pct FROM superinvestor_weights WHERE cik=? AND report_period=? ORDER BY ticker",
+            (cik, period),
+        )
+        expected = _weights(sorted(chains[period], key=lambda f: f.sequence))
+        if list(map(tuple, actual)) != sorted(expected.items()):
+            raise ValueError("Stored weights differ")
+    return existing
+
+
+def store_verified_filings(investor: str, cik: str, filings: list[VerifiedFiling], *, db_path=None) -> None:
+    """Supply complete quarters. A manager with legacy fingerprints permits exact replays only."""
+    sources, weights = _prepare(investor, cik, filings)
+    with get_db(db_path=db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = _check_existing(conn, investor, cik, sources, weights)
+        if existing == sources.keys():
+            return
+        _require_source_fingerprints(conn, cik, sources)
+        changed = set()
         for acc, f in sources.items():
-            fields = (f.report_period.isoformat(), f.filing_date.isoformat(), f.sequence, f.kind)
-            digest = hashlib.sha256(json.dumps([fields, f.positions]).encode()).hexdigest()
             if acc in existing:
-                if existing[acc] != digest:
-                    raise ValueError("Conflicting accession")
                 continue
+            period = f.report_period.isoformat()
+            changed.add(period)
             conn.execute(
-                "INSERT INTO superinvestor_reports VALUES(?,?,?,?,?,?,?,?)", (cik, acc, investor, *fields, digest)
+                "INSERT INTO superinvestor_reports VALUES(?,?,?,?,?,?,?,?)",
+                (cik, acc, investor, period, f.filing_date.isoformat(), f.sequence, f.kind, filing_digest(f)),
             )
             conn.executemany(
                 "INSERT INTO superinvestor_lines VALUES(?,?,?,?,?,?,?,?,?,?)",
                 [(cik, acc, i, *r) for i, r in enumerate(f.positions, 1)],
             )
-        for period, positions in weights.items():
+        for period in changed:
             conn.execute("DELETE FROM superinvestor_weights WHERE cik=? AND report_period=?", (cik, period))
             conn.executemany(
                 "INSERT INTO superinvestor_weights(cik, report_period, ticker, portfolio_pct) VALUES (?, ?, ?, ?)",
-                [(cik, period, ticker, pct) for ticker, pct in positions.items()],
+                [(cik, period, ticker, pct) for ticker, pct in weights[period].items()],
             )
+
+
+def verify_filings(conn, investor: str, cik: str, filings: list[VerifiedFiling]) -> dict[str, int]:
+    """Compare the complete archive for one manager to a restored snapshot."""
+    sources, weights = _prepare(investor, cik, filings)
+    existing = _check_existing(conn, investor, cik, sources, weights)
+    counts = {
+        "reports": len(sources),
+        "lines": sum(f.entry_count for f in sources.values()),
+        "weights": sum(map(len, weights.values())),
+    }
+    if existing != sources.keys() or len(sources) != len(filings):
+        raise ValueError("Archive coverage mismatch")
+    for table, count in counts.items():
+        if conn.execute(f"SELECT COUNT(*) FROM superinvestor_{table} WHERE cik=?", (cik,)).fetchone()[0] != count:
+            raise ValueError("Unexpected stored rows")
+    return counts

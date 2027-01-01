@@ -19,7 +19,7 @@ def filing(period, acc, day, value, seq=0, kind="ORIGINAL", ticker="DEMO"):
         Position("000000002", "COM", "SH", "", "REST", 1, 100 - value),
         Position("000000003", "COM", "SH", "", "ZERO", 1, 0),
     )
-    return VerifiedFiling(period, acc, day, seq, kind, entries, 3, 100)
+    return VerifiedFiling(period, acc, day, seq, kind, entries, 3, 100, source_sha256="a" * 64)
 
 
 def rows(client, ticker="DEMO"):
@@ -151,7 +151,7 @@ def test_weights_keep_top_five_and_unrelated_legacy(client):
         store_verified_filings(
             "Example" if i == 0 else f"Fund {i}",
             f"{i + 1:010}",
-            [filing(JUNE, "c", AUG, i)],
+            [filing(JUNE, f"c{i}", AUG, i)],
         )
     assert [r["portfolio_pct"] for r in rows(client)] == [6, 5, 4, 3, 2]
     assert rows(client, "OTHER") == old
