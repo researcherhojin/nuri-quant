@@ -183,15 +183,23 @@ def _check_existing(conn, investor, cik, sources, periods):
     return existing
 
 
-def store_verified_filings(investor: str, cik: str, filings: list[VerifiedFiling], *, db_path=None) -> None:
-    """Supply complete quarters. A manager with legacy fingerprints permits exact replays only."""
+def store_verified_filings(
+    investor: str, cik: str, filings: list[VerifiedFiling], *, db_path=None, full_archive: bool = False
+) -> None:
+    """Supply complete quarters or reconcile an entire manager archive under the write lock."""
+    if full_archive and db_path is None:
+        raise ValueError("Full archive requires an explicit database")
     sources, weights = _prepare(investor, cik, filings)
     with get_db(db_path=db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         existing = _check_existing(conn, investor, cik, sources, weights)
-        if existing == sources.keys():
+        if not full_archive and existing == sources.keys():
             return
         _require_source_fingerprints(conn, cik, sources)
+        if full_archive:
+            count = conn.execute("SELECT COUNT(*) FROM superinvestor_reports WHERE cik=?", (cik,)).fetchone()[0]
+            if len(sources) != len(filings) or len(existing) != count:
+                raise ValueError("Archive coverage mismatch")
         changed = set()
         for acc, f in sources.items():
             if acc in existing:
@@ -212,6 +220,8 @@ def store_verified_filings(investor: str, cik: str, filings: list[VerifiedFiling
                 "INSERT INTO superinvestor_weights(cik, report_period, ticker, portfolio_pct) VALUES (?, ?, ?, ?)",
                 [(cik, period, ticker, pct) for ticker, pct in weights[period].items()],
             )
+        if full_archive:
+            verify_filings(conn, investor, cik, filings)
 
 
 def verify_filings(conn, investor: str, cik: str, filings: list[VerifiedFiling]) -> dict[str, int]:

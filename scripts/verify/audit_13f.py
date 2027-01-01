@@ -68,8 +68,9 @@ def _filing(data: bytes, cik: str, acc: str, mapping: dict[str, str]) -> Verifie
     period = datetime.strptime(field("CONFORMED PERIOD OF REPORT"), "%Y%m%d").date()
     filed = datetime.strptime(field("FILED AS OF DATE"), "%Y%m%d").date()
     form = field("CONFORMED SUBMISSION TYPE")
-    seq = int(_field(primary, "amendmentNo", "0"))
-    kind = _field(primary, "amendmentType", "ORIGINAL")
+    amendment = form == "13F-HR/A"
+    seq = int(_field(primary, "amendmentNo")) if amendment else 0
+    kind = _field(primary, "amendmentType") if amendment else "ORIGINAL"
     # 이 점검기는 2023년 이후 달러 단위의 X0202 주식 공시만 다룬다.
     if (
         field("ACCESSION NUMBER") != acc
@@ -80,6 +81,8 @@ def _filing(data: bytes, cik: str, acc: str, mapping: dict[str, str]) -> Verifie
         or _field(primary, "periodOfReport") != period.strftime("%m-%d-%Y")
         or _field(primary, "reportCalendarOrQuarter") != period.strftime("%m-%d-%Y")
         or _field(primary, "submissionType") != form
+        or (amendment and (seq < 1 or kind not in ("NEW HOLDINGS", "RESTATEMENT")))
+        or (not amendment and (primary.findall(".//{*}amendmentNo") or primary.findall(".//{*}amendmentType")))
         or form != ("13F-HR/A" if seq else "13F-HR")
         or _field(primary, "isAmendment", "false") != ("true" if seq else "false")
     ):
@@ -137,7 +140,7 @@ def _stage(name):
         raise AuditFailure(name) from exc
 
 
-def audit(folder: Path, manifest_sha256: str) -> dict:
+def read_manifest(folder: Path, manifest_sha256: str) -> dict:
     with _stage("manifest"):
         folder = folder.absolute()
         info = folder.lstat()
@@ -148,10 +151,10 @@ def audit(folder: Path, manifest_sha256: str) -> dict:
                 raise ValueError("Expected canonical path")
         except RuntimeError:
             raise AuditFailure("manifest") from None
-        spec = json.loads(_read(folder / "manifest.json", manifest_sha256), object_pairs_hook=_unique)
-    with _stage("backup_checksum"):
-        backup = folder / "backup.db"
-        _check(backup, spec["backup_sha256"])
+        return json.loads(_read(folder / "manifest.json", manifest_sha256), object_pairs_hook=_unique)
+
+
+def read_filings(folder: Path, spec: dict, *, sizes: dict[str, int] | None = None) -> list[VerifiedFiling]:
     with _stage("archive"):
         files = spec["filings"]
         if (
@@ -162,10 +165,21 @@ def audit(folder: Path, manifest_sha256: str) -> dict:
             raise ValueError("Invalid accession list")
         if {p.name for p in folder.glob("*.txt")} != {a + ".txt" for a in files}:
             raise ValueError("Archive coverage mismatch")
-        filings = [
-            _filing(_read(folder / (a + ".txt"), digest), spec["cik"], a, spec["mapping"])
-            for a, digest in files.items()
-        ]
+        filings = []
+        for acc, digest in files.items():
+            data = _read(folder / (acc + ".txt"), digest)
+            if sizes is not None and len(data) != sizes[acc]:
+                raise ValueError("Submission size mismatch")
+            filings.append(_filing(data, spec["cik"], acc, spec["mapping"]))
+        return filings
+
+
+def audit(folder: Path, manifest_sha256: str) -> dict:
+    spec = read_manifest(folder, manifest_sha256)
+    with _stage("backup_checksum"):
+        backup = folder / "backup.db"
+        _check(backup, spec["backup_sha256"])
+    filings = read_filings(folder, spec)
     with _stage("restore"), restore_offline_backup(backup) as restored:
         with _stage("reconciliation"):
             counts = verify_filings(restored, spec["investor"], spec["cik"], filings)
