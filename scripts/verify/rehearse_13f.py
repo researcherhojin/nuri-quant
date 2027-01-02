@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 from datetime import date, datetime
 from itertools import groupby
 from pathlib import Path
@@ -25,7 +26,8 @@ class Submission(NamedTuple):
     size: int
 
 
-def _index(submissions: dict) -> dict[str, Submission]:
+def submission_index(raw: bytes) -> dict[str, Submission]:
+    submissions = json.loads(raw, object_pairs_hook=_unique)
     history = submissions["filings"]
     recent = history["recent"]
     if (
@@ -45,7 +47,15 @@ def _index(submissions: dict) -> dict[str, Submission]:
             continue
         report = date.fromisoformat(period)
         stamp = datetime.fromisoformat(accepted)
-        if form not in ("13F-HR", "13F-HR/A") or report < START or stamp.tzinfo is None or acc in expected:
+        if (
+            form not in ("13F-HR", "13F-HR/A")
+            or report < START
+            or stamp.tzinfo is None
+            or not re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", acc)
+            or acc in expected
+            or type(size) is not int
+            or not 0 < size <= 32 * 1024 * 1024
+        ):
             raise ValueError("Unsupported or duplicate submission")
         expected[acc] = Submission(report, filed, form, stamp, size)
     return expected
@@ -58,7 +68,12 @@ def collect_refresh(folder: Path, manifest_sha256: str) -> list[VerifiedFiling]:
         if (spec["cik"], spec["investor"], spec["value_unit"]) != (CIK, INVESTOR, "USD"):
             raise ValueError("Unsupported manager or value unit")
         raw = _read(folder / "submissions.json", spec["submissions_sha256"])
-        expected = _index(json.loads(raw, object_pairs_hook=_unique))
+        expected = submission_index(raw)
+    return validate_archive(folder, spec, expected)
+
+
+def validate_archive(folder: Path, spec: dict, expected: dict[str, Submission]) -> list[VerifiedFiling]:
+    with _stage("submissions"):
         if expected.keys() != spec["filings"].keys():
             raise ValueError("Incomplete SEC archive")
 
