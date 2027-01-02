@@ -115,7 +115,7 @@ case "$MODE" in
         # 3주 실패하는 동안 스냅샷 717개 · 161G 가 쌓였다. VACUUM 뒤여도 같다 — 디스크가
         # 차서 VACUUM 이 죽으면 `set -e` 가 정리를 건너뛰어 디스크가 영영 안 비워진다.
         echo "[primary] cleanup snapshot >7 days"
-        find "$SNAPSHOTS_DIR" -name 'snapshot_*.db' -mtime +7 -delete 2>/dev/null || true
+        find "$SNAPSHOTS_DIR" \( -name 'snapshot_*.db' -o -name 'snapshot_*.db.partial' \) -mtime +7 -delete 2>/dev/null || true
         # 48시간이 지난 스냅샷은 날짜별 최신 1개만 둔다. 매시 사본을 7일 내내 두면 개당 ~320MB ×
         # 168 = 54GB 였다(2026-10-27 mini 실측 60.1GB / 192개). 최근 48시간은 매시 그대로.
         # 이름(snapshot_YYYYMMDD_HHMMSS)을 역순 정렬해 날짜가 바뀔 때 처음 본 것(그날 최신)을 남긴다.
@@ -136,10 +136,12 @@ case "$MODE" in
 import sqlite3
 from nuri.core.db import DB_PATH
 c = sqlite3.connect(DB_PATH)
-c.execute(\"VACUUM INTO '$SNAP'\")
+c.execute(\"VACUUM INTO '$SNAP.partial'\")
 c.close()
 "
-        DIGEST=$(db_digest "$SNAP")
+        # 작성 중이거나 검증에 실패한 파일은 백업 점검과 복구 대상에 노출하지 않는다.
+        DIGEST=$(db_digest "$SNAP.partial")
+        mv "$SNAP.partial" "$SNAP"
         echo "[primary] digest: $DIGEST"
         echo "[primary] pushing to $DEV2_HOST"
         # 수신 측 디렉터리를 먼저 만든다 — macOS openrsync 는 목적지 디렉터리를

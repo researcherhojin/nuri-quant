@@ -29,7 +29,8 @@ case "$2" in
     {vacuum_fail}
     snap=$(printf '%s' "$2" | sed -n "s/.*VACUUM INTO '\([^']*\)'.*/\1/p")
     : > "$snap" ;;
-  *) printf '%s\n' "sha=fake schema=0 tables=0" ;;
+  *) {digest_fail}
+     printf '%s\n' "sha=fake schema=0 tables=0" ;;
 esac
 """
 
@@ -43,6 +44,7 @@ def _run_primary(
     tmp_path: Path,
     *,
     vacuum_fails: bool = False,
+    digest_fails: bool = False,
     extra: dict[str, float] | None = None,
     ssh: str = "exit 255",
     rsync: str = "exit 1",
@@ -56,7 +58,8 @@ def _run_primary(
     script = SCRIPT.read_text().replace("run_remote 120 ", "run_remote 1 ").replace("run_remote 3000 ", "run_remote 1 ")
     (repo / SCRIPT).write_text(script)
     (repo / ".venv/bin").mkdir(parents=True)
-    _shim(repo / ".venv/bin/python", _FAKE_PYTHON.replace("{vacuum_fail}", "exit 1" if vacuum_fails else ":"))
+    python = _FAKE_PYTHON.replace("{vacuum_fail}", "exit 1" if vacuum_fails else ":")
+    _shim(repo / ".venv/bin/python", python.replace("{digest_fail}", "exit 1" if digest_fails else ":"))
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -116,6 +119,13 @@ def test_remote_push(tmp_path: Path, ssh: str, rsync: str):
         argv = args.read_text().splitlines()
         assert argv[argv.index("-e") + 1] == f"ssh {options}"
         assert "--timeout=300" in argv
+
+
+def test_failed_digest_does_not_publish_snapshot(tmp_path):
+    proc, backups = _run_primary(tmp_path, digest_fails=True)
+    assert proc.returncode != 0
+    assert not list(backups.glob("snapshot_*.db"))
+    assert len(list(backups.glob("snapshot_*.db.partial"))) == 1
 
 
 class TestSnapshotCleanupSurvivesPushFailure:
