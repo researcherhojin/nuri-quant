@@ -364,7 +364,8 @@ NEW HOLDINGS는 더하고 RESTATEMENT는 해당 분기를 교체한다. 표지 �
 [오프라인 검증](../../scripts/README.md#13f)은 버크셔 공개 공시를 임시 SQLite에서만 재현한다.
 고정한 [SEC 제출 목록](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)과
 전체 원문을 대조하고 매 커밋 전에 기관의 전체 이력을 확인한다.
-예약 작업에 연결하지 않으며 판단과 포트폴리오 입력도 그대로 유지한다.
+별도 명령 `scripts.ops.refresh_13f`는 전체 이력을 내려받아 검증한 뒤 명시한 DB의 화면용 표 세 개를 갱신한다.
+검토한 매핑과 SHA-256이 필요하다. 두 명령 모두 예약 작업에 연결하지 않으며 판단과 포트폴리오 입력도 유지한다.
 
 `/ticker-next/[symbol]` 은 공개 리서치와 저장된 시스템 판단을 분리한다. 기업·펀드·fallback 보고서는
 `ReportFrame` / `ReportSection` 을 공유한다. 공개 briefing 생성은 중앙 LLM gateway 를 쓰며
@@ -546,7 +547,7 @@ data/
 
 ## 테스트
 
-10,856 backend tests across 482 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. collection 은 fast 10,813개, `slow` 28개, `integration` 15개로 이루어진다.
+10,872 backend tests across 482 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. collection 은 fast 10,829개, `slow` 28개, `integration` 15개로 이루어진다.
 
 2026-12-24(UTC) [`9b37740e` 의 main CI run](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767) 결과:
 

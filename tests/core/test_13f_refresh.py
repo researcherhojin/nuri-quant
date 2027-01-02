@@ -5,11 +5,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import date
 from threading import Barrier
+from unittest.mock import Mock
 
 import pytest
+import requests
 
 from nuri.core.db import get_db, init_db
 from nuri.core.superinvestor_reports import filing_digest, store_verified_filings
+from scripts.ops import refresh_13f as job
 from scripts.verify import rehearse_13f as refresh
 from scripts.verify.audit_13f import AuditFailure
 from scripts.verify.rehearse_13f import CIK, INVESTOR, collect_refresh
@@ -43,7 +46,9 @@ def bundle(folder, rows=ROWS, *, change=None, edit=None):
             amendment = (
                 f"<isAmendment>true</isAmendment><amendmentNo>{seq}</amendmentNo><amendmentType>{kind}</amendmentType>"
             )
-        raw = f"""ACCESSION NUMBER: {acc}
+        raw = f"""<SEC-DOCUMENT>{acc}.txt
+<ACCEPTANCE-DATETIME>{day.replace("-", "")}16000{i}
+ACCESSION NUMBER: {acc}
 CENTRAL INDEX KEY: {CIK}
 CONFORMED PERIOD OF REPORT: {period.replace("-", "")}
 FILED AS OF DATE: {day.replace("-", "")}
@@ -54,7 +59,8 @@ CONFORMED SUBMISSION TYPE: {form}
 <reportCalendarOrQuarter>{quarter}</reportCalendarOrQuarter>{amendment}
 <tableEntryTotal>1</tableEntryTotal><tableValueTotal>{value}</tableValueTotal></edgarSubmission></XML>
 <XML><informationTable><infoTable><cusip>{security:09d}</cusip><titleOfClass>COM</titleOfClass>
-<sshPrnamtType>SH</sshPrnamtType><sshPrnamt>3</sshPrnamt><value>{value}</value></infoTable></informationTable></XML>""".encode()
+<sshPrnamtType>SH</sshPrnamtType><sshPrnamt>3</sshPrnamt><value>{value}</value></infoTable></informationTable></XML>
+</SEC-DOCUMENT>""".encode()
         if edit:
             raw = raw.replace(*edit)
         (folder / (acc + ".txt")).write_bytes(raw)
@@ -275,3 +281,190 @@ def test_reject_rehashed_invalid_filing_without_details(tmp_path, edit, monkeypa
     assert not out.err
     result = json.loads(out.out)
     assert result in (dict(status="failed", stage="archive"), dict(status="failed", stage="replay"))
+
+
+@pytest.fixture
+def setup_job(tmp_path, monkeypatch):
+    folder = tmp_path.resolve()
+    bundle(folder)
+    spec = json.loads((folder / "manifest.json").read_bytes())
+    mapping = folder / "mapping.json"
+    mapping.write_text(json.dumps(spec["mapping"]))
+    db = folder / "job.db"
+    init_db(db)
+    delays = Mock()
+    monkeypatch.setattr(job, "sleep", delays)
+
+    def get(session, url, **kwargs):
+        assert session.headers["User-Agent"] == job.EDGAR_IDENTITY
+        assert kwargs == dict(timeout=(5, 30), allow_redirects=False, stream=True)
+        if url == job.SUBMISSIONS:
+            raw = (folder / "submissions.json").read_bytes()
+        else:
+            acc = url.rsplit("/", 1)[-1][:-4]
+            assert url == f"{job.ARCHIVE}/{acc.replace('-', '')}/{acc}.txt"
+            raw = (folder / (acc + ".txt")).read_bytes()
+        response = requests.Response()
+        response.status_code = 200
+        response._content = raw
+        response._content_consumed = True
+        return response
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    return db, mapping, delays
+
+
+def test_job_record_for_new_unchanged_and_missing_mapping(setup_job, monkeypatch, capsys):
+    db, mapping, delays = setup_job
+
+    def run(code):
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["job", "--db", str(db), "--mapping", str(mapping), "--mapping-sha256", sha(mapping.read_bytes())],
+        )
+        assert job.main() == code
+        output = capsys.readouterr()
+        assert not output.err
+        record = json.loads(output.out)
+        assert record.pop("finished_at")
+        return record
+
+    assert run(0) == dict(status="updated", added=4, reports=4)
+    assert delays.call_count == 6 and all(call.args == (0.5,) for call in delays.call_args_list)
+    before = snapshot(db)
+    assert run(0) == dict(status="unchanged", added=0, reports=4)
+    mapping.write_text('{"000000001":"OLD"}')
+    assert run(1) == dict(status="failed", stage="mapping", cusip_review=["000000002", "000000003"])
+    mapping.write_text('{"000000001":"WRONG","000000002":"NEXT","000000003":"DEMO"}')
+    assert run(1) == dict(status="failed", stage="store")
+    assert snapshot(db) == before
+
+
+def test_job_concurrent_amendments_rollback_and_retry(setup_job):
+    db, mapping, _ = setup_job
+    pin = sha(mapping.read_bytes())
+    bundle(db.parent, ROWS[:1])
+    assert job.refresh(db, mapping, pin)["added"] == 1
+    before = snapshot(db)
+    bundle(db.parent)
+    with get_db(db) as conn:
+        conn.execute("""CREATE TRIGGER stop_weight BEFORE INSERT ON superinvestor_weights
+                        WHEN NEW.report_period='2023-06-30' BEGIN SELECT RAISE(ABORT,'stop'); END""")
+    with pytest.raises(AuditFailure, match="store"):
+        job.refresh(db, mapping, pin)
+    assert snapshot(db) == before
+    with get_db(db) as conn:
+        conn.execute("DROP TRIGGER stop_weight")
+    gate = Barrier(2)
+
+    def run():
+        gate.wait(timeout=10)
+        return job.refresh(db, mapping, pin)["added"]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(run) for _ in range(2)]
+        assert sorted(f.result(timeout=15) for f in futures) == [0, 3]
+    assert sorted(r[2:] for r in snapshot(db)["superinvestor_weights"]) == [
+        (MARCH, "DEMO", 70.0),
+        (MARCH, "NEXT", 30.0),
+        (JUNE, "DEMO", 100.0),
+    ]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "timeout",
+        "redirect",
+        "rate",
+        "range",
+        "short",
+        "long",
+        "stamp",
+        "period",
+        "changed",
+        "unsafe",
+        "truncated",
+        "missing",
+    ],
+)
+def test_job_incomplete_download_never_opens_writer(setup_job, monkeypatch, case):
+    db, mapping, delays = setup_job
+    get = requests.Session.get
+    pin = sha(mapping.read_bytes())
+
+    def damaged(session, url, **kwargs):
+        response = get(session, url, **kwargs)
+        if url == job.SUBMISSIONS:
+            if case in ("unsafe", "changed") and (case == "unsafe" or delays.call_count > 1):
+                data = json.loads(response.content)
+                recent = data["filings"]["recent"]
+                if case == "unsafe":
+                    recent["accessionNumber"][0] = "../unsafe"
+                else:
+                    recent["size"][0] += 1
+                response._content = json.dumps(data).encode()
+        elif delays.call_count == 4:
+            if case == "timeout":
+                raise requests.Timeout("sensitive details")
+            if case in ("redirect", "rate"):
+                response.status_code = 302 if case == "redirect" else 429
+            if case == "range":
+                response.headers["Content-Range"] = "bytes 0-9/10"
+            if case == "short":
+                response._content = response.content[:-1]
+            if case == "long":
+                response._content = response.content + b" "
+            if case == "stamp":
+                response._content = response.content.replace(b"160002", b"160003")
+            if case == "period":
+                response._content = response.content.replace(b"20230331", b"20230630")
+            if case == "truncated":
+                response._content = response.content[:-1] + b" "
+            if case == "missing":
+                response._content = response.content.replace(b"000000002</cusip>", b"invalid!!</cusip>")
+        return response
+
+    monkeypatch.setattr(requests.Session, "get", damaged)
+    monkeypatch.setattr(job, "store_verified_filings", lambda *a, **kw: pytest.fail("unexpected store"))
+    with pytest.raises(AuditFailure, match="^(download|submissions|recheck|archive)$"):
+        job.refresh(db, mapping, pin)
+    assert not snapshot(db)["superinvestor_reports"]
+
+
+def test_job_requires_explicit_target_and_reviewed_mapping(setup_job, monkeypatch):
+    db, mapping, delays = setup_job
+    pin = sha(mapping.read_bytes())
+    monkeypatch.setattr(sys, "argv", ["job", "--mapping", str(mapping), "--mapping-sha256", pin])
+    with pytest.raises(SystemExit) as exc:
+        job.main()
+    assert exc.value.code == 2
+    link = db.parent / "link"
+    link.symlink_to(db)
+    with pytest.raises(AuditFailure, match="target"):
+        job.refresh(link, mapping, pin)
+    with pytest.raises(AuditFailure, match="mapping"):
+        job.refresh(db, link, pin)
+    with pytest.raises(AuditFailure, match="mapping"):
+        job.refresh(db, mapping, "0" * 64)
+    for data in [b"{}", b'{"000000001":"a"}', b'{"000000001":"A","000000001":"B"}']:
+        mapping.write_bytes(data)
+        with pytest.raises(AuditFailure, match="mapping"):
+            job.refresh(db, mapping, sha(data))
+    delays.assert_not_called()
+
+
+def test_job_refuses_replaced_target(setup_job, monkeypatch):
+    db, mapping, _ = setup_job
+
+    def swap(*args):
+        db.rename(db.with_suffix(".old"))
+        init_db(db)
+        return []
+
+    monkeypatch.setattr(job, "_collect", swap)
+    with pytest.raises(AuditFailure, match="store") as error:
+        job.refresh(db, mapping, sha(mapping.read_bytes()))
+    assert str(error.value.__cause__) == "Target changed"
+    assert not snapshot(db)["superinvestor_reports"]

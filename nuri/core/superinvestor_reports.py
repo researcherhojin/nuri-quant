@@ -185,8 +185,8 @@ def _check_existing(conn, investor, cik, sources, periods):
 
 def store_verified_filings(
     investor: str, cik: str, filings: list[VerifiedFiling], *, db_path=None, full_archive: bool = False
-) -> None:
-    """Supply complete quarters or reconcile an entire manager archive under the write lock."""
+) -> int:
+    """Return the count of new accessions determined under the write lock."""
     if full_archive and db_path is None:
         raise ValueError("Full archive requires an explicit database")
     sources, weights = _prepare(investor, cik, filings)
@@ -194,7 +194,7 @@ def store_verified_filings(
         conn.execute("BEGIN IMMEDIATE")
         existing = _check_existing(conn, investor, cik, sources, weights)
         if not full_archive and existing == sources.keys():
-            return
+            return 0
         _require_source_fingerprints(conn, cik, sources)
         if full_archive:
             count = conn.execute("SELECT COUNT(*) FROM superinvestor_reports WHERE cik=?", (cik,)).fetchone()[0]
@@ -222,6 +222,7 @@ def store_verified_filings(
             )
         if full_archive:
             verify_filings(conn, investor, cik, filings)
+        return len(sources) - len(existing)
 
 
 def verify_filings(conn, investor: str, cik: str, filings: list[VerifiedFiling]) -> dict[str, int]:
