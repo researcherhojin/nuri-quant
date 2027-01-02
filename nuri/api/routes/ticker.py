@@ -5,6 +5,8 @@ import logging
 import threading
 import time
 from dataclasses import asdict
+from functools import cache
+from pathlib import Path
 
 from fastapi import APIRouter, Query
 
@@ -275,6 +277,12 @@ def get_latest_prices(tickers: str = Query(..., description="Comma-separated tic
     return {"prices": result}
 
 
+@cache
+def _issuer_start_dates() -> dict[str, str]:
+    path = Path(__file__).resolve().parents[3] / "config" / "reused_tickers.json"
+    return {symbol: entry["current_since"] for symbol, entry in json.loads(path.read_text(encoding="utf-8")).items()}
+
+
 def _superinvestor_rows(ticker: str) -> list[dict]:
     # 읽기 전용 API가 마이그레이션보다 먼저 시작할 수 있다.
     tables = query(
@@ -299,6 +307,8 @@ def _superinvestor_rows(ticker: str) -> list[dict]:
             GROUP BY w.cik, w.report_period, src.investor, w.portfolio_pct
         """
 
+    # 기호 변경 뒤 접수된 과거 보유도 있으므로 보고기간이 없을 때만 접수일을 쓴다.
+    current_since = _issuer_start_dates().get(ticker)
     # 과거 분기의 늦은 개정은 제외하고 최신 검증 분기와 미상 행만 접수일로 비교한다.
     return query(
         f"""
@@ -306,6 +316,7 @@ def _superinvestor_rows(ticker: str) -> list[dict]:
         periods AS (
             SELECT *, MAX(report_period) OVER (PARTITION BY investor) AS latest_period
             FROM holdings
+            WHERE ?2 IS NULL OR COALESCE(report_period, filing_date) >= ?2
         ),
         ranked AS (
             SELECT *, ROW_NUMBER() OVER (
@@ -320,7 +331,7 @@ def _superinvestor_rows(ticker: str) -> list[dict]:
         ORDER BY (rn = 1) DESC, portfolio_pct DESC, report_period DESC, filing_date DESC, investor
         LIMIT 5
         """,
-        (ticker,),
+        (ticker, current_since),
     )
 
 

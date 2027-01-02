@@ -189,6 +189,27 @@ def test_latest_verified_period_competes_with_newer_legacy_filings(client):
     assert result[1]["report_period"] is None
 
 
+def test_reused_symbol_filters_by_period_before_ranking(client):
+    store_verified_filings(
+        "Example",
+        CIK,
+        [
+            filing(date(2026, 6, 30), "a", date(2026, 8, 14), 80, ticker="PARA"),
+            filing(date(2026, 9, 30), "b", date(2026, 11, 13), 3, ticker="PARA"),
+        ],
+    )
+    with get_db() as c:
+        c.executemany(
+            "INSERT INTO superinvestors(investor, filing_date, ticker, portfolio_pct) VALUES (?, ?, 'PARA', ?)",
+            [(f"Fund {i}", "2025-05-14", 90) for i in range(6)] + [("Other", "2026-08-07", 2)],
+        )
+    assert not rows(client, "PSKY")
+    assert [r["portfolio_pct"] for r in rows(client, "PARA")] == [3, 2]
+    with get_db() as c:
+        assert c.execute("SELECT COUNT(*) FROM superinvestors WHERE ticker='PARA'").fetchone()[0] == 7
+        assert c.execute("SELECT COUNT(*) FROM superinvestor_weights WHERE ticker='PARA'").fetchone()[0] == 2
+
+
 def test_before_and_after_migration(client, tmp_path, monkeypatch):
     from nuri.core import db
     from nuri.core.db import connection
@@ -213,5 +234,12 @@ def test_before_and_after_migration(client, tmp_path, monkeypatch):
     result = rows(client)
     assert [r["portfolio_pct"] for r in result] == [4, None, 9, 8, 7]
     assert result[1] == expected[0]
+    with get_db() as c:
+        c.execute(
+            "INSERT INTO superinvestors(investor, filing_date, ticker, portfolio_pct) "
+            "VALUES ('Example', '2026-08-06', 'PARA', 8), ('Example', '2026-08-07', 'PARA', 1)"
+        )
+    assert [r["portfolio_pct"] for r in rows(client, "PARA")] == [1]
     db.init_db(path)
     assert rows(client) == result
+    assert [r["portfolio_pct"] for r in rows(client, "PARA")] == [1]
