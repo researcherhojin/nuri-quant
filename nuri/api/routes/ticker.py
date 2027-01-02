@@ -299,15 +299,21 @@ def _superinvestor_rows(ticker: str) -> list[dict]:
             GROUP BY w.cik, w.report_period, src.investor, w.portfolio_pct
         """
 
-    # 보고기간 미상은 확인된 분기 뒤에 두고, 미상끼리는 접수일로 비교한다.
+    # 과거 분기의 늦은 개정은 제외하고 최신 검증 분기와 미상 행만 접수일로 비교한다.
     return query(
         f"""
         WITH holdings AS ({holdings}),
+        periods AS (
+            SELECT *, MAX(report_period) OVER (PARTITION BY investor) AS latest_period
+            FROM holdings
+        ),
         ranked AS (
             SELECT *, ROW_NUMBER() OVER (
-                PARTITION BY investor ORDER BY report_period DESC, filing_date DESC, portfolio_pct DESC
+                PARTITION BY investor
+                ORDER BY (report_period IS NULL OR report_period = latest_period) DESC,
+                         filing_date DESC, report_period DESC, portfolio_pct DESC
             ) AS rn
-            FROM holdings
+            FROM periods
         )
         SELECT investor, portfolio_pct, filing_date, report_period
         FROM ranked

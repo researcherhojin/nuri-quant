@@ -159,24 +159,34 @@ def test_weights_keep_top_five_and_unrelated_legacy(client):
     assert rows(client, "OTHER") == old
 
 
-def test_latest_period_precedes_late_amendment_and_unknown_period(client):
+def test_latest_verified_period_competes_with_newer_legacy_filings(client):
     store_verified_filings(
         "Example",
         CIK,
         [
             filing(MARCH, "a", MAY, 12),
             filing(JUNE, "b", AUG, 4),
-            filing(MARCH, "c", date(2023, 9, 1), 18, 1, "RESTATEMENT"),
+            filing(MARCH, "c", date(2023, 12, 1), 18, 1, "RESTATEMENT"),
         ],
     )
+    verified = rows(client)
+    assert [r["report_period"] for r in verified] == ["2023-06-30", "2023-03-31"]
+    assert verified[1]["filing_date"] == "2023-12-01"
     with get_db() as c:
         c.execute(
             "INSERT INTO superinvestors(investor, filing_date, ticker, portfolio_pct) "
-            "VALUES ('Example', '2023-11-15', 'DEMO', 20), ('Other', '2023-11-15', 'DEMO', 5)"
+            "VALUES ('Example', '2023-07-15', 'DEMO', 20), ('Other', '2023-11-15', 'DEMO', 5)"
+        )
+    assert [r["portfolio_pct"] for r in rows(client)] == [5, 4, 20, 18]
+    with get_db() as c:
+        c.execute(
+            "INSERT INTO superinvestors(investor, filing_date, ticker, portfolio_pct) "
+            "VALUES ('Example', '2023-09-15', 'DEMO', 16), ('Example', '2023-11-15', 'DEMO', 3)"
         )
     result = rows(client)
-    assert [r["portfolio_pct"] for r in result] == [5, 4, 20, 18]
-    assert result[-1]["filing_date"] == "2023-09-01"
+    assert [r["portfolio_pct"] for r in result] == [5, 3, 20, 18, 16]
+    assert result[1]["filing_date"] == "2023-11-15"
+    assert result[1]["report_period"] is None
 
 
 def test_before_and_after_migration(client, tmp_path, monkeypatch):
