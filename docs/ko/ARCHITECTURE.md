@@ -442,7 +442,7 @@ v9 prompt, evidence 검사, cache 상태, 알려진 한계는 [종목 리서치�
 
 ## DB 스키마 (SQLite, WAL 모드)
 
-전체 테이블 수는 [런타임 토폴로지](#런타임-토폴로지) 다이어그램에 한 번만 나오며, `make verify-doc-counts` 가 그곳에서 검사한다(82 migrations as of 2026-12-20). 주요 테이블:
+전체 테이블 수는 [런타임 토폴로지](#런타임-토폴로지) 다이어그램에 한 번만 나오며, `make verify-doc-counts` 가 그곳에서 검사한다(83 migrations as of 2027-01-02). 주요 테이블:
 
 | 테이블 | 용도 |
 |-------|---------|
@@ -547,7 +547,7 @@ data/
 
 ## 테스트
 
-10,878 backend tests across 482 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. collection 은 fast 10,835개, `slow` 28개, `integration` 15개로 이루어진다.
+10,889 backend tests across 482 files (collection 기준) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` 가 이 collection 수와 파일 수를 검증한다. collection 은 fast 10,846개, `slow` 28개, `integration` 15개로 이루어진다.
 
 2026-12-24(UTC) [`9b37740e` 의 main CI run](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767) 결과:
 

@@ -446,7 +446,7 @@ Configured in `.env` (see `.env.example`) unless noted otherwise. Every key is o
 
 ## DB Schema (SQLite, WAL mode)
 
-The total table count appears once, in the [Runtime Topology](#runtime-topology) diagram, where `make verify-doc-counts` checks it (82 migrations as of 2026-12-20). Key tables:
+The total table count appears once, in the [Runtime Topology](#runtime-topology) diagram, where `make verify-doc-counts` checks it (83 migrations as of 2027-01-02). Key tables:
 
 | Table | Purpose |
 |-------|---------|
@@ -551,7 +551,7 @@ data/
 
 ## Testing
 
-10,878 backend tests across 482 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. The collection consists of 10,835 fast, 28 `slow` and 15 `integration` tests.
+10,889 backend tests across 482 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. The collection consists of 10,846 fast, 28 `slow` and 15 `integration` tests.
 
 Results of the [main CI run for `9b37740e`](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767) on 2026-12-24 (UTC):
 

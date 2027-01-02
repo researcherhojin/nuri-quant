@@ -2030,6 +2030,125 @@ def dr_replica(tmp_path):
         yield type("R", (), {"repo": repo, "replicas": replicas, "place": staticmethod(place)})
 
 
+class TestLocalBackupStale:
+    now = datetime(2027, 1, 2, 19, 0, tzinfo=KST)
+
+    @pytest.fixture(autouse=True)
+    def setup_backup(self, patched_db, dr_replica):
+        self.backups = dr_replica.repo / "data/backups"
+        self.actor = SREIncidentAgent()
+        self.ctx = MagicMock(run_id="backup")
+        self.db = patched_db
+        with (
+            patch("nuri.agents.actors.sre_incident_agent.kst_now", return_value=self.now),
+            patch("nuri.agents.discord.outbox.stage_ops") as ops,
+            patch("nuri.agents.discord.outbox.stage_incident"),
+        ):
+            self.ops = ops
+            yield
+
+    def _place(self, name, age_seconds, content=None):
+        self.backups.mkdir(exist_ok=True)
+        path = self.backups / name
+        if content is None:
+            with get_db(self.db) as conn:
+                conn.execute("VACUUM INTO ?", (str(path),))
+        else:
+            path.write_bytes(content)
+        stamp = self.now.timestamp() - age_seconds
+        os.utime(path, (stamp, stamp))
+        return path
+
+    def _detect(self):
+        return self.actor._detect_local_backup_stale(self.ctx)
+
+    @pytest.mark.parametrize("role", ["replica", "unknown"])
+    def test_only_primary_checks_backups(self, role):
+        with patch("nuri.agents.actors.sre_incident_agent._machine_role", return_value=role):
+            assert self._detect() == []
+
+    def test_missing_folder_and_no_final_snapshot(self):
+        assert self._detect()[0]["evidence"]["reason"] == "missing_directory"
+        assert "폴더 없음" in self.ops.call_args.kwargs["payload"]["summary"]
+        self._place("snapshot_new.db.partial", 0)
+        self._place("other.db", 0)
+        assert self._detect()[0]["evidence"]["reason"] == "missing_snapshot"
+        self.ops.assert_called_once()
+
+    def test_bad_files_do_not_hide_stale_backup(self, dr_replica):
+        dr_replica.place(marker_age_h=0)
+        valid = self._place("snapshot_old.db", 3 * 3600 + 1)
+        self._place("snapshot_zero.db", 0, b"")
+        self._place("snapshot_short.db", 0, valid.read_bytes()[:-1])
+        self._place("snapshot_future.db", -1)
+        self._place("snapshot_invalid.db", 0, b"x" * 512)
+        (self.backups / "snapshot_link.db").symlink_to(valid)
+        evidence = self._detect()[0]["evidence"]
+        assert evidence["reason"] == "stale"
+        assert evidence["invalid"] == {"future": 1, "empty": 1, "incomplete": 2}
+        assert evidence["last_backup_utc"] == "2027-01-02 06:59:59"
+
+    def test_no_valid_snapshot_warns(self):
+        self._place("snapshot_empty.db", 0, b"")
+        self._place("snapshot_future.db", -3600)
+        assert self._detect()[0]["evidence"]["reason"] == "invalid"
+        assert "미래 시각 1개" in self.ops.call_args.kwargs["payload"]["summary"]
+
+    def test_vanishing_file_does_not_hide_missing_snapshot(self):
+        self._place("snapshot_gone.db", 0)
+        with patch("nuri.agents.actors.sre_incident_agent._snapshot_size_matches", side_effect=FileNotFoundError):
+            assert self._detect()[0]["evidence"]["reason"] == "missing_snapshot"
+        assert "파일 없음" in self.ops.call_args.kwargs["payload"]["summary"]
+
+    def test_max_page_size_and_truncated_header(self):
+        header = bytearray(65536)
+        header[:16] = b"SQLite format 3\0"
+        header[17] = header[31] = 1
+        self._place("snapshot_short.db", 0, header[:50])
+        self._place("snapshot_large_page.db", 0, header)
+        assert self._detect() == []
+
+    def test_latest_mtime_at_threshold_is_healthy_despite_failed_push(self, dr_replica):
+        dr_replica.place(marker_age_h=100)
+        self._place("snapshot_z.db", 8 * 3600)
+        self._place("snapshot_a.db", 3 * 3600)
+        self._place("snapshot_future.db", -3600)
+        assert self._detect() == []
+        assert self.actor._detect_replica_stale(self.ctx)[0]["incident_type"] == "replica_stale"
+
+    def test_scan_deduplicates_and_rearms_after_recovery(self):
+        from nuri.agents.discord.outbox import bucket_generic_digest
+
+        with patch("nuri.core.freshness.check_all_freshness", return_value=[]):
+            incidents = self.actor.run({"action": "scan"}).output["incidents"]
+        first = next(i for i in incidents if i["incident_type"] == "local_backup_stale")
+        payload = next(
+            c.kwargs["payload"]
+            for c in self.ops.call_args_list
+            if c.kwargs["payload"]["kind"] == "sre_local_backup_stale"
+        )
+        assert "로컬 DB 백업 지연" in bucket_generic_digest([payload], "Ops")["fields"][0]["name"]
+        self.ops.reset_mock()
+        assert self._detect()[0]["incident_id"] == first["incident_id"]
+        assert acknowledge_incident(first["incident_id"], db_path=self.db)
+        assert not self._detect()[0]["is_new"]
+        self.ops.assert_not_called()
+        fresh = self._place("snapshot_recovered.db", 0)
+        assert self._detect() == []
+        assert not self.actor._auto_resolve([], set())[0]
+        with get_db(self.db) as conn:
+            conn.execute(
+                "UPDATE incidents SET last_detected_at=datetime('now','-4 hours') WHERE incident_id=?",
+                (first["incident_id"],),
+            )
+        assert not self.actor._auto_resolve([], {"_detect_local_backup_stale"})[0]
+        assert self.actor._auto_resolve([], set())[0][0]["incident_id"] == first["incident_id"]
+        old = self.now.timestamp() - 4 * 3600
+        os.utime(fresh, (old, old))
+        assert self._detect()[0]["incident_id"] != first["incident_id"]
+        self.ops.assert_called_once()
+
+
 class TestReplicaStaleDetector:
     """#1531 Gotcha-Test Pair — 'DR 복제가 9일간 멎었는데 아무 신호가 없었다'.
 

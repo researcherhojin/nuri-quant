@@ -29,7 +29,7 @@ def db_path(tmp_path):
 class TestSchemaMigrations:
     """16 신규 migration (#25 audit / #26 flags / #27 runs / #28 messages / #29 walkforward_runs / #30 regime_posteriors / #31 hypotheses / #32 causal_audits / #33 agent_decisions / #34 decision_outcomes / #35 execution_blocks / #36 incidents / #37 dr_replicas / #38 collector_runs / #39 drift_alerts / #40 foundation_benchmarks) 적용 확인."""
 
-    def test_schema_version_at_82(self, db_path):
+    def test_schema_version_at_83(self, db_path):
         """Phase 1+2 + discord_outbox + agent_control/agent_dev_log channel CHECK 확장 (#582) +
         held_add_shadow (#518) + market_postmortem (#596 Phase 2) +
         incidents signal_evaluation_stale enum 확장 (#825) +
@@ -72,8 +72,8 @@ class TestSchemaMigrations:
         thesis_runs.experiment — 파일럿과 확증 실행 구분 (#1981) +
         thesis_runs.size — 모의 장부 팔 S 의 규모 (#1968) +
         thesis_pilot_nights · thesis_pilot_samples — 파일럿 밤 기록과 메모리 표본 (#1998) + recommendation_history 발행 판본 + outbox 전송 시도 이력 +
-        strategy_memory 기준선 대비 초과 승률 · 진입일 수 + 13F 보고기간 조회"""
-        assert get_schema_version(db_path) == 82
+        strategy_memory 기준선 대비 초과 승률 · 진입일 수 + 13F 보고기간 조회 + 로컬 백업 지연 경보"""
+        assert get_schema_version(db_path) == 83
 
     def test_block_type_allowlist_matches_sql_check(self, db_path):
         """`_BLOCK_TYPES`(파이썬 검증) 와 execution_blocks CHECK(스키마) 는 같아야 한다.
@@ -97,6 +97,21 @@ class TestSchemaMigrations:
         assert check_body, "execution_blocks CHECK 파싱 실패 — 스키마 형태가 바뀜"
         in_sql = set(re.findall(r"'([a-z_]+)'", check_body.group(1)))
         assert in_sql == set(_BLOCK_TYPES), f"SQL CHECK {sorted(in_sql)} != _BLOCK_TYPES {sorted(_BLOCK_TYPES)}"
+
+    def test_local_backup_upgrade_preserves_incidents_and_sequence(self, tmp_path, monkeypatch):
+        from nuri.core.db import connection, get_db, log_incident
+
+        path = tmp_path / "upgrade.db"
+        with monkeypatch.context() as legacy:
+            legacy.setattr(connection, "_MIGRATIONS", [m for m in connection._MIGRATIONS if m[0] <= 82])
+            init_db(path)
+        log_incident("replica_stale", "warning", "dr_replica", {"age_hours": 49}, db_path=path)
+        with get_db(path) as conn:
+            conn.execute("UPDATE sqlite_sequence SET seq=100 WHERE name='incidents'")
+        before = query("SELECT * FROM incidents", db_path=path)
+        init_db(path)
+        assert query("SELECT * FROM incidents", db_path=path) == before
+        assert log_incident("local_backup_stale", "warning", "local_backup", {}, db_path=path) == 101
 
     def test_incident_type_allowlist_matches_sql_check(self, db_path):
         """`_INCIDENT_TYPES`(파이썬 검증) 와 incidents CHECK(스키마) 는 같아야 한다.

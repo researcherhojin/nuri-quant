@@ -5,10 +5,10 @@
 Layer A 설계 (Codex Round 5):
 - 100% rule-based — threshold 비교 (LLM 추론 X)
 - ZERO LLM
-- 12 detector 모두 결정적 (DB query + filesystem stat + git log)
+- 모든 detector 는 결정적 (DB 조회 + 파일 검사 + git log)
 - 모든 incident → audit_ledger + incidents 테이블 영구 기록
 
-12 Detector:
+Detector:
     1. orphan_run         — agent_run_ledger started + finished_at IS NULL + >1h
                             warning (1h+) / critical (3h+)
     2. disk_full          — shutil.disk_usage() percent_used > 80 (warn) / > 90 (crit)
@@ -33,6 +33,9 @@ Layer A 설계 (Codex Round 5):
                             `.next.restart_pending` 마커가 1h 넘게 잔존(재기동 실패) /
                             빌드보다 새로운 frontend/ 커밋이 1h 넘게 미빌드. warning.
 
+   13. replica_stale — 원격 복제 성공 후 48시간 초과
+   14. local_backup_stale — 정상 로컬 백업 부재 또는 3시간 초과
+
 Idempotent semantics:
 - 동일 (incident_type, target) 의 open incident 는 단일 row → log_incident() 가
   재호출 시 last_detected_at 만 update (UNIQUE constraint).
@@ -51,6 +54,7 @@ import json
 import logging
 import shutil
 import socket
+import stat
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -138,6 +142,7 @@ _DETECTOR_INCIDENT_TYPES: dict[str, tuple[str, ...]] = {
     "_detect_alpha_report_stale": ("alpha_report_stale",),
     "_detect_frontend_build_stale": ("frontend_build_stale",),
     "_detect_replica_stale": ("replica_stale",),
+    "_detect_local_backup_stale": ("local_backup_stale",),
 }
 # 당일은 이 시각(KST) 이후부터 미실행으로 계상 — 07:00 cron 전 새벽 scan false positive 방지
 SIGNAL_EVAL_GRACE_HOUR = 12
@@ -160,6 +165,8 @@ FRONTEND_DIR = REPO_ROOT / "frontend"
 # 정상이고, 몇 시간으로 잡으면 상시 발화해 무시당하는 게이트가 된다. 2026-09-12 사고는
 # 9 일(216 주기) 침묵이었으므로 48h 로도 같은 사고를 이틀 안에 잡는다.
 REPLICA_STALE_HOURS = 48
+# 매시 백업 한 번 누락과 원격 대기 최대 52분을 허용한다. 매시 점검으로 4시간 안에 감지한다.
+LOCAL_BACKUP_STALE_HOURS = 3
 FRONTEND_BUILD_STALE_MIN = 60
 FRONTEND_GIT_TIMEOUT_SEC = 10
 
@@ -228,6 +235,7 @@ class SREIncidentAgent(Actor):
             self._detect_alpha_report_stale,
             self._detect_frontend_build_stale,
             self._detect_replica_stale,
+            self._detect_local_backup_stale,
         ):
             try:
                 detected.extend(detector(ctx))
@@ -743,6 +751,60 @@ class SREIncidentAgent(Actor):
             )
         ]
 
+    def _detect_local_backup_stale(self, ctx: RunContext) -> list[dict[str, Any]]:
+        if _machine_role() != "primary":
+            return []
+
+        now = kst_now().timestamp()
+        latest = None
+        invalid: dict[str, int] = {}
+        try:
+            files = list((REPO_ROOT / "data/backups").iterdir())
+        except FileNotFoundError:
+            reason = "missing_directory"
+        else:
+            for path in files:
+                if not path.match("snapshot_*.db"):
+                    continue
+                try:
+                    info = path.lstat()
+                    if not stat.S_ISREG(info.st_mode):
+                        continue
+                    if info.st_mtime > now:
+                        problem = "future"
+                    elif not info.st_size:
+                        problem = "empty"
+                    elif not _snapshot_size_matches(path, info.st_size):
+                        problem = "incomplete"
+                    else:
+                        latest = max(latest, info.st_mtime) if latest is not None else info.st_mtime
+                        continue
+                except FileNotFoundError:
+                    continue
+                invalid[problem] = invalid.get(problem, 0) + 1
+            reason = "invalid" if invalid else "missing_snapshot"
+
+        age = (now - latest) / 3600 if latest is not None else None
+        if age is not None:
+            if age <= LOCAL_BACKUP_STALE_HOURS:
+                return []
+            reason = "stale"
+        return [
+            self._record_incident(
+                incident_type="local_backup_stale",
+                severity="warning",
+                target="local_backup",
+                evidence={
+                    "reason": reason,
+                    "invalid": invalid,
+                    "age_hours": round(age, 2) if age is not None else None,
+                    "threshold_hours": LOCAL_BACKUP_STALE_HOURS,
+                    "last_backup_utc": _utc_str(latest) if latest is not None else None,
+                },
+                ctx=ctx,
+            )
+        ]
+
     def _detect_replica_stale(self, ctx: RunContext) -> list[dict[str, Any]]:
         """DR 복제가 멎었다 (#1531).
 
@@ -1106,6 +1168,19 @@ def _missed_eval_days(last_run_utc: str, now: datetime) -> int:
     return missed
 
 
+def _snapshot_size_matches(path: Path, size: int) -> bool:
+    """기존 스냅샷도 잘린 파일이면 제외한다. 전체 무결성 검사 대신 SQLite 헤더만 읽는다."""
+    with path.open("rb") as stream:
+        header = stream.read(100)
+    if len(header) != 100 or not header.startswith(b"SQLite format 3\0") or header[24:28] != header[92:96]:
+        return False
+    page_size = int.from_bytes(header[16:18], "big")
+    if page_size == 1:
+        page_size = 65536
+    pages = int.from_bytes(header[28:32], "big")
+    return page_size >= 512 and page_size.bit_count() == 1 and pages * page_size == size
+
+
 def _human_incident_summary(incident_type: str, target: str, evidence: dict[str, Any]) -> str:
     """인시던트 영향을 담은 사람이 읽는 한 줄 (evidence 수치 활용).
 
@@ -1114,6 +1189,17 @@ def _human_incident_summary(incident_type: str, target: str, evidence: dict[str,
     _SRE_KIND_META 가 그룹 단위로 붙인다.
     """
     e = evidence
+    if incident_type == "local_backup_stale":
+        if e.get("age_hours") is not None:
+            return f"마지막 정상 백업 이후 {e['age_hours']:.1f}시간 경과 (기준 {e['threshold_hours']}시간)"
+        if e.get("reason") == "missing_directory":
+            return "로컬 백업 폴더 없음"
+        if invalid := e.get("invalid"):
+            return (
+                f"정상 백업 없음 — 빈 파일 {invalid.get('empty', 0)}개, "
+                f"불완전 {invalid.get('incomplete', 0)}개, 미래 시각 {invalid.get('future', 0)}개"
+            )
+        return "로컬 백업 파일 없음"
     if incident_type == "scheduler_heartbeat":
         return f"{target} — {e.get('age_minutes', 0):.0f}분째 갱신 없음 (임계 {e.get('warn_threshold_min', 30):.0f}분)"
     if incident_type == "disk_full":
