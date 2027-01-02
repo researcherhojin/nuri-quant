@@ -49,10 +49,12 @@ def test_same_day_quarters(client):
     ]
     for batch in (reports, reports[::-1]):
         store_verified_filings("Example", CIK, batch)
-        assert rows(client) == [
+        quarters = [
             {"investor": "Example", "portfolio_pct": 7.0, "filing_date": "2023-08-14", "report_period": p}
             for p in ("2023-06-30", "2023-03-31")
-        ] + [old[-1]]
+        ]
+        other = next(r for r in old if r["investor"] == "Other")
+        assert rows(client) == [quarters[0], other, quarters[1]]
         assert [r["portfolio_pct"] for r in rows(client, "ZERO")] == [0, 0]
     with get_db() as c:
         assert c.execute("SELECT count(*) FROM superinvestors").fetchone()[0] == 4
@@ -157,6 +159,26 @@ def test_weights_keep_top_five_and_unrelated_legacy(client):
     assert rows(client, "OTHER") == old
 
 
+def test_latest_period_precedes_late_amendment_and_unknown_period(client):
+    store_verified_filings(
+        "Example",
+        CIK,
+        [
+            filing(MARCH, "a", MAY, 12),
+            filing(JUNE, "b", AUG, 4),
+            filing(MARCH, "c", date(2023, 9, 1), 18, 1, "RESTATEMENT"),
+        ],
+    )
+    with get_db() as c:
+        c.execute(
+            "INSERT INTO superinvestors(investor, filing_date, ticker, portfolio_pct) "
+            "VALUES ('Example', '2023-11-15', 'DEMO', 20), ('Other', '2023-11-15', 'DEMO', 5)"
+        )
+    result = rows(client)
+    assert [r["portfolio_pct"] for r in result] == [5, 4, 20, 18]
+    assert result[-1]["filing_date"] == "2023-09-01"
+
+
 def test_before_and_after_migration(client, tmp_path, monkeypatch):
     from nuri.core import db
     from nuri.core.db import connection
@@ -173,5 +195,13 @@ def test_before_and_after_migration(client, tmp_path, monkeypatch):
         )
     expected = [{"investor": "Example", "portfolio_pct": None, "filing_date": "2023-05-15", "report_period": None}]
     assert rows(client) == expected
+    with get_db() as c:
+        c.executemany(
+            "INSERT INTO superinvestors(investor, filing_date, ticker, portfolio_pct) VALUES ('Other', ?, 'DEMO', ?)",
+            [(f"2023-0{i}-15", 10 - i) for i in range(1, 7)],
+        )
+    result = rows(client)
+    assert [r["portfolio_pct"] for r in result] == [4, None, 9, 8, 7]
+    assert result[1] == expected[0]
     db.init_db(path)
-    assert rows(client) == expected
+    assert rows(client) == result

@@ -276,23 +276,18 @@ def get_latest_prices(tickers: str = Query(..., description="Comma-separated tic
 
 
 def _superinvestor_rows(ticker: str) -> list[dict]:
-    # A read-only API may start before the scheduler migrates the database.
+    # 읽기 전용 API가 마이그레이션보다 먼저 시작할 수 있다.
     tables = query(
         "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('superinvestor_reports', 'superinvestor_weights', 'superinvestor_lines')"
     )
-    if len(tables) != 3:
-        return query(
-            "SELECT investor, portfolio_pct, filing_date, NULL AS report_period FROM superinvestors "
-            "WHERE ticker=? AND investor_class='conviction' ORDER BY portfolio_pct DESC, filing_date DESC, investor LIMIT 5",
-            (ticker,),
-        )
-    return query(
-        """
-        SELECT investor, portfolio_pct, filing_date, report_period
-        FROM (
-            SELECT investor, portfolio_pct, filing_date, NULL AS report_period
-            FROM superinvestors AS old
-            WHERE ticker=? AND investor_class='conviction' AND NOT EXISTS (
+    holdings = """
+        SELECT investor, portfolio_pct, filing_date, NULL AS report_period
+        FROM superinvestors AS old
+        WHERE ticker=?1 AND investor_class='conviction'
+    """
+    if len(tables) == 3:
+        holdings += """
+            AND NOT EXISTS (
                 SELECT 1 FROM superinvestor_reports AS src
                 JOIN superinvestor_lines AS verified USING(cik, accession)
                 WHERE src.investor=old.investor AND src.filing_date=old.filing_date AND verified.ticker=old.ticker
@@ -300,13 +295,26 @@ def _superinvestor_rows(ticker: str) -> list[dict]:
             UNION ALL
             SELECT src.investor, w.portfolio_pct, MAX(src.filing_date), w.report_period
             FROM superinvestor_weights AS w JOIN superinvestor_reports AS src USING(cik, report_period)
-            WHERE w.ticker=?
+            WHERE w.ticker=?1
             GROUP BY w.cik, w.report_period, src.investor, w.portfolio_pct
+        """
+
+    # 보고기간 미상은 확인된 분기 뒤에 두고, 미상끼리는 접수일로 비교한다.
+    return query(
+        f"""
+        WITH holdings AS ({holdings}),
+        ranked AS (
+            SELECT *, ROW_NUMBER() OVER (
+                PARTITION BY investor ORDER BY report_period DESC, filing_date DESC, portfolio_pct DESC
+            ) AS rn
+            FROM holdings
         )
-        ORDER BY portfolio_pct DESC, report_period DESC, filing_date DESC, investor
+        SELECT investor, portfolio_pct, filing_date, report_period
+        FROM ranked
+        ORDER BY (rn = 1) DESC, portfolio_pct DESC, report_period DESC, filing_date DESC, investor
         LIMIT 5
         """,
-        (ticker, ticker),
+        (ticker,),
     )
 
 
