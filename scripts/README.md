@@ -43,6 +43,31 @@ scripts/
 | `pre_push_check.sh` | pre-push gate (drift + lint + shellcheck + doc counts + spellcheck + pyright + test + privacy) | git pre-push hook (`--skip-tests`) / 수동 전체 실행 |
 | `gate_check.py` | pre-stage gate validation (Makefile 단계 실행 전 호출) | `make regime` / `make recommend` 내부 |
 
+### 13F
+
+`python -m scripts.verify.rehearse_13f "$ARCHIVE" --manifest-sha256 "$PIN"`은
+버크셔 공개 공시만 새 임시 SQLite에서 검증한다. 네트워크, 기존 DB, 백업, 예약 작업을 사용하지 않는다.
+실패 시 단계만 출력한다. 입력은 소유자만 접근할 수 있는 실제 경로에 둔다.
+
+- `submissions.json`은 [SEC 기관별 제출 목록](https://data.sec.gov/submissions/CIK0001067983.json) 원본이다.
+  2023년 1분기부터의 이력이 `recent` 범위를 벗어나면 중단한다.
+- `<accession>.txt`에는 각 13F-HR과 13F-HR/A의 전체 제출 원문 바이트를 그대로 둔다.
+  [SEC 공시 예시](https://www.sec.gov/Archives/edgar/data/1067983/000119312526463399/0001193125-26-463399-index.htm)의
+  Complete submission text file에 해당한다.
+- `manifest.json`은 `cik`(`0001067983`), `investor`(`Warren Buffett`), `value_unit`(`USD`),
+  `submissions_sha256`, `filings`(접수번호 → 원문 SHA-256), `mapping`(CUSIP → 검토한 티커)을 담는다.
+  `PIN`은 별도로 확인한 매니페스트의 SHA-256이다. 지문만으로 자료의 최신성이나 티커의 정확성을 보장할 수 없다.
+
+[SEC FAQ 36·58](https://www.sec.gov/rules-regulations/staff-guidance/frequently-asked-questions-about-form-13f)에 따라
+X0202의 달러 금액과 주식 수량(SH)만 처리한다. 접수 시각 순으로 개정을 검증하고 같은 접수일의 모든 분기를
+함께 반영한다. `full_archive=True`는 명시한 DB에서 쓰기 잠금을 잡고 기존 접수번호 누락을 거부하며
+커밋 전에 원문 지문·행·비중을 다시 대조한다. 마지막에 같은 입력을 반복한다.
+
+실제 갱신은 별도 승인이 필요하다. 최신 SEC 목록, 기존 이관분의 지문·매핑 및 전체 분기 대조,
+복원 연습을 마친 뒤 기존 수집과 독립된 작업으로 연결한다. 누락, 충돌, 대조 실패 시 갱신을 중단한다.
+실패한 트랜잭션은 원복된다. 이미 커밋했다면 새 쓰기를 멈추고 해당 기관의 검증 표 세 개를
+같은 시점의 검증본과 호환 코드로 함께 복원한 뒤 다시 대조한다. 기존 수집과 판단 경로는 계속 유지한다.
+
 ## deploy/ — deploy + sync between machines
 
 ![개발 환경, GitHub CI, Mac mini 자동 배포 흐름](../.github/assets/deployment.svg)

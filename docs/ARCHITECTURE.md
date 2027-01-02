@@ -362,6 +362,13 @@ Publish lines and weights in one [SQLite transaction](https://www.sqlite.org/lan
 The scheduled collector still writes the legacy table. Unmatched rows keep an unknown period.
 Both ticker pages show a dash for missing weights and preserve zero.
 
+The Sunday job still calls `SuperinvestorCollector.run()` and keys the legacy rows by
+manager, filing date and ticker. The [offline rehearsal](../scripts/README.md#13f)
+replays Berkshire's public filings into temporary SQLite only. It checks the pinned
+[SEC submissions index](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
+against the complete texts and reconciles the full manager archive before each commit.
+The rehearsal has no scheduler hook. Decision and portfolio inputs stay unchanged.
+
 `/ticker-next/[symbol]` separates public research from stored system judgments. Company, fund and
 fallback reports share `ReportFrame` / `ReportSection`; public briefing generation uses the central
 LLM gateway and never reruns consensus. Research routes live in `ticker_research.py`, public data
@@ -542,7 +549,7 @@ data/
 
 ## Testing
 
-10,826 backend tests across 481 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. The collection consists of 10,783 fast, 28 `slow` and 15 `integration` tests.
+10,856 backend tests across 482 files (collection) + frontend vitest (119 files) + Playwright E2E (10 spec files). `verify_doc_counts.sh` verifies these collection and file counts. The collection consists of 10,813 fast, 28 `slow` and 15 `integration` tests.
 
 Results of the [main CI run for `9b37740e`](https://github.com/researcherhojin/nuri-quant/actions/runs/51605105767) on 2026-12-24 (UTC):
 
