@@ -86,6 +86,23 @@ print(f'sha={sha} schema={v} tables={n}')
 "
 }
 
+# SSH 데몬이 살아 있어도 원격 명령은 멈출 수 있다. 다음 매시 백업을 위해
+# 제한을 넘기면 rsync 가 띄운 ssh 까지 같은 프로세스 그룹으로 종료한다.
+# cspell:words Popen killpg
+run_remote() {
+    .venv/bin/python -c '
+import os, signal, subprocess, sys
+
+limit = int(sys.argv[1])
+with subprocess.Popen(sys.argv[2:], start_new_session=True) as proc:
+    try:
+        sys.exit(proc.wait(timeout=limit))
+    except subprocess.TimeoutExpired:
+        os.killpg(proc.pid, signal.SIGKILL)
+        sys.exit(f"{sys.argv[2]} timed out after {limit}s")
+' "$@"
+}
+
 case "$MODE" in
     primary)
         # PRIMARY: snapshot + push to replica
@@ -131,11 +148,13 @@ c.close()
         # `mkdir -p` 가 그 경로를 통째로 되살려 push 가 아무도 안 읽는 곳에 "성공" 하고,
         # `.last_push_ok` 가 계속 찍혀 `_detect_replica_stale` 이 울리지 못했다 (75.7 시간).
         # 여기서 실패하면 마커가 멈춰 그 경보가 산다.
-        ssh -o BatchMode=yes "$DEV2_HOST" "test -e '$REMOTE_REPO/.git' && mkdir -p '$REMOTE_REPLICAS'" || {
+        ssh_cmd=(ssh -o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=3)
+        run_remote 120 "${ssh_cmd[@]}" "$DEV2_HOST" "test -e '$REMOTE_REPO/.git' && mkdir -p '$REMOTE_REPLICAS'" || {
             echo " ❌ 원격 $REMOTE_REPO 가 레포가 아니거나 $REMOTE_REPLICAS 생성 실패 — DEV2_PATH(~/.zshrc) · SSH/권한 확인"
             exit 2
         }
-        rsync -avz --partial "$SNAP" "$DEV2_HOST:$REMOTE_REPLICAS/portfolio_${HOSTNAME}.db" || {
+        # 무전송 5분과 별개로 느린 차분 전송에는 최대 50분을 허용한다.
+        run_remote 3000 rsync -avz --partial --timeout=300 -e "${ssh_cmd[*]}" "$SNAP" "$DEV2_HOST:$REMOTE_REPLICAS/portfolio_${HOSTNAME}.db" || {
             echo " ❌ rsync push failed"
             exit 2
         }

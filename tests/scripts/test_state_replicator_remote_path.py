@@ -40,7 +40,7 @@ class TestRemotePathIsRepoRelativeNotHome:
         """macOS openrsync 는 목적지 디렉터리를 안 만든다 — 선행 mkdir 필수."""
         text = SCRIPT.read_text(encoding="utf-8")
         mkdir_at = text.find("mkdir -p '$REMOTE_REPLICAS'")
-        rsync_at = text.find('rsync -avz --partial "$SNAP"')
+        rsync_at = text.find("rsync -avz --partial")
         assert mkdir_at != -1, "원격 mkdir 이 없다 — 신규 머신에서 rsync 가 죽는다 (#947)"
         assert mkdir_at < rsync_at, "mkdir 이 rsync 뒤에 있으면 소용없다"
 
@@ -72,7 +72,7 @@ class TestTildeStripping:
 def _remote_prepare_command(repo: str) -> str:
     """primary 가 push 전에 수신 측에서 돌리는 명령을 스크립트에서 꺼내 변수를 채운다."""
     text = SCRIPT.read_text(encoding="utf-8")
-    m = re.search(r'ssh -o BatchMode=yes "\$DEV2_HOST" "([^"\n]*REMOTE_REPLICAS[^"\n]*)"', text)
+    m = re.search(r'"\$DEV2_HOST" "([^"\n]*REMOTE_REPLICAS[^"\n]*)"', text)
     assert m, "수신 측 준비 명령(ssh … REMOTE_REPLICAS) 을 못 찾았다 — 형태가 바뀌었으면 갱신할 것"
     return m.group(1).replace("$REMOTE_REPLICAS", f"{repo}/data/replicas").replace("$REMOTE_REPO", repo)
 

@@ -11,16 +11,19 @@ grep 이 아니라 **실행**해서 본다 — 임시 레포에 스크립트를 
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
+import sys
 import time
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path("scripts/deploy/state_replicator.sh")
 
 # VACUUM INTO 대상 경로에 파일을 만들고, db_digest 호출에는 가짜 digest 를 낸다.
 # `{vacuum_fail}` 이 `exit 1` 이면 디스크가 차서 VACUUM 이 죽은 경우를 흉내낸다.
 _FAKE_PYTHON = r"""#!/bin/sh
+if [ "$#" -gt 2 ]; then exec "$TEST_PYTHON" "$@"; fi
 case "$2" in
   *"VACUUM INTO"*)
     {vacuum_fail}
@@ -37,22 +40,33 @@ def _shim(path: Path, body: str) -> None:
 
 
 def _run_primary(
-    tmp_path: Path, *, vacuum_fails: bool = False, extra: dict[str, float] | None = None
+    tmp_path: Path,
+    *,
+    vacuum_fails: bool = False,
+    extra: dict[str, float] | None = None,
+    ssh: str = "exit 255",
+    rsync: str = "exit 1",
 ) -> tuple[subprocess.CompletedProcess, Path]:
-    """push 는 항상 실패한다(ssh exit 255). `vacuum_fails` 면 그 전에 스냅샷부터 실패한다.
+    """기본값은 ssh 실패다. `vacuum_fails` 면 그 전에 스냅샷부터 실패한다.
 
     `extra` 는 {파일명: 나이(시간)} — 보관 규칙 테스트용으로 그 나이의 스냅샷을 더 심는다.
     """
     repo = tmp_path / "repo"
     (repo / "scripts/deploy").mkdir(parents=True)
-    shutil.copy(SCRIPT, repo / SCRIPT)
+    script = SCRIPT.read_text().replace("run_remote 120 ", "run_remote 1 ").replace("run_remote 3000 ", "run_remote 1 ")
+    (repo / SCRIPT).write_text(script)
     (repo / ".venv/bin").mkdir(parents=True)
     _shim(repo / ".venv/bin/python", _FAKE_PYTHON.replace("{vacuum_fail}", "exit 1" if vacuum_fails else ":"))
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     _shim(bin_dir / "hostname", "#!/bin/sh\nprintf '%s\\n' testmacmini\n")
-    _shim(bin_dir / "ssh", "#!/bin/sh\nexit 255\n")
+    for name, body in (("ssh", ssh), ("rsync", rsync)):
+        _shim(bin_dir / name, f'#!/bin/sh\nprintf "%s\\n" "$@" > {name}.args\n{body}\n')
+    marker = repo / "data/replicas/.last_push_ok"
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    os.utime(marker, (1, 1))
 
     backups = repo / "data/backups"
     backups.mkdir(parents=True)
@@ -68,8 +82,40 @@ def _run_primary(
 
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "DEV2_HOST": "replica.invalid"}
     env.pop("NURI_DB_PATH", None)
-    proc = subprocess.run(["bash", str(repo / SCRIPT), "primary"], capture_output=True, text=True, env=env, check=False)
+    env["TEST_PYTHON"] = sys.executable
+    proc = subprocess.run(
+        ["/bin/bash", str(repo / SCRIPT), "primary"], capture_output=True, text=True, env=env, timeout=6
+    )
     return proc, backups
+
+
+@pytest.mark.parametrize(
+    ("ssh", "rsync"),
+    [
+        ("exit 255", "exit 0"),
+        ("sleep 10 & wait", "exit 0"),
+        ("exit 0", "exit 23"),
+        ("exit 0", "sleep 10 & wait"),
+        ("exit 0", "sleep 0.1"),
+    ],
+)
+def test_remote_push(tmp_path: Path, ssh: str, rsync: str):
+    proc, backups = _run_primary(tmp_path, ssh=ssh, rsync=rsync)
+    repo = backups.parents[1]
+    assert len(list(backups.glob("snapshot_*.db"))) == 1
+    success = rsync == "sleep 0.1"
+    assert proc.returncode == (0 if success else 2), proc.stderr
+    assert ((repo / "data/replicas/.last_push_ok").stat().st_mtime > 1) == success
+    if "wait" in ssh + rsync:
+        assert "timed out after 1s" in proc.stderr
+    options = "-o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=30 -o ServerAliveCountMax=3"
+    assert (repo / "ssh.args").read_text().splitlines()[:-2] == options.split()
+    args = repo / "rsync.args"
+    assert args.exists() == (ssh == "exit 0")
+    if args.exists():
+        argv = args.read_text().splitlines()
+        assert argv[argv.index("-e") + 1] == f"ssh {options}"
+        assert "--timeout=300" in argv
 
 
 class TestSnapshotCleanupSurvivesPushFailure:
